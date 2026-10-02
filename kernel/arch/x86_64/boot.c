@@ -2,6 +2,135 @@
 #include <limine.h>
 #include <calyx/arch.h>
 #include <calyx/panic.h>
+#include <calyx/boot.h>
+#include <calyx/log.h>
+
+__attribute__((used, section(".limine_requests")))
+static volatile struct limine_memmap_request memory_request = {
+    .id = LIMINE_MEMMAP_REQUEST, .revision = 0
+};
+__attribute__((used, section(".limine_requests")))
+static volatile struct limine_hhdm_request hhdm_request = {
+    .id = LIMINE_HHDM_REQUEST, .revision = 0
+};
+__attribute__((used, section(".limine_requests")))
+static volatile struct limine_kernel_address_request address_request = {
+    .id = LIMINE_KERNEL_ADDRESS_REQUEST, .revision = 0
+};
+__attribute__((used, section(".limine_requests")))
+static volatile struct limine_paging_mode_request paging_request = {
+    .id = LIMINE_PAGING_MODE_REQUEST, .revision = 0,
+    .mode = LIMINE_PAGING_MODE_X86_64_4LVL,
+    .max_mode = LIMINE_PAGING_MODE_X86_64_4LVL,
+    .min_mode = LIMINE_PAGING_MODE_X86_64_4LVL
+};
+struct boot_info boot_info;
+extern char __kernel_start[], __kernel_end[];
+
+static void require_reserved_pointer(const void *pointer, uint64_t length)
+{
+    uint64_t address = (uint64_t)pointer;
+    if (address < boot_info.hhdm || length == 0 || address > UINT64_MAX - length) {
+        kernel_panic("Invalid Limine metadata address");
+    }
+    uint64_t physical = address - boot_info.hhdm;
+    for (uint64_t i = 0; i < boot_info.count; ++i) {
+        const struct memory_region *r = &boot_info.regions[i];
+        if (r->type == MEMORY_BOOTLOADER && physical >= r->base &&
+            physical - r->base <= r->length && length <= r->length - (physical - r->base)) {
+            return;
+        }
+    }
+    /* Refuse to allocate from a map which labels live loader metadata usable.
+     * All loader RAM stays reserved; no bootloader reclamation in Phase 1. */
+    kernel_panic("Limine metadata outside reserved loader memory");
+}
+
+void boot_memory_init(void)
+{
+    struct limine_memmap_response *memory = memory_request.response;
+    struct limine_hhdm_response *hhdm = hhdm_request.response;
+    struct limine_kernel_address_response *address = address_request.response;
+    struct limine_paging_mode_response *paging = paging_request.response;
+#if CALYX_TEST_MODE == 5
+    memory = 0;
+#elif CALYX_TEST_MODE == 6
+    static struct limine_memmap_response malformed;
+    memory = &malformed;
+#endif
+    if (!memory || !hhdm || !address || !paging) {
+        kernel_panic("Missing required Limine response");
+    }
+    if (memory->revision != 0 || hhdm->revision != 0 || address->revision != 0 || paging->revision != 0) {
+        kernel_panic("Unsupported Limine response revision");
+    }
+    if (!memory->entries || memory->entry_count == 0 || memory->entry_count > BOOT_MAX_REGIONS) {
+        kernel_panic("Malformed Limine memory map");
+    }
+    if (paging->mode != LIMINE_PAGING_MODE_X86_64_4LVL ||
+        address->virtual_base != (uint64_t)__kernel_start ||
+        (address->physical_base & 4095) != 0 ||
+        hhdm->offset < UINT64_C(0xffff800000000000) || (hhdm->offset & 4095) != 0) {
+        kernel_panic("Unsupported Limine address/paging response");
+    }
+    boot_info.hhdm = hhdm->offset;
+    boot_info.kernel_physical = address->physical_base;
+    boot_info.kernel_virtual = address->virtual_base;
+    boot_info.count = memory->entry_count;
+    uint64_t totals[8] = {0};
+    for (uint64_t i = 0; i < memory->entry_count; ++i) {
+        const struct limine_memmap_entry *entry = memory->entries[i];
+        if (!entry || entry->length == 0 || entry->base > UINT64_MAX - entry->length ||
+            entry->base + entry->length > UINT64_C(0x10000000000000) ||
+            entry->type > MEMORY_FRAMEBUFFER ||
+            entry->base + entry->length > UINT64_MAX - boot_info.hhdm) {
+            kernel_panic("Malformed Limine memory-map entry");
+        }
+        boot_info.regions[i] = (struct memory_region){entry->base, entry->length, entry->type};
+        for (uint64_t j = 0; j < i; ++j) {
+            const struct memory_region *previous = &boot_info.regions[j];
+            if (entry->base < previous->base + previous->length &&
+                previous->base < entry->base + entry->length) {
+                kernel_panic("Overlapping Limine memory-map entries");
+            }
+        }
+        if (totals[entry->type] > UINT64_MAX - entry->length) {
+            kernel_panic("Limine memory summary overflow");
+        }
+        totals[entry->type] += entry->length;
+    }
+    /* Keep every loader-owned region reserved. Require the kernel to be
+     * described as executable/modules; never infer that a gap is usable. */
+    uint64_t kernel_size = (uint64_t)__kernel_end - (uint64_t)__kernel_start;
+    bool kernel_covered = false;
+    for (uint64_t i = 0; i < boot_info.count; ++i) {
+        const struct memory_region *r = &boot_info.regions[i];
+        if (r->type == MEMORY_KERNEL_MODULES && address->physical_base >= r->base &&
+            address->physical_base - r->base <= r->length &&
+            kernel_size <= r->length - (address->physical_base - r->base)) {
+            kernel_covered = true;
+        }
+    }
+    if (!kernel_covered) {
+        kernel_panic("Kernel missing from reserved memory map");
+    }
+    require_reserved_pointer(memory, sizeof(*memory));
+    require_reserved_pointer(hhdm, sizeof(*hhdm));
+    require_reserved_pointer(address, sizeof(*address));
+    require_reserved_pointer(paging, sizeof(*paging));
+    require_reserved_pointer(memory->entries, memory->entry_count * sizeof(*memory->entries));
+    for (uint64_t i = 0; i < memory->entry_count; ++i) {
+        require_reserved_pointer(memory->entries[i], sizeof(*memory->entries[i]));
+    }
+    log_hex("Memory regions: ", boot_info.count);
+    static const char *const labels[8] = {
+        "Usable bytes: ", "Reserved bytes: ", "ACPI reclaimable bytes: ", "ACPI NVS bytes: ",
+        "Bad bytes: ", "Bootloader reserved bytes: ", "Kernel/modules bytes: ", "Framebuffer bytes: "
+    };
+    for (unsigned int i = 0; i < 8; ++i) {
+        log_hex(labels[i], totals[i]);
+    }
+}
 
 __attribute__((used, section(".limine_requests_start")))
 static volatile LIMINE_REQUESTS_START_MARKER

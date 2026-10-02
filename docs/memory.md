@@ -1,21 +1,59 @@
-# Planned memory architecture
+# Phase 1 memory architecture
 
-Status: planned. Current mappings and stack are supplied by Limine.
+Limine base revision 3 supplies initial mappings and stack. Calyx requests memory
+map, HHDM, kernel address and explicitly four-level paging responses. Validation
+rejects missing responses, unsupported revisions, invalid counts/null entries,
+empty/overflowing ranges, unknown types, overlaps and invalid addresses/modes.
+The kernel must fit in a kernel/modules reservation. Response objects, pointer
+arrays and entries must fit in bootloader-reclaimable memory. The validated map
+is copied into kernel-owned storage. There is an explicit 512-entry limit; excess
+entries fail loudly. Limine is trusted to provide accessible pointers; these
+checks do not turn a corrupted loader into a security boundary.
 
-First consume and validate the Limine memory map. Reserve kernel, boot metadata,
-modules, firmware regions, and current tables/stack; allocate only explicitly
-usable RAM. Do not reclaim bootloader memory until dependencies have been copied
-or replaced. Implement page-granular physical allocation before a kernel heap.
+The PMM uses eligibility and allocation bitmaps indexed by physical frame number.
+Only complete 4 KiB pages inside usable regions are eligible. Gaps, frame zero,
+kernel/modules, framebuffer, firmware, ACPI, bad memory and all loader memory
+remain reserved. Both bitmaps occupy a contiguous usable extent permanently
+removed from eligibility. Their size scales with the highest usable frame;
+extremely sparse maps need substantial metadata. Failure to find sufficiently
+large contiguous metadata storage panics. Frames themselves need not be contiguous.
 
-Plan four-level x86-64 paging initially, 4 KiB pages, supervisor higher-half
-kernel mappings, separate user mappings, NX enforcement, and no writable
-executable pages by default. Hardware capabilities must be detected before
-enabling protections. A physical direct map is an internal kernel facility,
-never exposed to users. Own page tables and a guarded kernel stack before
-leaving boot mappings behind. Handle TLB invalidation correctly; SMP comes later.
+`pmm_alloc_page()` returns a physical address or zero on OOM. `pmm_free_page()`
+returns false for unaligned, out-of-range, noneligible or double frees. Allocated
+pages are not implicitly cleared. No heap or bootloader reclamation exists.
+No framebuffer/module request is needed to protect their memory-map reservations.
+Actual modules were not loaded during verification.
 
-Virtual-memory regions will track ownership, permissions, backing objects and
-lifetime. Later add anonymous/file-backed mmap, munmap, mprotect, demand paging,
-shared mappings, copy-on-write, and fault-aware user access. Define resource
-limits and out-of-memory behavior. These facilities support libc and Wine but
-are not implemented by placing compatibility logic in the memory manager.
+Architecture paging code inspects inherited CR3 and kernel/stack mappings,
+including huge leaves when walking Limine tables. It builds a separate PML4 and
+all subordinate tables from PMM frames. Owned tables use 4 KiB supervisor leaves.
+Kernel text is RX, rodata R+NX, writable sections and stacks RW+NX. The HHDM maps
+usable/kernel/loader/ACPI RAM with NX; kernel text/rodata aliases and ACPI are
+read-only. Reserved MMIO, framebuffer and bad memory are not direct mapped.
+NX capability is required; EFER.NXE and CR0.WP are enabled. Clearing inherited
+CR4.PGE flushes global translations before the CR3 switch.
+
+`vmm_map_page()` refuses unaligned/noncanonical addresses, out-of-format physical
+addresses, replacement and W+X. Missing subtrees are built before publishing;
+uncommitted frames are returned on OOM. `vmm_query_page()` returns the physical
+byte address and effective write/execute flags. `vmm_unmap_page()` removes one
+leaf, invalidates its local TLB entry and leaves the backing frame owned by its
+caller. Empty tables are retained for reuse. VMM-owned table frames must never
+be freed by callers. These are privileged primitives, without userspace address
+spaces or a virtual-region ownership policy.
+
+The kernel stack has 64 KiB above a 4 KiB unmapped guard at
+`0xffffffff90000000`; top is `0xffffffff90011000`. Separate 64 KiB guarded IST
+stacks have guards at `0xffffffff90020000` (double fault),
+`0xffffffff90040000` (NMI) and `0xffffffff90060000` (machine check).
+TSS initialization uses static emergency stacks until paging is ready, then sets
+ISTs and RSP0 to the owned stacks. An Assembly continuation switches stacks
+without returning to the loader stack. A guard catches sequential overflow;
+arbitrary jumps beyond a guard and bad kernel pointers remain possible.
+
+Operations require one CPU and disabled maskable interrupts. SMP/IRQ allocation
+will require locks, per-CPU TSS/stacks and TLB shootdowns. Bootloader memory stays
+reserved, including the old stack/tables. Initial tables consume approximately
+one page per 2 MiB of direct-mapped RAM plus upper-level tables. Future work:
+heap/virtual-region ownership, table reclamation, allocation limits, safe loader
+reclamation and synchronization; later, separate user address spaces.

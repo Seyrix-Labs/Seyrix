@@ -1,6 +1,7 @@
 # Architecture and decisions
 
-Status: the Phase 0 kernel is implemented; all other components below are plans.
+Status: the Phase 0 boot path and Phase 1 CPU/memory foundation are implemented.
+Scheduling, processes, syscalls and compatibility layers remain plans.
 
 Calyx owns its kernel implementation. Limine supplies only the initial loader
 and boot handoff; no existing kernel, hosted runtime, Windows API, Linux, Cosmos,
@@ -16,9 +17,10 @@ and compatibility layers will execute in protected user space.
 `kernel/arch/x86_64` owns CPU instructions, boot protocol integration, link layout,
 and early PC UART access. Core code uses `calyx/arch.h` and cannot directly issue
 port I/O. The serial interface is deliberately an early-boot interface, not a
-general console framework. There are no allocations, interrupts, locks, or device
-registries in Phase 0. The directory split anticipates ownership without adding
-empty implementations or claiming interfaces are stable.
+general console framework. Hardware descriptor layouts, exception entry stubs
+and page-table formats also live under `arch/x86_64`. `interrupts/exceptions.c`
+owns serial fault reports; `memory/pmm.c` owns frame allocation; `core/main.c`
+orders initialization through subsystem interfaces. No device registry exists.
 
 Decisions:
 
@@ -26,14 +28,24 @@ Decisions:
 - Higher-half kernel linked at `0xffffffff80000000`; KASLR disabled for bring-up.
 - Distinct page-aligned RX, R, and RW load segments; boot requests remain writable
   because Limine updates the revision tag. No W+X load segment.
-- Clang integrated assembler for a small `.S` file; inline Assembly confined to
-  port I/O and CPU pause. NASM may be introduced when there is a concrete need.
+- Clang integrated assembler for CPU helpers and exception stubs. Privileged
+  instructions live under `arch/x86_64`; generic boot code contains explicit
+  Assembly fault-injection test hooks only.
 - Limine v10.0.0 binary commit pinned, base revision 3. Protocol and host binaries
   are third-party boot components, not kernel foundations.
-- Direct PowerShell compilation: no CMake dependency for five source files.
+- Direct PowerShell compilation with explicit sources and strict warnings.
 - BIOS CD boot is the tested baseline. The ISO includes EFI boot assets; UEFI
   and hardware support require separate verification.
 - Serial mandatory, framebuffer deferred to avoid fonts and graphics code.
+- Code/data selectors 0x08/0x10, future user slots 0x18/0x20, TSS selector 0x28.
+  The IDT contains 256 present ring-0 interrupt gates.
+- Stubs save 15 GPRs and the long-mode CPU frame, clear DF, align the C call
+  stack and normalize error codes. CPU error-code vectors: 8, 10–14, 17, 21,
+  29, 30. Other vectors receive synthetic zero. All handlers halt.
+- Double fault, NMI and machine check have separate guarded IST stacks.
+  Maskable hardware interrupts remain disabled. There is no IRQ routing or EOI.
+- Owned four-level supervisor paging, 4 KiB leaves, NX required, CR0.WP enabled.
+  See `memory.md` for ownership, reservations and stack layout.
 
 No public ABI is frozen. Later changes need explicit versioning and decisions,
 particularly before distributing native applications.

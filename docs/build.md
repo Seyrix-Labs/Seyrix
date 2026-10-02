@@ -36,15 +36,16 @@ Warnings are errors. Assembly uses Clang's integrated assembler and GNU syntax.
 New-Image stages the kernel and pinned Limine assets into a BIOS/EFI El Torito
 ISO. It uses relative xorriso paths for compatibility with native and Cygwin
 Windows builds. This CD image requires no `limine bios-install` hard-disk step.
-Do not write it to a physical disk as part of Phase 0 testing.
+Do not write it to a physical disk as part of verification.
 
 Run-Qemu uses software emulation (TCG), q35, 128 MiB, one CPU, BIOS, serial stdout,
 and no monitor or graphical display. Ctrl+C stops it. Smoke starts a hidden QEMU,
 captures fresh serial output, checks all boot lines in order, rejects panic, and
 checks QEMU CPU registers through a localhost QMP monitor for `HLT=1` and cleared
 interrupt-enable flag. It stops its own emulator process on success or failure.
-Timeout is configurable:
-`.\tests\Smoke.ps1 -TimeoutSeconds 30`. Logs remain under `build/`.
+It also checks CPL 0, TSS/IDT, owned CR3, CR0.WP and EFER.NXE for completed
+Phase 1 boots. Timeout and RAM are configurable:
+`.\tests\Smoke.ps1 -TimeoutSeconds 40 -MemoryMiB 256`. Logs remain under `build/`.
 
 Panic-path verification:
 
@@ -62,6 +63,32 @@ The panic option is a build-time test hook, not a runtime feature. Clean removes
 only the workspace `build/` directory and rejects links; it keeps tool downloads.
 Fetch-Limine downloads only a pinned bootloader checkout, verifies its commit and
 unmodified tracked files, and never overwrites an existing checkout.
+
+Full Phase 1 verification (close interactive QEMU instances holding the ISO):
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/Phase1.ps1
+```
+
+This cleans, builds, inspects ELF, creates ISO, boots at 64/128/256 MiB, runs
+fault/memory and Phase 0 regression tests, then restores a tested normal image.
+Evidence is preserved under `build/verification/`. Individual build modes:
+`Normal`, `Divide`, `InvalidOpcode`, `PageFault`, `Guard`, `StackOverflow`,
+`WriteProtect`, `NoExecute`, `MissingResponse`, `MalformedResponse`, `Memory`.
+
+```powershell
+.\scripts\Build.ps1 -Test PageFault
+.\scripts\New-Image.ps1
+.\tests\Smoke.ps1 -Test PageFault
+# Restore normal after an individual test:
+.\scripts\Build.ps1
+.\scripts\New-Image.ps1
+.\tests\Smoke.ps1
+```
+
+Normal boot includes small PMM/VMM sanity checks. `Memory` also tests exhaustion,
+usable-only allocation, OOM and full recovery. Missing/malformed response tests
+inject local memory-response substitutions without modifying Limine.
 
 If local execution policy blocks scripts, use a session-scoped policy appropriate
 to your machine, e.g. `Set-ExecutionPolicy -Scope Process Bypass`; scripts never

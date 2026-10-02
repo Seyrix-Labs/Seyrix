@@ -1,0 +1,265 @@
+#include <calyx/boot.h>
+#include <calyx/cpu.h>
+#include <calyx/log.h>
+#include <calyx/panic.h>
+#include <calyx/pmm.h>
+#include <calyx/vmm.h>
+
+#define PRESENT UINT64_C(1)
+#define WRITE UINT64_C(2)
+#define HUGE UINT64_C(128)
+#define NX (UINT64_C(1) << 63)
+#define ADDRESS UINT64_C(0x000ffffffffff000)
+static uint64_t root;
+static bool active;
+extern char __kernel_start[], __text_start[], __text_end[];
+extern char __rodata_start[], __rodata_end[], __data_start[], __kernel_end[];
+
+static bool canonical(uint64_t address)
+{
+    return address <= UINT64_C(0x00007fffffffffff) || address >= UINT64_C(0xffff800000000000);
+}
+
+static uint64_t *table_pointer(uint64_t physical)
+{
+    return (uint64_t *)(boot_info.hhdm + physical);
+}
+
+static uint64_t new_table(void)
+{
+    uint64_t physical = pmm_alloc_page();
+    if (physical == 0) {
+        return 0;
+    }
+    uint64_t *table = table_pointer(physical);
+    for (unsigned int i = 0; i < 512; ++i) {
+        table[i] = 0;
+    }
+    return physical;
+}
+
+static bool query_root(uint64_t physical_root, uint64_t address, struct page_mapping *mapping)
+{
+    if (!canonical(address) || !mapping) {
+        return false;
+    }
+    uint64_t *table = table_pointer(physical_root);
+    bool writable = true, executable = true;
+    for (int shift = 39; shift >= 12; shift -= 9) {
+        uint64_t entry = table[(address >> shift) & 511];
+        if ((entry & PRESENT) == 0) {
+            return false;
+        }
+        writable = writable && (entry & WRITE) != 0;
+        executable = executable && (entry & NX) == 0;
+        if (shift == 12 || ((entry & HUGE) != 0 && (shift == 30 || shift == 21))) {
+            uint64_t offset_mask = (UINT64_C(1) << shift) - 1;
+            *mapping = (struct page_mapping){
+                (entry & ADDRESS & ~offset_mask) | (address & offset_mask), writable, executable
+            };
+            return true;
+        }
+        if ((entry & HUGE) != 0) {
+            return false;
+        }
+        table = table_pointer(entry & ADDRESS);
+    }
+    return false;
+}
+
+bool vmm_query_page(uint64_t address, struct page_mapping *mapping)
+{
+    return query_root(root, address, mapping);
+}
+
+bool vmm_map_page(uint64_t address, uint64_t physical, bool writable, bool executable)
+{
+    if (!canonical(address) || (address & 4095) != 0 || (physical & ~ADDRESS) != 0 ||
+        (writable && executable) || root == 0) {
+        return false;
+    }
+    uint64_t *table = table_pointer(root);
+    /* Allocate a missing subtree before publishing any entry, so OOM leaves
+     * the existing tree unchanged and returns every uncommitted frame. */
+    for (int shift = 39; shift > 12; shift -= 9) {
+        uint64_t *entry = &table[(address >> shift) & 511];
+        if ((*entry & PRESENT) == 0) {
+            uint64_t frames[3] = {0};
+            unsigned int count = (unsigned int)(shift - 12) / 9;
+            for (unsigned int i = 0; i < count; ++i) {
+                frames[i] = new_table();
+                if (frames[i] == 0) {
+                    for (unsigned int j = 0; j < i; ++j) {
+                        if (!pmm_free_page(frames[j])) {
+                            kernel_panic("VMM rollback failed");
+                        }
+                    }
+                    return false;
+                }
+            }
+            for (unsigned int i = 0; i + 1 < count; ++i) {
+                int child_shift = shift - 9 * (int)(i + 1);
+                table_pointer(frames[i])[(address >> child_shift) & 511] = frames[i + 1] | PRESENT | WRITE;
+            }
+            table_pointer(frames[count - 1])[(address >> 12) & 511] =
+                physical | PRESENT | (writable ? WRITE : 0) | (executable ? 0 : NX);
+            *entry = frames[0] | PRESENT | WRITE;
+            if (active) {
+                __asm__ volatile ("invlpg (%0)" : : "r"(address) : "memory");
+            }
+            return true;
+        }
+        if ((*entry & HUGE) != 0) {
+            return false;
+        }
+        table = table_pointer(*entry & ADDRESS);
+    }
+    uint64_t *leaf = &table[(address >> 12) & 511];
+    if ((*leaf & PRESENT) != 0) {
+        return false;
+    }
+    *leaf = physical | PRESENT | (writable ? WRITE : 0) | (executable ? 0 : NX);
+    if (active) {
+        __asm__ volatile ("invlpg (%0)" : : "r"(address) : "memory");
+    }
+    return true;
+}
+
+bool vmm_unmap_page(uint64_t address)
+{
+    if (!canonical(address) || (address & 4095) != 0 || root == 0) {
+        return false;
+    }
+    uint64_t *table = table_pointer(root);
+    for (int shift = 39; shift > 12; shift -= 9) {
+        uint64_t entry = table[(address >> shift) & 511];
+        if ((entry & PRESENT) == 0 || (entry & HUGE) != 0) {
+            return false;
+        }
+        table = table_pointer(entry & ADDRESS);
+    }
+    uint64_t *leaf = &table[(address >> 12) & 511];
+    if ((*leaf & PRESENT) == 0) {
+        return false;
+    }
+    *leaf = 0;
+    if (active) {
+        __asm__ volatile ("invlpg (%0)" : : "r"(address) : "memory");
+    }
+    /* Empty tables are retained by VMM for reuse; no hidden frame ownership transfer. */
+    return true;
+}
+
+static void map_required(uint64_t address, uint64_t physical, bool writable, bool executable)
+{
+    struct page_mapping previous;
+    if (vmm_query_page(address, &previous)) {
+        if (previous.physical != physical || previous.writable != writable || previous.executable != executable) {
+            kernel_panic("Conflicting bootstrap mapping");
+        }
+    } else if (!vmm_map_page(address, physical, writable, executable)) {
+        kernel_panic("Cannot allocate bootstrap page tables");
+    }
+}
+
+void vmm_init(void)
+{
+    uint64_t inherited, cr4, rsp;
+    __asm__ volatile ("mov %%cr3, %0; mov %%cr4, %1; mov %%rsp, %2" : "=r"(inherited), "=r"(cr4), "=r"(rsp));
+    if ((cr4 & (UINT64_C(1) << 12)) != 0) {
+        kernel_panic("Five-level paging unsupported");
+    }
+    struct page_mapping mapping;
+    if (!query_root(inherited & ADDRESS, (uint64_t)__text_start, &mapping) ||
+        mapping.physical != boot_info.kernel_physical + (uint64_t)__text_start - boot_info.kernel_virtual ||
+        !query_root(inherited & ADDRESS, rsp, &mapping)) {
+        kernel_panic("Inherited kernel/stack mapping invalid");
+    }
+    log_hex("Inherited CR3: ", inherited);
+    uint32_t a, b, c, d;
+    __asm__ volatile ("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(0x80000000u), "c"(0));
+    if (a < 0x80000001u) {
+        kernel_panic("NX capability unavailable");
+    }
+    __asm__ volatile ("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(0x80000001u), "c"(0));
+    if ((d & (1u << 20)) == 0) {
+        kernel_panic("NX required for Phase 1");
+    }
+    __asm__ volatile ("rdmsr" : "=a"(a), "=d"(d) : "c"(0xc0000080u));
+    a |= 1u << 11;
+    __asm__ volatile ("wrmsr" : : "a"(a), "d"(d), "c"(0xc0000080u) : "memory");
+    root = new_table();
+    if (root == 0) {
+        kernel_panic("Cannot allocate PML4");
+    }
+    uint64_t text_physical = boot_info.kernel_physical + (uint64_t)__text_start - boot_info.kernel_virtual;
+    uint64_t readonly_end = boot_info.kernel_physical + (uint64_t)__rodata_end - boot_info.kernel_virtual;
+    for (uint64_t i = 0; i < boot_info.count; ++i) {
+        const struct memory_region *r = &boot_info.regions[i];
+        /* No speculative MMIO, bad-memory or framebuffer direct mappings.
+         * Loader RAM includes the old stack/tables and all response storage. */
+        if (r->type == MEMORY_RESERVED || r->type == MEMORY_BAD || r->type == MEMORY_FRAMEBUFFER) {
+            continue;
+        }
+        uint64_t end = (r->base + r->length + 4095) & ~UINT64_C(4095);
+        for (uint64_t physical = r->base & ~UINT64_C(4095); physical < end; physical += PAGE_SIZE) {
+            bool writable = !(physical >= text_physical && physical < readonly_end) &&
+                            r->type != MEMORY_ACPI_RECLAIMABLE && r->type != MEMORY_ACPI_NVS;
+            uint64_t virtual_address = boot_info.hhdm + physical;
+            if (virtual_address < boot_info.hhdm || !canonical(virtual_address)) {
+                kernel_panic("Direct-map address overflow");
+            }
+            map_required(virtual_address, physical, writable, false);
+        }
+    }
+    for (uint64_t address = (uint64_t)__kernel_start; address < (uint64_t)__kernel_end; address += PAGE_SIZE) {
+        bool text = address >= (uint64_t)__text_start && address < (uint64_t)__text_end;
+        bool readonly = address >= (uint64_t)__rodata_start && address < (uint64_t)__rodata_end;
+        map_required(address, boot_info.kernel_physical + address - boot_info.kernel_virtual, !text && !readonly, text);
+    }
+    if (!vmm_query_page(rsp, &mapping) || !mapping.writable || mapping.executable) {
+        kernel_panic("Boot stack absent from owned page tables");
+    }
+    /* A CR3 reload does not flush global translations. Drop inherited PGE
+     * before switching; Calyx does not create global entries in Phase 1. */
+    cr4 &= ~(UINT64_C(1) << 7);
+    __asm__ volatile ("mov %0, %%cr4" : : "r"(cr4) : "memory");
+    __asm__ volatile ("mov %0, %%cr3" : : "r"(root) : "memory");
+    active = true;
+    uint64_t cr0;
+    __asm__ volatile ("mov %%cr0, %0" : "=r"(cr0));
+    cr0 |= UINT64_C(1) << 16;
+    __asm__ volatile ("mov %0, %%cr0" : : "r"(cr0) : "memory");
+    log_hex("Calyx CR3: ", root);
+    if (!vmm_query_page((uint64_t)__text_start, &mapping) || mapping.writable || !mapping.executable ||
+        !vmm_query_page((uint64_t)__rodata_start, &mapping) || mapping.writable || mapping.executable ||
+        !vmm_query_page((uint64_t)__data_start, &mapping) || !mapping.writable || mapping.executable ||
+        !vmm_query_page(boot_info.hhdm + text_physical, &mapping) || mapping.writable || mapping.executable) {
+        kernel_panic("Kernel permission verification failed");
+    }
+}
+
+static uint64_t guarded_stack(uint64_t guard)
+{
+    struct page_mapping mapping;
+    if (vmm_query_page(guard, &mapping)) {
+        kernel_panic("Stack guard already mapped");
+    }
+    for (unsigned int i = 1; i <= 16; ++i) {
+        uint64_t physical = pmm_alloc_page();
+        if (physical == 0 || !vmm_map_page(guard + i * PAGE_SIZE, physical, true, false)) {
+            kernel_panic("Cannot allocate guarded stack");
+        }
+    }
+    return guard + 17 * PAGE_SIZE;
+}
+
+uint64_t vmm_stack_init(void)
+{
+    uint64_t top = guarded_stack(KERNEL_STACK_GUARD);
+    uint64_t df = guarded_stack(KERNEL_STACK_GUARD + 0x20000);
+    uint64_t nmi = guarded_stack(KERNEL_STACK_GUARD + 0x40000);
+    uint64_t mc = guarded_stack(KERNEL_STACK_GUARD + 0x60000);
+    arch_set_exception_stacks(df, nmi, mc, top);
+    return top;
+}

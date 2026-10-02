@@ -1,10 +1,18 @@
-param([switch]$PanicTest)
+param([switch]$PanicTest,
+    [ValidateSet('Normal', 'Divide', 'InvalidOpcode', 'PageFault', 'Guard', 'MissingResponse', 'MalformedResponse', 'Memory', 'StackOverflow', 'WriteProtect', 'NoExecute')]
+    [string]$Test = 'Normal')
 . "$PSScriptRoot/Common.ps1"
 & "$PSScriptRoot/Configure.ps1"
 $tools = Get-Content -LiteralPath "$script:Build/toolchain.json" -Raw | ConvertFrom-Json
 $objects = @()
 $sources = @('kernel/arch/x86_64/boot.c', 'kernel/arch/x86_64/serial.c',
-    'kernel/arch/x86_64/cpu.S', 'kernel/core/main.c', 'kernel/core/panic.c')
+    'kernel/arch/x86_64/cpu.S', 'kernel/arch/x86_64/descriptors.c',
+    'kernel/arch/x86_64/interrupts.S', 'kernel/arch/x86_64/paging.c',
+    'kernel/core/main.c', 'kernel/core/panic.c', 'kernel/core/log.c',
+    'kernel/core/string.c', 'kernel/memory/pmm.c', 'kernel/memory/vmm_test.c',
+    'kernel/interrupts/exceptions.c')
+$testMode = @('Normal', 'Divide', 'InvalidOpcode', 'PageFault', 'Guard', 'MissingResponse', 'MalformedResponse', 'Memory', 'StackOverflow', 'WriteProtect', 'NoExecute').IndexOf($Test)
+if ($PanicTest -and $Test -ne 'Normal') { throw 'PanicTest cannot be combined with another test mode.' }
 $flags = @('--target=x86_64-unknown-none-elf', '-ffreestanding', '-fno-stack-protector',
     '-fno-pic', '-fno-pie', '-mno-red-zone', '-mcmodel=kernel', '-mgeneral-regs-only',
     '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '-g', '-O2',
@@ -14,10 +22,11 @@ foreach ($source in $sources) {
     $arguments = $flags
     if ($source.EndsWith('.c')) { $arguments += @('-std=c17', '-Wall', '-Wextra', '-Werror', '-Wpedantic') }
     if ($PanicTest) { $arguments += '-DCALYX_TEST_PANIC=1' }
+    $arguments += "-DCALYX_TEST_MODE=$testMode"
     Invoke-Tool $tools.Clang ($arguments + @('-c', "$script:Root/$source", '-o', $object))
     $objects += $object
 }
 Invoke-Tool $tools.Lld (@('-m', 'elf_x86_64', '-static', '--no-undefined', '--fatal-warnings',
     '-z', 'max-page-size=0x1000', '-z', 'noexecstack', '-T', "$script:Root/kernel/arch/x86_64/linker.ld",
     '-Map', "$script:Build/kernel.map", '-o', "$script:Build/calyx-kernel.elf") + $objects)
-Write-Host "Built $script:Build/calyx-kernel.elf (PanicTest=$PanicTest)"
+Write-Host "Built $script:Build/calyx-kernel.elf (PanicTest=$PanicTest, Test=$Test)"

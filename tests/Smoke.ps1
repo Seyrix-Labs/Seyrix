@@ -1,4 +1,6 @@
-param([ValidateRange(1, 120)][int]$TimeoutSeconds = 20, [switch]$PanicTest)
+param([ValidateRange(1, 120)][int]$TimeoutSeconds = 40, [switch]$PanicTest,
+    [ValidateSet('Normal', 'Divide', 'InvalidOpcode', 'PageFault', 'Guard', 'MissingResponse', 'MalformedResponse', 'Memory', 'StackOverflow', 'WriteProtect', 'NoExecute')]
+    [string]$Test = 'Normal', [ValidateRange(64, 4096)][int]$MemoryMiB = 128)
 . "$PSScriptRoot/../scripts/Common.ps1"
 if (!(Test-Path -LiteralPath "$script:Build/calyx.iso")) { throw 'Create the ISO before testing.' }
 $qemu = Get-Qemu
@@ -15,14 +17,26 @@ $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
 $listener.Start()
 $port = $listener.LocalEndpoint.Port
 $listener.Stop()
-$arguments = @('-machine q35', '-accel tcg', '-m 128M', '-smp 1',
+$arguments = @('-machine q35', '-accel tcg', "-m ${MemoryMiB}M", '-smp 1',
     ('-cdrom "{0}"' -f "$script:Build/calyx.iso"), '-boot d', '-display none',
     ('-serial "file:{0}"' -f $serial), '-monitor none', '-no-reboot', '-no-shutdown',
     "-qmp tcp:127.0.0.1:${port},server=on,wait=off")
 $process = Start-Process -FilePath $qemu -ArgumentList $arguments -PassThru -WindowStyle Hidden `
     -RedirectStandardError $stderr -RedirectStandardOutput $stdout
-$expected = "Calyx Kernel`nArchitecture: x86_64`nKernel initialization started.`nPhase 0 complete; halting CPU.`n"
+$expected = "Phase 1 complete; halting CPU.`n"
 if ($PanicTest) { $expected = "CALYX PANIC: Phase 0 panic self-test`n" }
+$faults = @{
+    Divide = @('Divide error', '0000000000000000', '0000000000000000')
+    InvalidOpcode = @('Invalid opcode', '0000000000000006', '0000000000000000')
+    PageFault = @('Page fault', '000000000000000e', '0000000000000002')
+    Guard = @('Page fault', '000000000000000e', '0000000000000002')
+    StackOverflow = @('Double fault', '0000000000000008', '0000000000000000')
+    WriteProtect = @('Page fault', '000000000000000e', '0000000000000003')
+    NoExecute = @('Page fault', '000000000000000e', '0000000000000011')
+}
+if ($faults.ContainsKey($Test)) { $expected = "Unhandled kernel exception; halting CPU.`n" }
+if ($Test -eq 'MissingResponse') { $expected = "CALYX PANIC: Missing required Limine response`n" }
+if ($Test -eq 'MalformedResponse') { $expected = "CALYX PANIC: Malformed Limine memory map`n" }
 $passed = $false
 $client = $null
 $readerQmp = $null
@@ -49,13 +63,57 @@ try {
             $reader = New-Object IO.StreamReader($stream)
             try { $output = $reader.ReadToEnd().Replace("`r", '') }
             finally { $reader.Dispose() }
-            if (!$PanicTest -and $output.Contains('CALYX PANIC:')) { throw "Kernel panicked. See $serial" }
+            if (!$PanicTest -and $Test -notin @('MissingResponse', 'MalformedResponse') -and $output.Contains('CALYX PANIC:')) {
+                throw "Kernel panicked. See $serial"
+            }
+            if ($Test -in @('Normal', 'Memory') -and $output.Contains('CALYX EXCEPTION:')) {
+                throw "Unexpected exception. See $serial"
+            }
             if ($output.Contains($expected)) { $passed = $true; break }
         }
         $process.Refresh()
         if ($process.HasExited) { throw "QEMU exited before the expected message. See $stderr" }
     } while ([DateTime]::UtcNow -lt $deadline)
     if (!$passed) { throw "Boot smoke test timed out. See $serial and $stderr" }
+    if (!$PanicTest) {
+        $stages = @('Calyx Kernel', 'Architecture: x86_64', 'Kernel initialization started.',
+            'GDT initialized.', 'TSS initialized.', 'IDT initialized.', 'Exception handlers installed.')
+        if ($Test -notin @('MissingResponse', 'MalformedResponse')) {
+            $stages += @('Memory map validated.', 'Physical memory manager initialized.', 'Paging initialized.',
+                'Kernel stack protection initialized.',
+                'PASS: PMM allocation/free, isolation, reservations, invalid/double free.',
+                'PASS: VMM map/unmap/query, alias access, remap, permissions, guard absent.')
+        }
+        $position = 0
+        foreach ($stage in $stages) {
+            $found = $output.IndexOf($stage + "`n", $position, [StringComparison]::Ordinal)
+            if ($found -lt 0) { throw "Missing/out-of-order stage: $stage" }
+            $position = $found + $stage.Length
+        }
+        if ($Test -eq 'Memory' -and !$output.Contains("PASS: PMM exhaustion, usable-only frames, OOM, full recovery.`n")) {
+            throw 'Missing PMM exhaustion verification.'
+        }
+        if ($faults.ContainsKey($Test)) {
+            $fault = $faults[$Test]
+            foreach ($field in @("CALYX EXCEPTION: $($fault[0])", "Vector: 0x$($fault[1])",
+                "Error code (CPU or synthetic zero): 0x$($fault[2])")) {
+                if (!$output.Contains($field + "`n")) { throw "Incorrect exception diagnostic: $field" }
+            }
+            foreach ($field in @('RIP', 'CS', 'RFLAGS', 'RSP', 'SS', 'RAX', 'RBX', 'RCX', 'RDX', 'RSI',
+                'RDI', 'RBP', 'R8', 'R9', 'R10', 'R11', 'R12', 'R13', 'R14', 'R15')) {
+                if ($output -notmatch ("(?m)^${field}: 0x[0-9a-f]{16}$")) { throw "Missing register: $field" }
+            }
+            if (!$output.Contains("CS: 0x0000000000000008`n") -or
+                !$output.Contains("SS: 0x0000000000000010`n")) { throw 'Incorrect exception segment frame.' }
+            if ($Test -eq 'Divide' -and (!$output.Contains("RAX: 0x0000000000000001`n") -or
+                !$output.Contains("RCX: 0x0000000000000000`n"))) { throw 'Incorrect saved divide registers.' }
+            if ($Test -in @('PageFault', 'WriteProtect', 'NoExecute') -and !$output.Contains("CR2: 0xffffffffa0000000`n")) {
+                throw 'Incorrect page-fault CR2.'
+            }
+            if ($Test -eq 'Guard' -and !$output.Contains("CR2: 0xffffffff90000800`n")) { throw 'Incorrect guard-fault CR2.' }
+            if ($Test -eq 'StackOverflow' -and !$output.Contains("RSP: 0xffffffff90000020`n")) { throw 'Incorrect saved overflow stack.' }
+        }
+    }
     # Require the guest to remain alive after reporting completion.
     Start-Sleep -Milliseconds 300
     $process.Refresh()
@@ -76,12 +134,30 @@ try {
     if ($state -notmatch '(?:RFL|EFL)=([0-9a-fA-F]+)') { throw 'Missing CPU flags in QEMU response.' }
     $eflags = [Convert]::ToUInt64($Matches[1], 16)
     if ($eflags -band 0x200) { throw 'Maskable interrupts remain enabled at halt.' }
-    Write-Host "PASS: expected serial output, CPU halted, interrupts disabled (PanicTest=$PanicTest). Log: $serial"
+    if ($state -notmatch 'CPL=0') { throw 'Kernel did not halt in ring 0.' }
+    if (!$PanicTest -and $Test -notin @('MissingResponse', 'MalformedResponse')) {
+        if ($state -notmatch 'TR =0028' -or $state -notmatch 'IDT=\s+[0-9a-fA-F]+ 00000fff') {
+            throw 'Unexpected TSS selector or IDT limit.'
+        }
+        if ($state -notmatch 'CR0=([0-9a-fA-F]+)' -or !([Convert]::ToUInt64($Matches[1], 16) -band 0x10000)) {
+            throw 'CR0.WP disabled.'
+        }
+        if ($state -notmatch 'EFER=([0-9a-fA-F]+)' -or !([Convert]::ToUInt64($Matches[1], 16) -band 0x800)) {
+            throw 'EFER.NXE disabled.'
+        }
+        if ($output -notmatch 'Calyx CR3: 0x([0-9a-f]+)') { throw 'Missing owned CR3 diagnostic.' }
+        $ownedRoot = [Convert]::ToUInt64($Matches[1], 16)
+        if ($state -notmatch 'CR3=([0-9a-fA-F]+)' -or [Convert]::ToUInt64($Matches[1], 16) -ne $ownedRoot) {
+            throw 'CPU is not using the Calyx page-table root.'
+        }
+    }
+    Write-Host "PASS: expected serial output, CPU halted, interrupts disabled (PanicTest=$PanicTest, Test=$Test, RAM=${MemoryMiB}MiB). Log: $serial"
 } finally {
     if ($writerQmp) { $writerQmp.Dispose() }
     if ($readerQmp) { $readerQmp.Dispose() }
     if ($client) { $client.Dispose() }
     $process.Refresh()
     if (!$process.HasExited) { Stop-Process -Id $process.Id -Force }
+    $process.WaitForExit()
     $process.Dispose()
 }
