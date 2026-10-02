@@ -1,0 +1,57 @@
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$script:Root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+$script:Build = Join-Path $script:Root 'build'
+$script:LimineCommit = '648e33afd153bdbf780ba123e45997428796395d'
+
+function Invoke-Tool {
+    param([string]$Executable, [string[]]$Arguments)
+    & $Executable @Arguments
+    if ($LASTEXITCODE -ne 0) {
+        throw "Tool failed (exit $LASTEXITCODE): $Executable"
+    }
+}
+
+function Find-Tool {
+    param([string]$Name, [string]$Override, [string]$Fallback = '')
+    $value = [Environment]::GetEnvironmentVariable($Override)
+    if ($value) {
+        if (!(Test-Path -LiteralPath $value -PathType Leaf)) {
+            throw "$Override points to a missing executable: $value"
+        }
+        return [IO.Path]::GetFullPath($value)
+    }
+    $command = Get-Command $Name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($command) { return $command.Source }
+    if ($Fallback -and (Test-Path -LiteralPath $Fallback -PathType Leaf)) { return $Fallback }
+    throw "Missing $Name. Install it and add it to PATH, or set $Override to its executable path. See docs/build.md."
+}
+
+function Get-KernelTools {
+    return @{
+        Clang = Find-Tool 'clang.exe' 'CALYX_CLANG'
+        Lld = Find-Tool 'ld.lld.exe' 'CALYX_LLD'
+    }
+}
+
+function Get-Qemu {
+    return Find-Tool 'qemu-system-x86_64.exe' 'CALYX_QEMU' (Join-Path $env:ProgramFiles 'qemu/qemu-system-x86_64.exe')
+}
+
+function Assert-Limine {
+    $directory = Join-Path $script:Root 'tools/limine'
+    $git = Find-Tool 'git.exe' 'CALYX_GIT'
+    if (!(Test-Path -LiteralPath "$directory/limine-bios-cd.bin")) {
+        throw 'Limine is missing. Run: .\scripts\Fetch-Limine.ps1'
+    }
+    $commit = & $git -C $directory rev-parse HEAD
+    if ($LASTEXITCODE -ne 0 -or $commit -ne $script:LimineCommit) {
+        throw 'Limine revision differs from the Phase 0 pin. Use a clean checkout from Fetch-Limine.ps1.'
+    }
+    $status = & $git -C $directory status --porcelain --untracked-files=no
+    if ($LASTEXITCODE -ne 0 -or $status) { throw 'Limine checkout has modified tracked files.' }
+    foreach ($file in @('limine-bios.sys', 'limine-bios-cd.bin', 'limine-uefi-cd.bin', 'BOOTX64.EFI')) {
+        if (!(Test-Path -LiteralPath "$directory/$file" -PathType Leaf)) { throw "Missing Limine file: $file" }
+    }
+    return $directory
+}
