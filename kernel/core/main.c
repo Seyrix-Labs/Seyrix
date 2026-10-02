@@ -5,6 +5,9 @@
 #include <calyx/log.h>
 #include <calyx/pmm.h>
 #include <calyx/vmm.h>
+#include <calyx/irq.h>
+#include <calyx/time.h>
+#include <calyx/sync.h>
 
 static _Noreturn void phase1_on_stack(void)
 {
@@ -36,8 +39,24 @@ static _Noreturn void phase1_on_stack(void)
     __asm__ volatile ("call *%0" : : "r"(UINT64_C(0xffffffffa0000000)) : "memory");
 #endif
 #endif
-    log_text("Phase 1 complete; halting CPU.\n");
-    arch_halt();
+    log_text("Phase 1 foundations initialized.\n");
+    if (arch_irq_enabled()) { kernel_panic("Interrupts enabled before initialization"); }
+    const struct irq_controller *controller = arch_interrupt_controller_init();
+    log_text("Interrupt controller initialized.\n");
+    irq_init(controller);
+    log_text("IRQ subsystem initialized.\n");
+#if CALYX_TEST_MODE == 12
+    __asm__ volatile ("int $48" : : : "memory");
+#endif
+    phase2_self_test();
+    log_text("Timer initialized.\n");
+    if (arch_irq_enabled()) { kernel_panic("Interrupts enabled before timer ready"); }
+    log_text("PASS: IF clear through Phase 2 initialization.\n");
+    arch_irq_enable();
+    log_text("Interrupts enabled.\n");
+    phase2_live_test();
+    log_text("Phase 2 complete.\nEntering kernel idle loop.\n");
+    for (;;) { arch_idle_wait(); }
 }
 
 _Noreturn void kernel_main(void)

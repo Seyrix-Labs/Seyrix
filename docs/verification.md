@@ -1,5 +1,117 @@
 # Calyx verification
 
+## Phase 2 — executed 2026-10-02
+
+The full command below exited **0** under Windows PowerShell **5.1.19041.7725**,
+without WSL. Clang/LLD **22.1.3**, xorriso **1.5.8.pl01**, QEMU **11.0.50**,
+q35/TCG/one CPU/BIOS CD boot. Limine **v10.0.0** and its pinned commit/header
+remain unchanged. The normal kernel and ISO were restored and retested after
+every test image. Phase 3 was not implemented.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/Phase2.ps1
+```
+
+| Executed check | Result | Evidence |
+| --- | --- | --- |
+| Clean build | PASS | Removed workspace build; rebuilt 16 C and 2 Assembly files; original C17 warnings-as-errors and static LLD validation retained |
+| ELF/security and ISO | PASS | Four non-W+X LOAD segments; no interpreter/dynamic segment; higher-half executable entry; BIOS/EFI ISO creation |
+| Normal boot | PASS | 64/128/256 MiB before regressions and again after restoring normal image; ordered initialization and no panic/exception |
+| Controlled STI | PASS | Runtime IF checks before controller setup and after timer setup; serial ordering checked by Smoke |
+| IRQ registration/removal | PASS | Null owner/handler, invalid line, reserved cascade and duplicate/conflicting registration rejected; wrong-owner mask/removal rejected; remove masks and clears callback; re-registration succeeds |
+| Returning IRQ dispatch | PASS | INT33 invokes handler with IF clear, returns through saved frame; post-removal INT33 does not invoke removed handler; mutation from callback rejected |
+| Invalid vectors | PASS | Validated 32/47; rejected 0/31/48/256; explicit Unrouted image executes INT48 and panics; QMP HLT=1/IF clear |
+| Masks/cascade | PASS | All sources initially masked; slave IRQ8 enable/disable updates cascade; final PIC IMRs master=fe, slave=ff in QMP; only IRQ0 enabled |
+| Physical timer masking | PASS | PIT channel 2 one-shot waits approximately 30 ms with IRQ0 masked and IF set; tick count unchanged; unmask followed by repeated physical delivery |
+| Timer ownership/lifecycle | PASS | Duplicate init and conflicting IRQ0 owner rejected; shutdown/removal and duplicate shutdown tested; restart succeeds and unused IRQs stay masked |
+| Interrupt state/synchronization | PASS | Nested saves with initial IF clear preserve clear state; nested distinct atomic spinlocks with initial IF set keep IF clear until outer release then restore set |
+| PIT/monotonic time/EOI | PASS | Normal boot waits for at least 100 physical interrupts; ticks/time advance; acknowledged IRQ0 count equals ticks under IF=0 snapshot; repeated delivery requires PIC EOI |
+| HLT wake-up/extended run | PASS | HLT waits between deliveries; extended snapshot ticks=0xc1e (3,102), time=31,020,465,300 ns; another 3,000 ticks after initial sample |
+| Final CPU state | PASS | 128 MiB: HLT=1, RFL=00000202 (IF set), CPL=0, CS=0008, SS=0010, TR=0028, IDT limit=0fff; CR3=54000, CR0=80010011 (WP), EFER=0d00 (NXE) |
+| Phase 0 regressions | PASS | Original panic/halt IF clear; missing compiler actionable rejection; wrong PanicTest expectation times out and is explicitly required to fail; ELF/static/security checks |
+| Phase 1 exception regressions | PASS | Divide, InvalidOpcode, PageFault, Guard, StackOverflow, WriteProtect, NoExecute: all original complete-frame/vector/error/CR2 assertions and HLT/IF-clear checks retained and executed |
+| Phase 1 memory/boot regressions | PASS | Normal PMM/VMM sanity; Memory exhaustion/usable-only/OOM/full recovery; MissingResponse and MalformedResponse panic tests; owned CR3 and guarded stack transition |
+| PowerShell 5.1 compatibility | PASS | Entire Phase2 command (including complete Phase1 command) executed by powershell.exe; both transcripts record version |
+| Restoration | PASS | Final normal build, ELF inspection, ISO and 64/128/256 MiB smoke tests passed |
+
+**FAIL: none in the required suite.** The deliberate mismatched smoke expectation
+is an expected rejection, not a passing boot. No regression assertion, compiler
+warning or page protection was weakened. Normal completion now intentionally
+requires IF set in idle; fatal paths still require IF clear.
+
+Observed production initialization tail:
+
+```text
+Phase 1 foundations initialized.
+Interrupt controller initialized.
+IRQ subsystem initialized.
+PASS: IRQ ownership, registration/removal, dispatch, vectors, masks, cascade.
+PASS: Timer exclusive ownership, shutdown/restart, unused IRQ masking.
+Timer initialized.
+PASS: IF clear through Phase 2 initialization.
+Interrupts enabled.
+PASS: Hardware timer masking suppresses delivery with IF set.
+PASS: Interrupt state restore and nested IRQ-safe spinlocks.
+Timer ticks: 0x0000000000000066
+Kernel time ns: 0x000000003ccc32c4
+PASS: Timer delivery, monotonic time, EOI, HLT wake-up.
+Phase 2 complete.
+Entering kernel idle loop.
+```
+
+Generated evidence: `build/verification/phase1-suite.log`, `phase2-suite.log`;
+`Extended-Timer-*`, `Unrouted-*`, `Phase2-Normal-64/128/256-*` serial/register/QEMU
+logs and PIC logs for live timer images. All older regression modes also have
+per-mode logs from the included Phase1 suite. Logs/artifacts remain Git-ignored.
+Final deliverables: `build/calyx-kernel.elf`, `build/calyx.iso`, `build/kernel.map`.
+
+Implementation inventory:
+
+- Added `kernel/arch/x86_64/irq_state.c`, `pic.c`, `pit.c`: privileged IF helpers,
+  isolated controller backend, PIT source, tick/time snapshots and masking fixture.
+- Added `kernel/include/calyx/irq.h`, `sync.h`, `time.h`: ownership/backend contracts,
+  IRQ-safe atomic spinlock and generic time API.
+- Added `kernel/interrupts/irq.c`, `irq_test.c`: registration/lifecycle/dispatch,
+  callback/masking/synchronization/timer verification.
+- Changed `kernel/arch/x86_64/interrupts.S`, `kernel/core/main.c`: returning IRQ
+  path and controlled initialization/interrupt enablement/idle.
+- Changed `scripts/Build.ps1`, `tests/Smoke.ps1`; added `tests/Phase2.ps1`:
+  Timer/Unrouted modes, serial/QMP checks and full regression/restoration suite.
+- Updated README, architecture, boot, build, roadmap, verification and interrupt
+  README; added `docs/interrupts.md` with backend/timer/lifetime limitations.
+
+Unresolved observed bugs: **none in the executed suite**. Architectural limits:
+single CPU; immutable PIC routing and exclusive IRQ ownership; no APIC/IOAPIC
+backend, shared IRQs or deadline-quality clock. Time counts delivered periods,
+so masked/long-disabled intervals can lose/coalesce ticks. Callback removal is
+safe only on the current single CPU; SMP requires lifetime synchronization.
+PMM/VMM remain IF=0 APIs and are never called from timer callbacks. See
+[contracts and limitations](interrupts.md) for the pending-edge removal rule,
+boot-test channel 2 ownership and timer accuracy.
+
+**UNTESTED:** UEFI and physical hardware (no configured firmware/hardware fixture);
+other RAM sizes and emulation machines/accelerators (outside current suite);
+physical IRQ1/slave delivery and spurious IRQ7/15 (no device/fault fixture; callback
+dispatch is tested with software INT33); all-register sentinel preservation on
+IRQ return (boot/frame return and repeated delivery tested, but no dedicated
+sentinel fixture); NMI concurrency and IRQ-induced exception/stack exhaustion;
+counter saturation/rollover (impractical runtime); oscillator accuracy against an
+independent clock; APIC/IOAPIC and SMP (not implemented); PowerShell 7 rerun
+(required compatibility run used 5.1). Previously untested Phase1 fixtures remain
+untested. The extended run covers approximately 31 seconds of delivered time,
+not an hours-long soak. No required BIOS/QEMU test was blocked.
+
+Recommended Phase 3: single-CPU kernel threads, guarded per-thread stacks,
+context-switch register preservation, basic scheduling, timer preemption and
+sleep/wakeup with explicit lifecycle and race tests. Keep userspace, syscalls,
+storage, networking and SMP deferred. Phase 3 has not begun.
+
+---
+
+The Phase 1 and Phase 0 sections below are historical records. Their original
+normal-boot IF-clear behavior has been superseded by Phase 2 idle; their fatal-path
+and memory/protection regression assertions were rerun above.
+
 ## Phase 1 — executed 2026-10-02
 
 Final full-suite command exited **0** under Windows PowerShell

@@ -1,6 +1,6 @@
 # Architecture and decisions
 
-Status: the Phase 0 boot path and Phase 1 CPU/memory foundation are implemented.
+Status: Phases 0–2 boot, CPU/memory and interrupt/timer foundations are implemented.
 Scheduling, processes, syscalls and compatibility layers remain plans.
 
 Calyx owns its kernel implementation. Limine supplies only the initial loader
@@ -41,9 +41,11 @@ Decisions:
   The IDT contains 256 present ring-0 interrupt gates.
 - Stubs save 15 GPRs and the long-mode CPU frame, clear DF, align the C call
   stack and normalize error codes. CPU error-code vectors: 8, 10–14, 17, 21,
-  29, 30. Other vectors receive synthetic zero. All handlers halt.
+  29, 30. Other vectors receive synthetic zero. Exceptions halt; routed IRQs return.
 - Double fault, NMI and machine check have separate guarded IST stacks.
-  Maskable hardware interrupts remain disabled. There is no IRQ routing or EOI.
+  Maskable interrupts stay disabled until owned paging, IRQ routing and the PIT
+  clock are ready. PIC is isolated behind a controller interface; IRQ dispatch
+  owns callback lifetime and EOI. See `interrupts.md` for contracts and limitations.
 - Owned four-level supervisor paging, 4 KiB leaves, NX required, CR0.WP enabled.
   See `memory.md` for ownership, reservations and stack layout.
 

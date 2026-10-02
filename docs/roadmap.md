@@ -9,20 +9,24 @@ validated/copied Limine map, physical frame allocation, owned four-level paging,
 NX/WP permissions and guarded kernel/IST stacks. Windows PowerShell 5.1 normal,
 fault and memory tests pass; see verification.md. No scheduling, GUI or userland.
 
-Phase 2 — planned: timer/interrupt routing, kernel synchronization and single-CPU
-threads with a basic scheduler. Verify context switching and blocking/wakeup.
+Phase 2 — implemented: controller-backed hardware IRQs, PIC bootstrap routing,
+PIT timer, monotonic time API, synchronization and ownership. See verification.md.
 
-Phase 3 — planned: ring 3, validated ELF loading, minimal syscalls, user-copy and
+Phase 3 — planned, not started: single-CPU kernel threads and a basic scheduler,
+guarded per-thread stacks, context switching, timer preemption and sleep/wakeup.
+Verify register/state preservation, lifecycle and idle transitions first.
+
+Phase 4 — planned: ring 3, validated ELF loading, minimal syscalls, user-copy and
 process lifecycle. Test isolation and invalid syscall arguments.
 
-Phase 4 — planned: VFS, descriptors, simple storage, libc and shell, native tools.
+Phase 5 — planned: VFS, descriptors, simple storage, libc and shell, native tools.
 
-Phase 5 — planned: POSIX semantics, dynamic loading, IPC/signals, sockets,
+Phase 6 — planned: POSIX semantics, dynamic loading, IPC/signals, sockets,
 expanded device/input/audio support and software ports.
 
-Phase 6 — planned: graphics/windowing, desktop, package management/repositories.
+Phase 7 — planned: graphics/windowing, desktop, package management/repositories.
 
-Phase 7 — planned: evidence-driven Wine feasibility and user-space port.
+Phase 8 — planned: evidence-driven Wine feasibility and user-space port.
 
 Each phase needs separate acceptance criteria and explicit scope approval.
 Ordering may change with evidence; these are goals, not delivery promises.

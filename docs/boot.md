@@ -3,7 +3,8 @@
 Implemented path: BIOS -> pinned Limine v10.0.0 CD loader -> higher-half ELF64 ->
 `calyx_entry` (C) -> COM1 setup -> base revision check -> `kernel_main` ->
 GDT/TSS/IDT -> validated/copied memory information -> PMM -> owned paging ->
-guarded stack continuation -> memory sanity tests -> interrupt-disabled halt.
+guarded stack continuation -> memory sanity tests -> PIC/IRQ/PIT initialization ->
+controlled STI -> timer/synchronization tests -> timer-woken HLT idle.
 
 Limine supplies long mode, zeroed ELF BSS, initial mappings and stack. The C entry,
 higher-half address, four ELF LOAD segments, strict build flags and loader pin
@@ -17,8 +18,10 @@ No alternative diagnostic channel or framebuffer renderer exists.
 Exceptions print name/vector, normalized error code, RIP/CS/RFLAGS/RSP/SS and
 all GPRs; page faults also print CR2. Long-mode interrupt frames always contain
 SS:RSP, including same-privilege entry. DF/NMI/machine check use separate ISTs.
-All handlers halt; there is no recovery, IRQ routing, PIC/APIC setup or AP startup.
+Exceptions halt; routed IRQs restore the frame and return with IRETQ. PIC routing
+and PIT are implemented; APIC discovery and AP startup are deferred.
 
-Normal completion, panic and exceptions use the existing Assembly `cli; hlt`
-loop. This halts only the boot CPU. Loader memory remains reserved after the
+Panic and exceptions use the existing Assembly `cli; hlt` loop. Normal completion
+uses `sti; hlt` idle and wakes on timer interrupts. Only the boot CPU runs.
+Loader memory remains reserved after the
 stack/table switch. BIOS/QEMU is verified; UEFI and hardware are UNTESTED.

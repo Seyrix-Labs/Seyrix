@@ -1,0 +1,78 @@
+#include <calyx/irq.h>
+#include <calyx/sync.h>
+#include <calyx/time.h>
+#include <calyx/panic.h>
+#include <calyx/log.h>
+#include "io.h"
+/* 1193182 Hz nominal PC PIT; divisor 11932 gives approximately 100 Hz.
+ * Fixed divisor avoids drift from treating each tick as exactly 10 ms. */
+#define PIT_DIVISOR 11932u
+#define PIT_HZ UINT64_C(1193182)
+static const char timer_owner;
+static bool active;
+static uint64_t ticks;
+static void timer_interrupt(void *context)
+{
+    (void)context;
+    if (ticks != UINT64_MAX) { ++ticks; }
+}
+bool timer_init(void)
+{
+    if (arch_irq_enabled() || active || !irq_register(0, &timer_owner, timer_interrupt, 0)) { return false; }
+    outb(0x43, 0x34); /* Channel 0, lo/hi, periodic rate generator mode 2. */
+    outb(0x40, (uint8_t)(PIT_DIVISOR & 255));
+    outb(0x40, (uint8_t)(PIT_DIVISOR >> 8));
+    active = true;
+    if (!irq_set_mask(0, &timer_owner, false)) {
+        (void)irq_remove(0, &timer_owner); active = false; return false;
+    }
+    return true;
+}
+bool timer_shutdown(void)
+{
+    if (arch_irq_enabled() || !active || !irq_remove(0, &timer_owner)) { return false; }
+    outb(0x43, 0x30); /* Stop periodic operation: mode 0, maximum one-shot count. */
+    outb(0x40, 0); outb(0x40, 0);
+    active = false;
+    return true;
+}
+uint64_t kernel_ticks(void)
+{
+    irq_state state = arch_irq_save();
+    uint64_t value = ticks;
+    arch_irq_restore(state);
+    return value;
+}
+uint64_t timer_period_ns(void) { return PIT_DIVISOR * UINT64_C(1000000000) / PIT_HZ; }
+uint64_t kernel_time_ns(void)
+{
+    uint64_t value = kernel_ticks();
+    /* Integer period rounded down (<1 ns error per tick), saturate at ~584 y. */
+    uint64_t period = timer_period_ns();
+    return value > UINT64_MAX / period ? UINT64_MAX : value * period;
+}
+void timer_mask_self_test(void)
+{
+    /* Test fixture only: PIT channel 2 one-shot measures ~30ms while IRQ0 is
+     * masked and IF remains set. Bounded polling is never the kernel clock.
+     * Preserve port 61 gate/speaker state; channel 2 otherwise has no owner. */
+    irq_state state = arch_irq_save();
+    if (!active || !irq_set_mask(0, &timer_owner, true)) { kernel_panic("Timer mask setup failed"); }
+    uint64_t before = ticks;
+    uint8_t speaker = inb(0x61);
+    outb(0x61, (uint8_t)(speaker & 0xfc));
+    outb(0x43, 0xb0);
+    outb(0x42, 0xd3); outb(0x42, 0x8b); /* 35795 counts. */
+    outb(0x61, (uint8_t)((speaker & 0xfc) | 1));
+    arch_irq_restore(state);
+    unsigned int attempts = 0;
+    while ((inb(0x61) & 0x20) == 0 && attempts < 10000000) { ++attempts; }
+    state = arch_irq_save();
+    outb(0x61, speaker);
+    if (attempts == 10000000 || ticks != before || !irq_is_masked(0)) {
+        kernel_panic("Masked timer delivered or PIT test timed out");
+    }
+    if (!irq_set_mask(0, &timer_owner, false)) { kernel_panic("Timer unmask failed"); }
+    arch_irq_restore(state);
+    log_text("PASS: Hardware timer masking suppresses delivery with IF set.\n");
+}

@@ -41,8 +41,10 @@ Do not write it to a physical disk as part of verification.
 Run-Qemu uses software emulation (TCG), q35, 128 MiB, one CPU, BIOS, serial stdout,
 and no monitor or graphical display. Ctrl+C stops it. Smoke starts a hidden QEMU,
 captures fresh serial output, checks all boot lines in order, rejects panic, and
-checks QEMU CPU registers through a localhost QMP monitor for `HLT=1` and cleared
-interrupt-enable flag. It stops its own emulator process on success or failure.
+checks QEMU CPU registers through a localhost QMP monitor for `HLT=1` and IF set
+in normal idle (IF clear for panic/fault images). It stops its own emulator
+process on success or failure. Phase 2 additionally checks timer diagnostics
+and PIC masks.
 It also checks CPL 0, TSS/IDT, owned CR3, CR0.WP and EFER.NXE for completed
 Phase 1 boots. Timeout and RAM are configurable:
 `.\tests\Smoke.ps1 -TimeoutSeconds 40 -MemoryMiB 256`. Logs remain under `build/`.
@@ -64,17 +66,21 @@ only the workspace `build/` directory and rejects links; it keeps tool downloads
 Fetch-Limine downloads only a pinned bootloader checkout, verifies its commit and
 unmodified tracked files, and never overwrites an existing checkout.
 
-Full Phase 1 verification (close interactive QEMU instances holding the ISO):
+Full verification (close interactive QEMU instances holding the ISO):
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/Phase1.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/Phase2.ps1
 ```
 
 This cleans, builds, inspects ELF, creates ISO, boots at 64/128/256 MiB, runs
 fault/memory and Phase 0 regression tests, then restores a tested normal image.
 Evidence is preserved under `build/verification/`. Individual build modes:
 `Normal`, `Divide`, `InvalidOpcode`, `PageFault`, `Guard`, `StackOverflow`,
-`WriteProtect`, `NoExecute`, `MissingResponse`, `MalformedResponse`, `Memory`.
+`WriteProtect`, `NoExecute`, `MissingResponse`, `MalformedResponse`, `Memory`,
+`Timer`, `Unrouted`. Phase2 includes the full Phase1 suite, a further 3000 timer
+interrupts (approximately 30 seconds), unrouted-vector rejection and a restored
+normal image at all three RAM sizes.
 
 ```powershell
 .\scripts\Build.ps1 -Test PageFault
@@ -86,7 +92,7 @@ Evidence is preserved under `build/verification/`. Individual build modes:
 .\tests\Smoke.ps1
 ```
 
-Normal boot includes small PMM/VMM sanity checks. `Memory` also tests exhaustion,
+Normal boot includes small PMM/VMM/IRQ/timer sanity checks. `Memory` also tests exhaustion,
 usable-only allocation, OOM and full recovery. Missing/malformed response tests
 inject local memory-response substitutions without modifying Limine.
 

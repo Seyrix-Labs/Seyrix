@@ -38,8 +38,33 @@ exception_common:
      * Keep the original frame address before aligning the SysV call stack. */
     movq %rsp, %rdi
     andq $-16, %rsp
+    cmpq $32, 120(%rdi)
+    jae irq_common
     call exception_dispatch
     ud2
+
+irq_common:
+    /* RBX is callee-saved; retain the unaligned frame for full restoration. */
+    movq %rdi, %rbx
+    call irq_dispatch
+    movq %rbx, %rsp
+    popq %r15
+    popq %r14
+    popq %r13
+    popq %r12
+    popq %r11
+    popq %r10
+    popq %r9
+    popq %r8
+    popq %rbp
+    popq %rdi
+    popq %rsi
+    popq %rdx
+    popq %rcx
+    popq %rbx
+    popq %rax
+    addq $16, %rsp
+    iretq
 
 .section .rodata
 .balign 8

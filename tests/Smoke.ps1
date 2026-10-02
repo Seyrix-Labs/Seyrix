@@ -1,5 +1,5 @@
 param([ValidateRange(1, 120)][int]$TimeoutSeconds = 40, [switch]$PanicTest,
-    [ValidateSet('Normal', 'Divide', 'InvalidOpcode', 'PageFault', 'Guard', 'MissingResponse', 'MalformedResponse', 'Memory', 'StackOverflow', 'WriteProtect', 'NoExecute')]
+    [ValidateSet('Normal', 'Divide', 'InvalidOpcode', 'PageFault', 'Guard', 'MissingResponse', 'MalformedResponse', 'Memory', 'StackOverflow', 'WriteProtect', 'NoExecute', 'Timer', 'Unrouted')]
     [string]$Test = 'Normal', [ValidateRange(64, 4096)][int]$MemoryMiB = 128)
 . "$PSScriptRoot/../scripts/Common.ps1"
 if (!(Test-Path -LiteralPath "$script:Build/calyx.iso")) { throw 'Create the ISO before testing.' }
@@ -23,7 +23,7 @@ $arguments = @('-machine q35', '-accel tcg', "-m ${MemoryMiB}M", '-smp 1',
     "-qmp tcp:127.0.0.1:${port},server=on,wait=off")
 $process = Start-Process -FilePath $qemu -ArgumentList $arguments -PassThru -WindowStyle Hidden `
     -RedirectStandardError $stderr -RedirectStandardOutput $stdout
-$expected = "Phase 1 complete; halting CPU.`n"
+$expected = "Entering kernel idle loop.`n"
 if ($PanicTest) { $expected = "CALYX PANIC: Phase 0 panic self-test`n" }
 $faults = @{
     Divide = @('Divide error', '0000000000000000', '0000000000000000')
@@ -37,6 +37,7 @@ $faults = @{
 if ($faults.ContainsKey($Test)) { $expected = "Unhandled kernel exception; halting CPU.`n" }
 if ($Test -eq 'MissingResponse') { $expected = "CALYX PANIC: Missing required Limine response`n" }
 if ($Test -eq 'MalformedResponse') { $expected = "CALYX PANIC: Malformed Limine memory map`n" }
+if ($Test -eq 'Unrouted') { $expected = "CALYX PANIC: Unrouted interrupt vector`n" }
 $passed = $false
 $client = $null
 $readerQmp = $null
@@ -63,10 +64,10 @@ try {
             $reader = New-Object IO.StreamReader($stream)
             try { $output = $reader.ReadToEnd().Replace("`r", '') }
             finally { $reader.Dispose() }
-            if (!$PanicTest -and $Test -notin @('MissingResponse', 'MalformedResponse') -and $output.Contains('CALYX PANIC:')) {
+            if (!$PanicTest -and $Test -notin @('MissingResponse', 'MalformedResponse', 'Unrouted') -and $output.Contains('CALYX PANIC:')) {
                 throw "Kernel panicked. See $serial"
             }
-            if ($Test -in @('Normal', 'Memory') -and $output.Contains('CALYX EXCEPTION:')) {
+            if ($Test -in @('Normal', 'Memory', 'Timer') -and $output.Contains('CALYX EXCEPTION:')) {
                 throw "Unexpected exception. See $serial"
             }
             if ($output.Contains($expected)) { $passed = $true; break }
@@ -133,7 +134,37 @@ try {
     if ($state -notmatch 'HLT=1') { throw "CPU did not halt. See $registers" }
     if ($state -notmatch '(?:RFL|EFL)=([0-9a-fA-F]+)') { throw 'Missing CPU flags in QEMU response.' }
     $eflags = [Convert]::ToUInt64($Matches[1], 16)
-    if ($eflags -band 0x200) { throw 'Maskable interrupts remain enabled at halt.' }
+    $runningTimer = !$PanicTest -and $Test -in @('Normal', 'Memory', 'Timer')
+    if ($runningTimer) {
+        if (!($eflags -band 0x200)) { throw 'IF disabled in final idle state.' }
+        foreach ($stage in @('Phase 1 foundations initialized.', 'Interrupt controller initialized.',
+            'IRQ subsystem initialized.', 'Timer initialized.', 'PASS: IF clear through Phase 2 initialization.',
+            'Interrupts enabled.', 'PASS: Interrupt state restore and nested IRQ-safe spinlocks.',
+            'PASS: Timer delivery, monotonic time, EOI, HLT wake-up.', 'Phase 2 complete.', 'Entering kernel idle loop.')) {
+            $found = $output.IndexOf($stage + "`n", $position, [StringComparison]::Ordinal)
+            if ($found -lt 0) { throw "Missing/out-of-order Phase 2 stage: $stage" }
+            $position = $found + $stage.Length
+        }
+        foreach ($stage in @('PASS: IRQ ownership, registration/removal, dispatch, vectors, masks, cascade.',
+            'PASS: Timer exclusive ownership, shutdown/restart, unused IRQ masking.',
+            'PASS: Hardware timer masking suppresses delivery with IF set.')) {
+            if (!$output.Contains($stage + "`n")) { throw "Missing IRQ verification: $stage" }
+        }
+        if ($output -notmatch 'Timer ticks: 0x([0-9a-f]+)' -or [Convert]::ToUInt64($Matches[1], 16) -lt 100) {
+            throw 'Timer did not advance by 100 ticks.'
+        }
+        if ($output -notmatch 'Kernel time ns: 0x([0-9a-f]+)' -or [Convert]::ToUInt64($Matches[1], 16) -lt 1000000000) {
+            throw 'Kernel time did not advance by one second.'
+        }
+        if ($Test -eq 'Timer') {
+            if (!$output.Contains("PASS: Extended repeated timer delivery.`n") -or
+                $output -notmatch 'Extended timer ticks: 0x([0-9a-f]+)' -or
+                [Convert]::ToUInt64($Matches[1], 16) -lt 3100) { throw 'Extended timer delivery failed.' }
+        }
+        $pic = Invoke-Qmp @{ execute = 'human-monitor-command'; arguments = @{ 'command-line' = 'info pic' } }
+        Set-Content -LiteralPath "$script:Build/smoke-pic.log" -Value $pic -Encoding UTF8
+        if ($pic -notmatch 'pic0:.*imr=fe' -or $pic -notmatch 'pic1:.*imr=ff') { throw 'Unexpected PIC masks.' }
+    } elseif ($eflags -band 0x200) { throw 'Maskable interrupts remain enabled at fault halt.' }
     if ($state -notmatch 'CPL=0') { throw 'Kernel did not halt in ring 0.' }
     if (!$PanicTest -and $Test -notin @('MissingResponse', 'MalformedResponse')) {
         if ($state -notmatch 'TR =0028' -or $state -notmatch 'IDT=\s+[0-9a-fA-F]+ 00000fff') {
@@ -151,7 +182,7 @@ try {
             throw 'CPU is not using the Calyx page-table root.'
         }
     }
-    Write-Host "PASS: expected serial output, CPU halted, interrupts disabled (PanicTest=$PanicTest, Test=$Test, RAM=${MemoryMiB}MiB). Log: $serial"
+    Write-Host "PASS: expected serial output, CPU halted, interrupt state verified (PanicTest=$PanicTest, Test=$Test, RAM=${MemoryMiB}MiB). Log: $serial"
 } finally {
     if ($writerQmp) { $writerQmp.Dispose() }
     if ($readerQmp) { $readerQmp.Dispose() }

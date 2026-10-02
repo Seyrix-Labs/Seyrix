@@ -1,5 +1,5 @@
 param([switch]$PanicTest,
-    [ValidateSet('Normal', 'Divide', 'InvalidOpcode', 'PageFault', 'Guard', 'MissingResponse', 'MalformedResponse', 'Memory', 'StackOverflow', 'WriteProtect', 'NoExecute')]
+    [ValidateSet('Normal', 'Divide', 'InvalidOpcode', 'PageFault', 'Guard', 'MissingResponse', 'MalformedResponse', 'Memory', 'StackOverflow', 'WriteProtect', 'NoExecute', 'Timer', 'Unrouted')]
     [string]$Test = 'Normal')
 . "$PSScriptRoot/Common.ps1"
 & "$PSScriptRoot/Configure.ps1"
@@ -10,8 +10,9 @@ $sources = @('kernel/arch/x86_64/boot.c', 'kernel/arch/x86_64/serial.c',
     'kernel/arch/x86_64/interrupts.S', 'kernel/arch/x86_64/paging.c',
     'kernel/core/main.c', 'kernel/core/panic.c', 'kernel/core/log.c',
     'kernel/core/string.c', 'kernel/memory/pmm.c', 'kernel/memory/vmm_test.c',
-    'kernel/interrupts/exceptions.c')
-$testMode = @('Normal', 'Divide', 'InvalidOpcode', 'PageFault', 'Guard', 'MissingResponse', 'MalformedResponse', 'Memory', 'StackOverflow', 'WriteProtect', 'NoExecute').IndexOf($Test)
+    'kernel/interrupts/exceptions.c', 'kernel/interrupts/irq.c', 'kernel/interrupts/irq_test.c',
+    'kernel/arch/x86_64/irq_state.c', 'kernel/arch/x86_64/pic.c', 'kernel/arch/x86_64/pit.c')
+$testMode = @('Normal', 'Divide', 'InvalidOpcode', 'PageFault', 'Guard', 'MissingResponse', 'MalformedResponse', 'Memory', 'StackOverflow', 'WriteProtect', 'NoExecute', 'Timer', 'Unrouted').IndexOf($Test)
 if ($PanicTest -and $Test -ne 'Normal') { throw 'PanicTest cannot be combined with another test mode.' }
 $flags = @('--target=x86_64-unknown-none-elf', '-ffreestanding', '-fno-stack-protector',
     '-fno-pic', '-fno-pie', '-mno-red-zone', '-mcmodel=kernel', '-mgeneral-regs-only',
