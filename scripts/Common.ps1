@@ -55,3 +55,17 @@ function Assert-Limine {
     }
     return $directory
 }
+
+function Get-UefiFirmware {
+    $share = Join-Path (Split-Path (Get-Qemu)) 'share'
+    $code = $env:SEYRIX_UEFI_CODE
+    $vars = $env:SEYRIX_UEFI_VARS
+    if (!$code) { $code = Join-Path $share 'edk2-x86_64-code.fd' }
+    if (!$vars) { $vars = Join-Path $share 'edk2-i386-vars.fd' }
+    foreach ($path in @($code, $vars)) {
+        if (!(Test-Path -LiteralPath $path -PathType Leaf)) {
+            throw "Missing UEFI firmware: $path. Set SEYRIX_UEFI_CODE and SEYRIX_UEFI_VARS to a matching x86-64 EDK2 code/variables pair."
+        }
+    }
+    return @{ Code = [IO.Path]::GetFullPath($code); Vars = [IO.Path]::GetFullPath($vars) }
+}

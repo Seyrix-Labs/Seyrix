@@ -10,7 +10,9 @@ Put executables on PATH or set full executable paths in `SEYRIX_CLANG`, `SEYRIX_
 `SEYRIX_GIT`, `SEYRIX_XORRISO`, `SEYRIX_QEMU`. QEMU also checks
 `C:\Program Files\qemu\qemu-system-x86_64.exe`. Paths with spaces are supported.
 Validation is stage-specific: `Validate-Tools.ps1 -Stage Kernel` permits compilation
-without image or emulator tools. The default checks all stages.
+without image or emulator tools. The default checks kernel, CD image, emulator
+and USB generator dependencies. Optional UEFI firmware has its own `Uefi` stage
+so missing firmware does not break the existing BIOS/CD workflow.
 
 Run these from the repository root:
 
@@ -99,3 +101,81 @@ inject local memory-response substitutions without modifying Limine.
 If local execution policy blocks scripts, use a session-scoped policy appropriate
 to your machine, e.g. `Set-ExecutionPolicy -Scope Process Bypass`; scripts never
 change global policy themselves.
+
+## Physical USB image (UEFI)
+
+The two targets serve different purposes:
+
+| Artifact | Purpose |
+| --- | --- |
+| `build/seyrix.iso` | Existing BIOS/EFI El Torito CD image, including QEMU/CD regression tests. Do not assume it is a USB disk image. |
+| `build/seyrix-usb.img` | 128 MiB raw GPT disk image with a FAT32 EFI System Partition, intended for direct USB imaging and x86-64 UEFI boot. |
+
+Build and inspect the USB target separately:
+
+```powershell
+.\scripts\Build.ps1
+.\scripts\Validate-Tools.ps1 -Stage UsbImage
+.\scripts\New-UsbImage.ps1
+.\tests\Inspect-UsbImage.ps1 -NegativeControls
+.\scripts\Validate-Tools.ps1 -Stage Uefi
+.\tests\UsbBoot.ps1
+```
+
+`New-UsbImage.ps1` uses PowerShell's built-in `Add-Type` and .NET to compile the
+host-only `scripts/UsbImage.cs` helper. No partitioning/formatting tool, mount,
+administrator privileges, WSL, Docker or new kernel dependency is needed.
+It accepts no disk/device destination: it creates only the fixed regular file
+`build/seyrix-usb.img`, rejects linked output paths, and validates the artifact
+after reopening it. Identical inputs produce identical bytes (fixed GPT IDs,
+volume serial, timestamps, allocation order and zeroed unused space).
+
+The image has 512-byte sectors, protective MBR, primary/backup GPT with CRC32,
+and one ESP of type `C12A7328-F81F-11D2-BA4B-00A0C93EC93B`, starting at LBA
+2048 (1 MiB) and ending at LBA 262110. The FAT32 volume uses 512-byte clusters,
+32 reserved sectors, two 2048-sector FATs, FSInfo and backup boot sectors.
+Its contents are:
+
+```text
+EFI/BOOT/BOOTX64.EFI     pinned Limine x86-64 EFI application
+boot/seyrix-kernel.elf  current built kernel, including the framebuffer message
+limine.conf            byte-for-byte copy of tools/limine.conf
+```
+
+Firmware discovers `/EFI/BOOT/BOOTX64.EFI` through the standard removable-media
+path; no manually registered NVRAM entry is required. Pinned Limine v10.0.0
+finds `/limine.conf` on the boot partition; its existing
+`path: boot():/boot/seyrix-kernel.elf` selects the ELF on that same partition.
+The generator validates the pinned checkout using the existing commit check
+and does not download or replace Limine. This target is UEFI-only; it does not
+install a legacy/CSM hard-disk loader.
+
+Write `seyrix-usb.img` **as a raw disk image, sector for sector, to the intended
+removable USB flash drive** using your imaging tool. Copying the `.img` file onto
+an existing filesystem does not create bootable media. Imaging replaces the
+selected USB's partition table and contents: select the removable USB carefully,
+never an internal system drive. These build/test scripts never write physical
+devices. Select the USB's UEFI boot option on the test machine. Secure Boot trust
+for this loader is not configured by this project; the verified firmware test
+uses Secure Boot disabled.
+
+`UsbBoot.ps1` uses Windows QEMU's `share/edk2-x86_64-code.fd` with its matching
+`share/edk2-i386-vars.fd` template (the template's filename is also used for
+x86-64 by QEMU's firmware descriptor). For another installation, set
+`SEYRIX_UEFI_CODE` and `SEYRIX_UEFI_VARS` to a matching x86-64 EDK2/OVMF pair.
+Missing firmware is an explicit failure, never a fallback to SeaBIOS.
+Each run copies fresh variables into `build/uefi-test-vars.fd`, attaches the
+raw image via an emulated xHCI USB mass-storage device, and attaches no CD-ROM.
+The backing drive uses `format=raw,snapshot=on`, allowing guest writes in a
+temporary overlay while preserving the deliverable. Read-only backing media
+stalled the installed firmware/loader handoff during diagnosis; snapshot mode
+booted the same image normally.
+
+The test requires all existing normal Phase 0–4 serial, register, permission,
+timer, scheduler and Ring 3 checks plus successful framebuffer output. Evidence
+is saved as `build/verification/usb-uefi-*`, including the exact QEMU command
+and a PPM screen capture. `tests/Phase4.ps1` continues to run the complete
+existing BIOS/CD regression suite. Run it before rebuilding and verifying the
+USB image for final delivery. UEFI/QEMU success does not establish physical
+Lenovo hardware success. Phase 5 and kernel filesystem/storage support are not
+part of this target.

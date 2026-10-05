@@ -1,4 +1,4 @@
-param([ValidateSet('Kernel', 'Image', 'Run', 'All')][string]$Stage = 'All')
+param([ValidateSet('Kernel', 'Image', 'Run', 'UsbImage', 'Uefi', 'All')][string]$Stage = 'All')
 . "$PSScriptRoot/Common.ps1"
 $tools = Get-KernelTools
 Invoke-Tool $tools.Clang @('--version')
@@ -10,5 +10,15 @@ if ($Stage -in @('Image', 'All')) {
 }
 if ($Stage -in @('Run', 'All')) {
     Invoke-Tool (Get-Qemu) @('--version')
+}
+if ($Stage -in @('UsbImage', 'All')) {
+    $null = Assert-Limine
+    . "$PSScriptRoot/UsbImage.ps1"
+    Write-Host 'USB image generator: built-in PowerShell Add-Type/.NET (no external tool).'
+}
+if ($Stage -eq 'Uefi') {
+    Invoke-Tool (Get-Qemu) @('--version')
+    $firmware = Get-UefiFirmware
+    Write-Host "UEFI code: $($firmware.Code); variables template: $($firmware.Vars)"
 }
 Write-Host "Dependency validation passed: $Stage"

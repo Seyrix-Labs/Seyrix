@@ -1,10 +1,12 @@
 param([ValidateRange(1, 120)][int]$TimeoutSeconds = 90, [switch]$PanicTest,
     [ValidateSet('Normal', 'Divide', 'InvalidOpcode', 'PageFault', 'Guard', 'MissingResponse', 'MalformedResponse', 'Memory', 'StackOverflow', 'WriteProtect', 'NoExecute', 'Timer', 'Unrouted')]
     [string]$Test = 'Normal', [ValidateRange(64, 4096)][int]$MemoryMiB = 128,
-    [switch]$NoVga, [string]$Screenshot = '',
+    [switch]$NoVga, [string]$Screenshot = '', [switch]$UsbDisk,
     [ValidateSet('Any', 'Displayed', 'Unavailable')][string]$Framebuffer = 'Any')
 . "$PSScriptRoot/../scripts/Common.ps1"
-if (!(Test-Path -LiteralPath "$script:Build/seyrix.iso")) { throw 'Create the ISO before testing.' }
+$image = "$script:Build/seyrix.iso"
+if ($UsbDisk) { $image = "$script:Build/seyrix-usb.img" }
+if (!(Test-Path -LiteralPath $image)) { throw "Create the boot image before testing: $image" }
 $qemu = Get-Qemu
 $serial = Join-Path $script:Build 'smoke-serial.log'
 $stderr = Join-Path $script:Build 'smoke-qemu.log'
@@ -24,6 +26,26 @@ $arguments = @('-machine q35', '-accel tcg', "-m ${MemoryMiB}M", '-smp 1',
     ('-serial "file:{0}"' -f $serial), '-monitor none', '-no-reboot', '-no-shutdown',
     "-qmp tcp:127.0.0.1:${port},server=on,wait=off")
 if ($NoVga) { $arguments += '-vga none' }
+if ($UsbDisk) {
+    $firmware = Get-UefiFirmware
+    $variables = "$script:Build/uefi-test-vars.fd"
+    if (Test-Path -LiteralPath $variables) {
+        if ((Get-Item -LiteralPath $variables).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'UEFI test variables must not be a link.' }
+    }
+    Copy-Item -LiteralPath $firmware.Vars -Destination $variables -Force
+    # Replace the CD/SeaBIOS command entirely. Fresh variables require discovery
+    # through EFI/BOOT/BOOTX64.EFI rather than a saved per-disk boot entry.
+    # snapshot=on allows guest media writes while preserving the input .img.
+    $arguments = @('-machine q35', '-accel tcg', "-m ${MemoryMiB}M", '-smp 1', '-display none',
+        ('-drive if=pflash,format=raw,readonly=on,file="{0}"' -f $firmware.Code),
+        ('-drive if=pflash,format=raw,file="{0}"' -f $variables),
+        ('-drive if=none,id=seyrixusb,format=raw,snapshot=on,file="{0}"' -f $image),
+        '-device qemu-xhci,id=xhci', '-device usb-storage,bus=xhci.0,drive=seyrixusb,removable=on,bootindex=1',
+        ('-serial "file:{0}"' -f $serial), '-monitor none', '-no-reboot', '-no-shutdown',
+        "-qmp tcp:127.0.0.1:${port},server=on,wait=off")
+    if ($NoVga) { $arguments += '-vga none' }
+    Set-Content -LiteralPath "$script:Build/uefi-qemu-command.txt" -Value (@($qemu) + $arguments) -Encoding UTF8
+}
 $process = Start-Process -FilePath $qemu -ArgumentList $arguments -PassThru -WindowStyle Hidden `
     -RedirectStandardError $stderr -RedirectStandardOutput $stdout
 $expected = "Entering kernel idle loop.`n"
