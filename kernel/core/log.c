@@ -1,6 +1,6 @@
-#include <calyx/arch.h>
-#include <calyx/log.h>
-#include <calyx/panic.h>
+#include <seyrix/arch.h>
+#include <seyrix/log.h>
+#include <seyrix/panic.h>
 
 void log_text(const char *text)
 {

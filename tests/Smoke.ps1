@@ -1,8 +1,8 @@
-param([ValidateRange(1, 120)][int]$TimeoutSeconds = 40, [switch]$PanicTest,
+param([ValidateRange(1, 120)][int]$TimeoutSeconds = 90, [switch]$PanicTest,
     [ValidateSet('Normal', 'Divide', 'InvalidOpcode', 'PageFault', 'Guard', 'MissingResponse', 'MalformedResponse', 'Memory', 'StackOverflow', 'WriteProtect', 'NoExecute', 'Timer', 'Unrouted')]
     [string]$Test = 'Normal', [ValidateRange(64, 4096)][int]$MemoryMiB = 128)
 . "$PSScriptRoot/../scripts/Common.ps1"
-if (!(Test-Path -LiteralPath "$script:Build/calyx.iso")) { throw 'Create the ISO before testing.' }
+if (!(Test-Path -LiteralPath "$script:Build/seyrix.iso")) { throw 'Create the ISO before testing.' }
 $qemu = Get-Qemu
 $serial = Join-Path $script:Build 'smoke-serial.log'
 $stderr = Join-Path $script:Build 'smoke-qemu.log'
@@ -18,13 +18,13 @@ $listener.Start()
 $port = $listener.LocalEndpoint.Port
 $listener.Stop()
 $arguments = @('-machine q35', '-accel tcg', "-m ${MemoryMiB}M", '-smp 1',
-    ('-cdrom "{0}"' -f "$script:Build/calyx.iso"), '-boot d', '-display none',
+    ('-cdrom "{0}"' -f "$script:Build/seyrix.iso"), '-boot d', '-display none',
     ('-serial "file:{0}"' -f $serial), '-monitor none', '-no-reboot', '-no-shutdown',
     "-qmp tcp:127.0.0.1:${port},server=on,wait=off")
 $process = Start-Process -FilePath $qemu -ArgumentList $arguments -PassThru -WindowStyle Hidden `
     -RedirectStandardError $stderr -RedirectStandardOutput $stdout
 $expected = "Entering kernel idle loop.`n"
-if ($PanicTest) { $expected = "CALYX PANIC: Phase 0 panic self-test`n" }
+if ($PanicTest) { $expected = "SEYRIX PANIC: Phase 0 panic self-test`n" }
 $faults = @{
     Divide = @('Divide error', '0000000000000000', '0000000000000000')
     InvalidOpcode = @('Invalid opcode', '0000000000000006', '0000000000000000')
@@ -35,9 +35,9 @@ $faults = @{
     NoExecute = @('Page fault', '000000000000000e', '0000000000000011')
 }
 if ($faults.ContainsKey($Test)) { $expected = "Unhandled kernel exception; halting CPU.`n" }
-if ($Test -eq 'MissingResponse') { $expected = "CALYX PANIC: Missing required Limine response`n" }
-if ($Test -eq 'MalformedResponse') { $expected = "CALYX PANIC: Malformed Limine memory map`n" }
-if ($Test -eq 'Unrouted') { $expected = "CALYX PANIC: Unrouted interrupt vector`n" }
+if ($Test -eq 'MissingResponse') { $expected = "SEYRIX PANIC: Missing required Limine response`n" }
+if ($Test -eq 'MalformedResponse') { $expected = "SEYRIX PANIC: Malformed Limine memory map`n" }
+if ($Test -eq 'Unrouted') { $expected = "SEYRIX PANIC: Unrouted interrupt vector`n" }
 $passed = $false
 $client = $null
 $readerQmp = $null
@@ -64,10 +64,10 @@ try {
             $reader = New-Object IO.StreamReader($stream)
             try { $output = $reader.ReadToEnd().Replace("`r", '') }
             finally { $reader.Dispose() }
-            if (!$PanicTest -and $Test -notin @('MissingResponse', 'MalformedResponse', 'Unrouted') -and $output.Contains('CALYX PANIC:')) {
+            if (!$PanicTest -and $Test -notin @('MissingResponse', 'MalformedResponse', 'Unrouted') -and $output.Contains('SEYRIX PANIC:')) {
                 throw "Kernel panicked. See $serial"
             }
-            if ($Test -in @('Normal', 'Memory', 'Timer') -and $output.Contains('CALYX EXCEPTION:')) {
+            if ($Test -in @('Normal', 'Memory', 'Timer') -and $output.Contains('SEYRIX EXCEPTION:')) {
                 throw "Unexpected exception. See $serial"
             }
             if ($output.Contains($expected)) { $passed = $true; break }
@@ -77,7 +77,7 @@ try {
     } while ([DateTime]::UtcNow -lt $deadline)
     if (!$passed) { throw "Boot smoke test timed out. See $serial and $stderr" }
     if (!$PanicTest) {
-        $stages = @('Calyx Kernel', 'Architecture: x86_64', 'Kernel initialization started.',
+        $stages = @('Seyrix Kernel', 'Architecture: x86_64', 'Kernel initialization started.',
             'GDT initialized.', 'TSS initialized.', 'IDT initialized.', 'Exception handlers installed.')
         if ($Test -notin @('MissingResponse', 'MalformedResponse')) {
             $stages += @('Memory map validated.', 'Physical memory manager initialized.', 'Paging initialized.',
@@ -96,7 +96,7 @@ try {
         }
         if ($faults.ContainsKey($Test)) {
             $fault = $faults[$Test]
-            foreach ($field in @("CALYX EXCEPTION: $($fault[0])", "Vector: 0x$($fault[1])",
+            foreach ($field in @("SEYRIX EXCEPTION: $($fault[0])", "Vector: 0x$($fault[1])",
                 "Error code (CPU or synthetic zero): 0x$($fault[2])")) {
                 if (!$output.Contains($field + "`n")) { throw "Incorrect exception diagnostic: $field" }
             }
@@ -161,6 +161,46 @@ try {
                 $output -notmatch 'Extended timer ticks: 0x([0-9a-f]+)' -or
                 [Convert]::ToUInt64($Matches[1], 16) -lt 3100) { throw 'Extended timer delivery failed.' }
         }
+        foreach ($stage in @('PASS: Cooperative 30000 iterations with private stack integrity.',
+            'PASS: Blocking, explicit wake and stale ID rejection.',
+            'PASS: 100 return/terminate/reap cycles, exact PMM recovery.',
+            'PASS: Live general register sentinels across asynchronous preemption.',
+            'PASS: Scheduler idle HLT and timer wake.',
+            'PASS: CPU-bound PIT preemption, nested preemption disable, monotonic time.', 'Phase 3 complete.')) {
+            if (!$output.Contains($stage + "`n")) { throw "Missing scheduler verification: $stage" }
+        }
+        foreach ($stat in @(@('Scheduler stress ticks',3200), @('Context switches',30000),
+            @('Preemptive switches',700), @('Cooperative yields',30000), @('Idle halts',1))) {
+            if ($output -notmatch ($stat[0] + ': 0x([0-9a-f]+)') -or
+                [Convert]::ToUInt64($Matches[1],16) -lt $stat[1]) { throw "Scheduler statistic below minimum: $($stat[0])" }
+        }
+        if ([regex]::Matches($output, 'Thread iterations: 0x[0-9a-f]+').Count -ne 3) { throw 'Missing CPU worker statistics.' }
+        foreach ($marker in @('PASS: Phase4 USER CPL3 and independent Ring3-Ring0-Ring3 gateway.',
+            'PASS: Phase4 non-yielding user PIT preemption, GPR integrity and mixed kernel progress.',
+            'PASS: Phase4 process A cannot write process B private memory.',
+            'PASS: Phase4 process B cannot read process A private memory.',
+            'PASS: Phase4 kernel read rejected.', 'PASS: Phase4 kernel write rejected.',
+            'PASS: Phase4 kernel execute rejected.', 'PASS: Phase4 user data NX.',
+            'PASS: Phase4 user stack NX.', 'PASS: Phase4 executable user code write rejected.',
+            'PASS: Phase4 user stack lower guard.', 'PASS: Phase4 user stack upper guard.',
+            'PASS: Phase4 fault containment and 100 process cycles with exact PMM recovery.', 'Phase 4 complete.')) {
+            if (!$output.Contains($marker + "`n")) { throw "Missing Phase4 verification: $marker" }
+        }
+        foreach ($stat in @(@('Phase4 ticks',1600), @('Phase4 user switches',200),
+            @('Phase4 CR3 switches',200), @('Phase4 Ring3 kernel gateway transitions',246),
+            @('Phase4 user PIT interrupts',500), @('Phase4 user faults',10),
+            @('Phase4 processes created',133))) {
+            if ($output -notmatch ($stat[0] + ': 0x([0-9a-f]+)') -or
+                [Convert]::ToUInt64($Matches[1],16) -lt $stat[1]) { throw "Phase4 statistic below minimum: $($stat[0])" }
+        }
+        $counts = @{}
+        foreach ($name in @('PMM baseline','PMM final','processes created','processes terminated','processes reaped','invariant failures')) {
+            if ($output -notmatch ('Phase4 ' + $name + ': 0x([0-9a-f]+)')) { throw "Missing Phase4 count: $name" }
+            $counts[$name] = [Convert]::ToUInt64($Matches[1],16)
+        }
+        if ($counts['PMM baseline'] -ne $counts['PMM final'] -or $counts['invariant failures'] -ne 0 -or
+            $counts['processes created'] -ne $counts['processes terminated'] -or
+            $counts['processes created'] -ne $counts['processes reaped']) { throw 'Phase4 resource/lifecycle mismatch.' }
         $pic = Invoke-Qmp @{ execute = 'human-monitor-command'; arguments = @{ 'command-line' = 'info pic' } }
         Set-Content -LiteralPath "$script:Build/smoke-pic.log" -Value $pic -Encoding UTF8
         if ($pic -notmatch 'pic0:.*imr=fe' -or $pic -notmatch 'pic1:.*imr=ff') { throw 'Unexpected PIC masks.' }
@@ -176,10 +216,10 @@ try {
         if ($state -notmatch 'EFER=([0-9a-fA-F]+)' -or !([Convert]::ToUInt64($Matches[1], 16) -band 0x800)) {
             throw 'EFER.NXE disabled.'
         }
-        if ($output -notmatch 'Calyx CR3: 0x([0-9a-f]+)') { throw 'Missing owned CR3 diagnostic.' }
+        if ($output -notmatch 'Seyrix CR3: 0x([0-9a-f]+)') { throw 'Missing owned CR3 diagnostic.' }
         $ownedRoot = [Convert]::ToUInt64($Matches[1], 16)
         if ($state -notmatch 'CR3=([0-9a-fA-F]+)' -or [Convert]::ToUInt64($Matches[1], 16) -ne $ownedRoot) {
-            throw 'CPU is not using the Calyx page-table root.'
+            throw 'CPU is not using the Seyrix page-table root.'
         }
     }
     Write-Host "PASS: expected serial output, CPU halted, interrupt state verified (PanicTest=$PanicTest, Test=$Test, RAM=${MemoryMiB}MiB). Log: $serial"

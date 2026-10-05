@@ -32,17 +32,17 @@ try {
     & "$PSScriptRoot/../scripts/New-Image.ps1"
     & "$PSScriptRoot/Smoke.ps1" -PanicTest
     Save-Evidence 'Panic'
-    $previousCompiler = $env:CALYX_CLANG
+    $previousCompiler = $env:SEYRIX_CLANG
     try {
-        $env:CALYX_CLANG = Join-Path $script:Build 'deliberately-missing-clang.exe'
+        $env:SEYRIX_CLANG = Join-Path $script:Build 'deliberately-missing-clang.exe'
         $rejected = $false
         try { & "$PSScriptRoot/../scripts/Configure.ps1" } catch {
-            if ($_.Exception.Message -notmatch 'CALYX_CLANG points to a missing executable') { throw }
+            if ($_.Exception.Message -notmatch 'SEYRIX_CLANG points to a missing executable') { throw }
             $rejected = $true
         }
         if (!$rejected) { throw 'Missing compiler negative control did not fail.' }
         Write-Host 'PASS: missing compiler rejected.'
-    } finally { $env:CALYX_CLANG = $previousCompiler }
+    } finally { $env:SEYRIX_CLANG = $previousCompiler }
 } finally {
     # Always restore the normal deliverable; failures are still propagated.
     & "$PSScriptRoot/../scripts/Build.ps1"

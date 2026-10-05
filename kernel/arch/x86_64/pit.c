@@ -1,8 +1,9 @@
-#include <calyx/irq.h>
-#include <calyx/sync.h>
-#include <calyx/time.h>
-#include <calyx/panic.h>
-#include <calyx/log.h>
+#include <seyrix/scheduler.h>
+#include <seyrix/irq.h>
+#include <seyrix/sync.h>
+#include <seyrix/time.h>
+#include <seyrix/panic.h>
+#include <seyrix/log.h>
 #include "io.h"
 /* 1193182 Hz nominal PC PIT; divisor 11932 gives approximately 100 Hz.
  * Fixed divisor avoids drift from treating each tick as exactly 10 ms. */
@@ -15,6 +16,7 @@ static void timer_interrupt(void *context)
 {
     (void)context;
     if (ticks != UINT64_MAX) { ++ticks; }
+    scheduler_tick();
 }
 bool timer_init(void)
 {

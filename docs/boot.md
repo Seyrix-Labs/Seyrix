@@ -1,7 +1,7 @@
 # Boot architecture
 
 Implemented path: BIOS -> pinned Limine v10.0.0 CD loader -> higher-half ELF64 ->
-`calyx_entry` (C) -> COM1 setup -> base revision check -> `kernel_main` ->
+`seyrix_entry` (C) -> COM1 setup -> base revision check -> `kernel_main` ->
 GDT/TSS/IDT -> validated/copied memory information -> PMM -> owned paging ->
 guarded stack continuation -> memory sanity tests -> PIC/IRQ/PIT initialization ->
 controlled STI -> timer/synchronization tests -> timer-woken HLT idle.

@@ -1,5 +1,5 @@
-#ifndef CALYX_X86_64_IO_H
-#define CALYX_X86_64_IO_H
+#ifndef SEYRIX_X86_64_IO_H
+#define SEYRIX_X86_64_IO_H
 
 #include <stdint.h>
 

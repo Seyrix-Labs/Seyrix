@@ -1,8 +1,8 @@
-#include <calyx/irq.h>
-#include <calyx/time.h>
-#include <calyx/sync.h>
-#include <calyx/log.h>
-#include <calyx/panic.h>
+#include <seyrix/irq.h>
+#include <seyrix/time.h>
+#include <seyrix/sync.h>
+#include <seyrix/log.h>
+#include <seyrix/panic.h>
 static void require(bool condition)
 {
     if (!condition) { kernel_panic("Phase 2 self-test failed"); }
@@ -81,7 +81,7 @@ void phase2_live_test(void)
     log_hex("Timer ticks: ", kernel_ticks());
     log_hex("Kernel time ns: ", kernel_time_ns());
     log_text("PASS: Timer delivery, monotonic time, EOI, HLT wake-up.\n");
-#if CALYX_TEST_MODE == 11
+#if SEYRIX_TEST_MODE == 11
     before = kernel_ticks(); time = kernel_time_ns();
     while (kernel_ticks() < before + 3000) { arch_idle_wait(); }
     state = arch_irq_save();

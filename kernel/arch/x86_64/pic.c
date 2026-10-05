@@ -1,6 +1,6 @@
-#include <calyx/irq.h>
-#include <calyx/panic.h>
-#include <calyx/sync.h>
+#include <seyrix/irq.h>
+#include <seyrix/panic.h>
+#include <seyrix/sync.h>
 #include "io.h"
 static bool initialized;
 static void write_slow(uint16_t port, uint8_t value)

@@ -1,6 +1,7 @@
-#include <calyx/arch.h>
-#include <calyx/cpu.h>
-#include <calyx/log.h>
+#include <seyrix/process.h>
+#include <seyrix/arch.h>
+#include <seyrix/cpu.h>
+#include <seyrix/log.h>
 #include <stddef.h>
 
 _Static_assert(offsetof(struct exception_frame, vector) == 120, "Assembly register frame");
@@ -21,12 +22,13 @@ static volatile unsigned int handling;
 _Noreturn void exception_dispatch(const struct exception_frame *f)
 {
     arch_disable_interrupts();
+    if ((f->cs & 3) == 3 && f->vector != 2 && f->vector != 8 && f->vector != 18) { process_fault(f); }
     if (handling != 0) {
         (void)arch_serial_write("Nested exception; halting.\n");
         arch_halt();
     }
     handling = 1;
-    log_text("CALYX EXCEPTION: ");
+    log_text("SEYRIX EXCEPTION: ");
     log_text(f->vector < 32 ? names[f->vector] : "Unexpected interrupt");
     log_text("\n");
     log_hex("Vector: ", f->vector);

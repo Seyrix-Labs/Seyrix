@@ -2,7 +2,7 @@
 
 Status: planned. `libc/` and `userland/` are empty scaffolding.
 
-Native Calyx syscalls are the kernel contract. Calyx libc supplies C runtime,
+Native Seyrix syscalls are the kernel contract. Seyrix libc supplies C runtime,
 startup/termination, allocation, standard I/O, strings, TLS, errno, and POSIX
 wrappers. Implement compatibility in user space wherever possible. Kernel
 facilities must nevertheless provide real isolation and correct underlying

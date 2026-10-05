@@ -1,7 +1,7 @@
-#include <calyx/boot.h>
-#include <calyx/log.h>
-#include <calyx/panic.h>
-#include <calyx/pmm.h>
+#include <seyrix/boot.h>
+#include <seyrix/log.h>
+#include <seyrix/panic.h>
+#include <seyrix/pmm.h>
 
 static uint8_t *eligible, *allocated;
 static uint64_t frame_count, free_frames, next_frame;
@@ -159,7 +159,7 @@ void pmm_self_test(void)
             kernel_panic("PMM nonusable reservation self-test failed");
         }
     }
-#if CALYX_TEST_MODE == 7
+#if SEYRIX_TEST_MODE == 7
     /* Exhaust only in the explicit Memory image. Link free frames through
      * their direct-map aliases, without needing another allocation. */
     uint64_t head = 0, count = 0;

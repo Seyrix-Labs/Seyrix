@@ -1,5 +1,5 @@
-#ifndef CALYX_VMM_H
-#define CALYX_VMM_H
+#ifndef SEYRIX_VMM_H
+#define SEYRIX_VMM_H
 #include <stdbool.h>
 #include <stdint.h>
 struct page_mapping { uint64_t physical; bool writable, executable; };
@@ -12,5 +12,14 @@ bool vmm_query_page(uint64_t virtual_address, struct page_mapping *mapping);
 void vmm_init(void);
 void vmm_self_test(void);
 uint64_t vmm_stack_init(void);
+uint64_t vmm_space_create(void);
+bool vmm_user_map(uint64_t space, uint64_t address, uint64_t physical, bool writable, bool executable);
+bool vmm_user_unmap(uint64_t space, uint64_t address);
+void vmm_space_destroy(uint64_t space);
+void vmm_activate(uint64_t space);
+uint64_t vmm_kernel_root(void);
+uint64_t vmm_active_root(void);
+#define USER_MIN UINT64_C(0x400000)
+#define USER_END UINT64_C(0x80000000)
 #define KERNEL_STACK_GUARD UINT64_C(0xffffffff90000000)
 #endif

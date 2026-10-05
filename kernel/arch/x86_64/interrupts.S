@@ -36,6 +36,9 @@ exception_common:
     pushq %r15
     /* Long mode always saves SS:RSP, including same-CPL interrupts.
      * Keep the original frame address before aligning the SysV call stack. */
+    movw $0x10, %ax
+    movw %ax, %ds
+    movw %ax, %es
     movq %rsp, %rdi
     andq $-16, %rsp
     cmpq $32, 120(%rdi)
@@ -46,7 +49,25 @@ exception_common:
 irq_common:
     /* RBX is callee-saved; retain the unaligned frame for full restoration. */
     movq %rdi, %rbx
+    cmpq $128, 120(%rbx)
+    jne 2f
+    call process_gateway
+    jmp 1f
+2:
+    call process_irq_check
+    movq %rbx, %rdi
     call irq_dispatch
+    testq $512, 152(%rbx)
+    jz 1f
+    call scheduler_irq_return
+1:
+    movw $0x10, %ax
+    testq $3, 144(%rbx)
+    jz 3f
+    movw $0x23, %ax
+3:
+    movw %ax, %ds
+    movw %ax, %es
     movq %rbx, %rsp
     popq %r15
     popq %r14

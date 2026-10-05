@@ -1,5 +1,5 @@
-#ifndef CALYX_PMM_H
-#define CALYX_PMM_H
+#ifndef SEYRIX_PMM_H
+#define SEYRIX_PMM_H
 #include <stdbool.h>
 #include <stdint.h>
 #define PAGE_SIZE UINT64_C(4096)

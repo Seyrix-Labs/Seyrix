@@ -1,9 +1,9 @@
-#include <calyx/boot.h>
-#include <calyx/cpu.h>
-#include <calyx/log.h>
-#include <calyx/panic.h>
-#include <calyx/pmm.h>
-#include <calyx/vmm.h>
+#include <seyrix/boot.h>
+#include <seyrix/cpu.h>
+#include <seyrix/log.h>
+#include <seyrix/panic.h>
+#include <seyrix/pmm.h>
+#include <seyrix/vmm.h>
 
 #define PRESENT UINT64_C(1)
 #define WRITE UINT64_C(2)
@@ -221,7 +221,7 @@ void vmm_init(void)
         kernel_panic("Boot stack absent from owned page tables");
     }
     /* A CR3 reload does not flush global translations. Drop inherited PGE
-     * before switching; Calyx does not create global entries in Phase 1. */
+     * before switching; Seyrix does not create global entries in Phase 1. */
     cr4 &= ~(UINT64_C(1) << 7);
     __asm__ volatile ("mov %0, %%cr4" : : "r"(cr4) : "memory");
     __asm__ volatile ("mov %0, %%cr3" : : "r"(root) : "memory");
@@ -230,7 +230,7 @@ void vmm_init(void)
     __asm__ volatile ("mov %%cr0, %0" : "=r"(cr0));
     cr0 |= UINT64_C(1) << 16;
     __asm__ volatile ("mov %0, %%cr0" : : "r"(cr0) : "memory");
-    log_hex("Calyx CR3: ", root);
+    log_hex("Seyrix CR3: ", root);
     if (!vmm_query_page((uint64_t)__text_start, &mapping) || mapping.writable || !mapping.executable ||
         !vmm_query_page((uint64_t)__rodata_start, &mapping) || mapping.writable || mapping.executable ||
         !vmm_query_page((uint64_t)__data_start, &mapping) || !mapping.writable || mapping.executable ||
@@ -262,4 +262,104 @@ uint64_t vmm_stack_init(void)
     uint64_t mc = guarded_stack(KERNEL_STACK_GUARD + 0x60000);
     arch_set_exception_stacks(df, nmi, mc, top);
     return top;
+}
+
+#define USER UINT64_C(4)
+uint64_t vmm_kernel_root(void) { return root; }
+uint64_t vmm_active_root(void)
+{
+    uint64_t value;
+    __asm__ volatile ("mov %%cr3, %0" : "=r"(value));
+    return value;
+}
+void vmm_activate(uint64_t space)
+{
+    if (!space) { space = root; }
+    if (space != vmm_active_root()) {
+        __asm__ volatile ("mov %0, %%cr3" : : "r"(space) : "memory");
+    }
+}
+uint64_t vmm_space_create(void)
+{
+    uint64_t space = new_table();
+    if (!space) { return 0; }
+    for (unsigned int i = 256; i < 512; ++i) {
+        uint64_t entry = table_pointer(root)[i];
+        if (entry & USER) { kernel_panic("User kernel subtree"); }
+        table_pointer(space)[i] = entry;
+    }
+    return space;
+}
+bool vmm_user_map(uint64_t space, uint64_t address, uint64_t physical, bool writable, bool executable)
+{
+    if (!space || space == root || address < USER_MIN || address >= USER_END ||
+        (address & 4095) || !physical || (physical & ~ADDRESS) || (writable && executable)) { return false; }
+    uint64_t *table = table_pointer(space);
+    for (int shift = 39; shift > 12; shift -= 9) {
+        uint64_t *entry = &table[(address >> shift) & 511];
+        if (!(*entry & PRESENT)) {
+            uint64_t frames[3] = {0};
+            unsigned int count = (unsigned int)(shift - 12) / 9;
+            for (unsigned int i = 0; i < count; ++i) {
+                frames[i] = new_table();
+                if (!frames[i]) {
+                    for (unsigned int j = 0; j < i; ++j) { if (!pmm_free_page(frames[j])) { kernel_panic("User table rollback"); } }
+                    return false;
+                }
+            }
+            for (unsigned int i = 0; i + 1 < count; ++i) {
+                table_pointer(frames[i])[(address >> (shift - 9 * (int)(i + 1))) & 511] = frames[i + 1] | PRESENT | WRITE | USER;
+            }
+            table_pointer(frames[count - 1])[(address >> 12) & 511] = physical | PRESENT | USER | (writable ? WRITE : 0) | (executable ? 0 : NX);
+            *entry = frames[0] | PRESENT | WRITE | USER;
+            if (space == vmm_active_root()) { __asm__ volatile ("invlpg (%0)" : : "r"(address) : "memory"); }
+            return true;
+        }
+        if ((*entry & (USER | HUGE)) != USER) { return false; }
+        table = table_pointer(*entry & ADDRESS);
+    }
+    uint64_t *leaf = &table[(address >> 12) & 511];
+    if (*leaf & PRESENT) { return false; }
+    *leaf = physical | PRESENT | USER | (writable ? WRITE : 0) | (executable ? 0 : NX);
+    if (space == vmm_active_root()) { __asm__ volatile ("invlpg (%0)" : : "r"(address) : "memory"); }
+    return true;
+}
+bool vmm_user_unmap(uint64_t space, uint64_t address)
+{
+    if (!space || space == root || address < USER_MIN || address >= USER_END || (address & 4095)) { return false; }
+    uint64_t *table = table_pointer(space);
+    for (int shift = 39; shift > 12; shift -= 9) {
+        uint64_t entry = table[(address >> shift) & 511];
+        if ((entry & (PRESENT | USER | HUGE)) != (PRESENT | USER)) { return false; }
+        table = table_pointer(entry & ADDRESS);
+    }
+    uint64_t *leaf = &table[(address >> 12) & 511];
+    if (!(*leaf & PRESENT)) { return false; }
+    *leaf = 0;
+    if (space == vmm_active_root()) { __asm__ volatile ("invlpg (%0)" : : "r"(address) : "memory"); }
+    return true;
+}
+static void destroy_tables(uint64_t physical, unsigned int level)
+{
+    uint64_t *table = table_pointer(physical);
+    if (level > 1) {
+        for (unsigned int i = 0; i < 512; ++i) {
+            if (table[i] & PRESENT) {
+                if (table[i] & HUGE) { kernel_panic("Huge user table"); }
+                destroy_tables(table[i] & ADDRESS, level - 1);
+            }
+        }
+    } else {
+        for (unsigned int i = 0; i < 512; ++i) { if (table[i] & PRESENT) { kernel_panic("Owned user mapping remains"); } }
+    }
+    if (!pmm_free_page(physical)) { kernel_panic("Page table free"); }
+}
+void vmm_space_destroy(uint64_t space)
+{
+    if (!space || space == root || space == vmm_active_root()) { kernel_panic("Destroy active space"); }
+    for (unsigned int i = 0; i < 256; ++i) {
+        uint64_t entry = table_pointer(space)[i];
+        if (entry & PRESENT) { destroy_tables(entry & ADDRESS, 3); }
+    }
+    if (!pmm_free_page(space)) { kernel_panic("PML4 free"); }
 }

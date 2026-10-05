@@ -1,5 +1,5 @@
-#ifndef CALYX_ARCH_H
-#define CALYX_ARCH_H
+#ifndef SEYRIX_ARCH_H
+#define SEYRIX_ARCH_H
 
 #include <stdbool.h>
 

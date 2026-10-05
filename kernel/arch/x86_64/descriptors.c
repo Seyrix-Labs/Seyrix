@@ -1,6 +1,6 @@
 #include <stddef.h>
-#include <calyx/cpu.h>
-#include <calyx/panic.h>
+#include <seyrix/cpu.h>
+#include <seyrix/panic.h>
 
 struct table_pointer { uint16_t limit; uint64_t base; } __attribute__((packed));
 struct tss64 {
@@ -13,9 +13,9 @@ struct tss64 {
 } __attribute__((packed));
 _Static_assert(sizeof(struct tss64) == 104, "TSS layout");
 _Static_assert(offsetof(struct tss64, ist) == 36, "TSS IST offset");
-/* Slots 3 and 4 reserved for future user code/data. TSS uses slots 5 and 6. */
+/* User code/data occupy slots 3/4; TSS remains at slots 5/6. */
 static uint64_t gdt[7] __attribute__((aligned(16))) = {
-    0, UINT64_C(0x00af9a000000ffff), UINT64_C(0x00cf92000000ffff), 0, 0, 0, 0
+    0, UINT64_C(0x00af9a000000ffff), UINT64_C(0x00cf92000000ffff), UINT64_C(0x00affa000000ffff), UINT64_C(0x00cff2000000ffff), 0, 0
 };
 static struct tss64 tss;
 static uint8_t emergency_stacks[3][16384] __attribute__((aligned(4096)));
@@ -24,6 +24,8 @@ extern void arch_load_gdt(const struct table_pointer *pointer);
 void arch_gdt_init(void)
 {
     struct table_pointer pointer = { sizeof(gdt) - 1, (uint64_t)gdt }, observed;
+    if (((gdt[3] >> 45) & 3) != 3 || ((gdt[4] >> 45) & 3) != 3 ||
+        !(gdt[3] & (UINT64_C(1) << 53)) || (gdt[3] & (UINT64_C(1) << 54))) { kernel_panic("User GDT validation"); }
     arch_load_gdt(&pointer);
     __asm__ volatile ("sgdt %0" : "=m"(observed));
     uint16_t cs, ss;
@@ -76,7 +78,7 @@ void arch_idt_init(void)
         idt[i] = (struct idt_gate){
             .offset_low = (uint16_t)address, .selector = 8,
             .ist = i == 8 ? 1 : i == 2 ? 2 : i == 18 ? 3 : 0,
-            .attributes = 0x8e, .offset_middle = (uint16_t)(address >> 16),
+            .attributes = i == 128 ? 0xee : 0x8e, .offset_middle = (uint16_t)(address >> 16),
             .offset_high = (uint32_t)(address >> 32), .reserved = 0
         };
     }
@@ -86,3 +88,6 @@ void arch_idt_init(void)
         kernel_panic("IDT verification failed");
     }
 }
+
+void arch_set_rsp0(uint64_t top) { tss.rsp[0] = top; }
+uint64_t arch_get_rsp0(void) { return tss.rsp[0]; }

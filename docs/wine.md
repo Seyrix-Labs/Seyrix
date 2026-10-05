@@ -3,9 +3,9 @@
 Status: planned, outside Phase 0. No Wine source or Windows binary loader exists.
 
 Wine will be ported as a user-space compatibility subsystem, with its libraries
-and supporting server processes. Calyx kernel will supply general-purpose
+and supporting server processes. Seyrix kernel will supply general-purpose
 facilities; it will not contain Wine, Win32 APIs, or PE application execution
-policy. Wine can implement Windows behavior over Calyx libc/POSIX facilities.
+policy. Wine can implement Windows behavior over Seyrix libc/POSIX facilities.
 
 Prerequisites include protected processes, threads and TLS, robust synchronization,
 virtual mappings and protection changes, signals/exception delivery, descriptors,

@@ -1,8 +1,8 @@
-#include <calyx/boot.h>
-#include <calyx/log.h>
-#include <calyx/panic.h>
-#include <calyx/pmm.h>
-#include <calyx/vmm.h>
+#include <seyrix/boot.h>
+#include <seyrix/log.h>
+#include <seyrix/panic.h>
+#include <seyrix/pmm.h>
+#include <seyrix/vmm.h>
 
 void vmm_self_test(void)
 {

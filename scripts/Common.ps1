@@ -29,18 +29,18 @@ function Find-Tool {
 
 function Get-KernelTools {
     return @{
-        Clang = Find-Tool 'clang.exe' 'CALYX_CLANG'
-        Lld = Find-Tool 'ld.lld.exe' 'CALYX_LLD'
+        Clang = Find-Tool 'clang.exe' 'SEYRIX_CLANG'
+        Lld = Find-Tool 'ld.lld.exe' 'SEYRIX_LLD'
     }
 }
 
 function Get-Qemu {
-    return Find-Tool 'qemu-system-x86_64.exe' 'CALYX_QEMU' (Join-Path $env:ProgramFiles 'qemu/qemu-system-x86_64.exe')
+    return Find-Tool 'qemu-system-x86_64.exe' 'SEYRIX_QEMU' (Join-Path $env:ProgramFiles 'qemu/qemu-system-x86_64.exe')
 }
 
 function Assert-Limine {
     $directory = Join-Path $script:Root 'tools/limine'
-    $git = Find-Tool 'git.exe' 'CALYX_GIT'
+    $git = Find-Tool 'git.exe' 'SEYRIX_GIT'
     if (!(Test-Path -LiteralPath "$directory/limine-bios-cd.bin")) {
         throw 'Limine is missing. Run: .\scripts\Fetch-Limine.ps1'
     }

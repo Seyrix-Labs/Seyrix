@@ -1,4 +1,4 @@
-#include <calyx/arch.h>
+#include <seyrix/arch.h>
 #include "io.h"
 
 #define COM1 0x3f8

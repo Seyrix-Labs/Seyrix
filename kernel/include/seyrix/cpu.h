@@ -1,5 +1,5 @@
-#ifndef CALYX_CPU_H
-#define CALYX_CPU_H
+#ifndef SEYRIX_CPU_H
+#define SEYRIX_CPU_H
 #include <stdint.h>
 void arch_gdt_init(void);
 void arch_tss_init(void);

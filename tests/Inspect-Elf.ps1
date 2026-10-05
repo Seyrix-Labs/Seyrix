@@ -1,5 +1,5 @@
 . "$PSScriptRoot/../scripts/Common.ps1"
-$path = Join-Path $script:Build 'calyx-kernel.elf'
+$path = Join-Path $script:Build 'seyrix-kernel.elf'
 $bytes = [IO.File]::ReadAllBytes($path)
 if ($bytes.Length -lt 64 -or $bytes[0] -ne 0x7f -or $bytes[1] -ne 0x45 -or
     $bytes[2] -ne 0x4c -or $bytes[3] -ne 0x46 -or $bytes[4] -ne 2 -or $bytes[5] -ne 1) {

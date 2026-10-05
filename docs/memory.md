@@ -1,6 +1,6 @@
 # Phase 1 memory architecture
 
-Limine base revision 3 supplies initial mappings and stack. Calyx requests memory
+Limine base revision 3 supplies initial mappings and stack. Seyrix requests memory
 map, HHDM, kernel address and explicitly four-level paging responses. Validation
 rejects missing responses, unsupported revisions, invalid counts/null entries,
 empty/overflowing ranges, unknown types, overlaps and invalid addresses/modes.

@@ -1,5 +1,5 @@
 . "$PSScriptRoot/Common.ps1"
-$git = Find-Tool 'git.exe' 'CALYX_GIT'
+$git = Find-Tool 'git.exe' 'SEYRIX_GIT'
 $destination = Join-Path $script:Root 'tools/limine'
 if (Test-Path -LiteralPath $destination) {
     $null = Assert-Limine

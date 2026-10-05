@@ -1,5 +1,5 @@
-#ifndef CALYX_BOOT_H
-#define CALYX_BOOT_H
+#ifndef SEYRIX_BOOT_H
+#define SEYRIX_BOOT_H
 #include <stdint.h>
 #define BOOT_MAX_REGIONS 512
 enum memory_type {

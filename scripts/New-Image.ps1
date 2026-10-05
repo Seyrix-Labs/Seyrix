@@ -1,10 +1,10 @@
 . "$PSScriptRoot/Common.ps1"
 $limine = Assert-Limine
-$xorriso = Find-Tool 'xorriso.exe' 'CALYX_XORRISO'
-if (!(Test-Path -LiteralPath "$script:Build/calyx-kernel.elf")) { throw 'Build the kernel first: .\scripts\Build.ps1' }
+$xorriso = Find-Tool 'xorriso.exe' 'SEYRIX_XORRISO'
+if (!(Test-Path -LiteralPath "$script:Build/seyrix-kernel.elf")) { throw 'Build the kernel first: .\scripts\Build.ps1' }
 $stage = Join-Path $script:Build 'iso-root'
 New-Item -ItemType Directory -Force "$stage/boot/limine", "$stage/EFI/BOOT" | Out-Null
-Copy-Item -LiteralPath "$script:Build/calyx-kernel.elf" -Destination "$stage/boot/calyx-kernel.elf"
+Copy-Item -LiteralPath "$script:Build/seyrix-kernel.elf" -Destination "$stage/boot/seyrix-kernel.elf"
 Copy-Item -LiteralPath "$script:Root/tools/limine.conf" -Destination "$stage/limine.conf"
 foreach ($file in @('limine-bios.sys', 'limine-bios-cd.bin', 'limine-uefi-cd.bin')) {
     Copy-Item -LiteralPath "$limine/$file" -Destination "$stage/boot/limine/$file"
@@ -15,7 +15,7 @@ try {
 Invoke-Tool $xorriso @('-as', 'mkisofs', '-R', '-r', '-J',
     '-b', 'boot/limine/limine-bios-cd.bin', '-no-emul-boot', '-boot-load-size', '4', '-boot-info-table',
     '--efi-boot', 'boot/limine/limine-uefi-cd.bin', '-efi-boot-part', '--efi-boot-image',
-    '--protective-msdos-label', 'iso-root', '-o', 'calyx.iso')
+    '--protective-msdos-label', 'iso-root', '-o', 'seyrix.iso')
 } finally { Pop-Location }
 # El Torito CD boot needs no BIOS hard-disk installation step.
-Write-Host "Created $script:Build/calyx.iso"
+Write-Host "Created $script:Build/seyrix.iso"

@@ -1,9 +1,9 @@
 #include <stdint.h>
 #include <limine.h>
-#include <calyx/arch.h>
-#include <calyx/panic.h>
-#include <calyx/boot.h>
-#include <calyx/log.h>
+#include <seyrix/arch.h>
+#include <seyrix/panic.h>
+#include <seyrix/boot.h>
+#include <seyrix/log.h>
 
 __attribute__((used, section(".limine_requests")))
 static volatile struct limine_memmap_request memory_request = {
@@ -52,9 +52,9 @@ void boot_memory_init(void)
     struct limine_hhdm_response *hhdm = hhdm_request.response;
     struct limine_kernel_address_response *address = address_request.response;
     struct limine_paging_mode_response *paging = paging_request.response;
-#if CALYX_TEST_MODE == 5
+#if SEYRIX_TEST_MODE == 5
     memory = 0;
-#elif CALYX_TEST_MODE == 6
+#elif SEYRIX_TEST_MODE == 6
     static struct limine_memmap_response malformed;
     memory = &malformed;
 #endif
@@ -143,7 +143,7 @@ static volatile LIMINE_REQUESTS_END_MARKER
 
 _Noreturn void kernel_main(void);
 
-_Noreturn void calyx_entry(void)
+_Noreturn void seyrix_entry(void)
 {
     arch_disable_interrupts();
     if (!arch_serial_init()) {

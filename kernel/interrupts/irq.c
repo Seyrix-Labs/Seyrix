@@ -1,6 +1,6 @@
-#include <calyx/irq.h>
-#include <calyx/sync.h>
-#include <calyx/panic.h>
+#include <seyrix/irq.h>
+#include <seyrix/sync.h>
+#include <seyrix/panic.h>
 static const struct irq_controller *controller;
 static struct spinlock lock = SPINLOCK_INIT;
 static struct { const void *owner; irq_handler handler; void *context; uint64_t acks; } slots[256];

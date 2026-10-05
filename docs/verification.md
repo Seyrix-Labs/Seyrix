@@ -1,4 +1,4 @@
-# Calyx verification
+# Seyrix verification
 
 ## Phase 2 — executed 2026-10-02
 
@@ -63,13 +63,13 @@ Generated evidence: `build/verification/phase1-suite.log`, `phase2-suite.log`;
 `Extended-Timer-*`, `Unrouted-*`, `Phase2-Normal-64/128/256-*` serial/register/QEMU
 logs and PIC logs for live timer images. All older regression modes also have
 per-mode logs from the included Phase1 suite. Logs/artifacts remain Git-ignored.
-Final deliverables: `build/calyx-kernel.elf`, `build/calyx.iso`, `build/kernel.map`.
+Final deliverables: `build/seyrix-kernel.elf`, `build/seyrix.iso`, `build/kernel.map`.
 
 Implementation inventory:
 
 - Added `kernel/arch/x86_64/irq_state.c`, `pic.c`, `pit.c`: privileged IF helpers,
   isolated controller backend, PIT source, tick/time snapshots and masking fixture.
-- Added `kernel/include/calyx/irq.h`, `sync.h`, `time.h`: ownership/backend contracts,
+- Added `kernel/include/seyrix/irq.h`, `sync.h`, `time.h`: ownership/backend contracts,
   IRQ-safe atomic spinlock and generic time API.
 - Added `kernel/interrupts/irq.c`, `irq_test.c`: registration/lifecycle/dispatch,
   callback/masking/synchronization/timer verification.
@@ -138,10 +138,10 @@ its pin and unmodified tracked files. The vendored header was not changed.
 | PMM normal sanity | PASS | 32 distinct aligned frames; independent first/last-word writes; free count restored; invalid, reservation and double frees rejected |
 | Memory exhaustion | PASS | `0x7cff` = 31,999 free frames exhausted; every allocated frame checked against usable map and metadata exclusion; OOM returns zero; full free count recovered |
 | VMM primitives | PASS | Absent/query/map/duplicate rejection, translated byte offset, writable NX alias access, unmap/query, read-only remap, W+X/unaligned/noncanonical rejection; guard absent |
-| MissingResponse | PASS | Locally null memory response -> `CALYX PANIC: Missing required Limine response`; halt |
-| MalformedResponse | PASS | Locally empty response -> `CALYX PANIC: Malformed Limine memory map`; halt |
-| Phase 0 panic regression | PASS | Original `-PanicTest` emits `CALYX PANIC: Phase 0 panic self-test`; HLT=1 and IF clear |
-| Missing compiler regression | PASS | Invalid CALYX_CLANG rejected with expected actionable error; environment restored |
+| MissingResponse | PASS | Locally null memory response -> `SEYRIX PANIC: Missing required Limine response`; halt |
+| MalformedResponse | PASS | Locally empty response -> `SEYRIX PANIC: Malformed Limine memory map`; halt |
+| Phase 0 panic regression | PASS | Original `-PanicTest` emits `SEYRIX PANIC: Phase 0 panic self-test`; HLT=1 and IF clear |
+| Missing compiler regression | PASS | Invalid SEYRIX_CLANG rejected with expected actionable error; environment restored |
 | Smoke negative control | PASS | Panic expectation against normal ISO fails with timeout; suite explicitly requires that failure |
 | Final deliverable | PASS | Normal kernel/ISO rebuilt, ELF inspected and normal boot retested after fault images and negative control |
 
@@ -154,7 +154,7 @@ negative control timeout in the transcript is an expected test result.
 Observed final 128 MiB normal serial output:
 
 ```text
-Calyx Kernel
+Seyrix Kernel
 Architecture: x86_64
 Kernel initialization started.
 GDT initialized.
@@ -175,7 +175,7 @@ PMM metadata physical: 0x0000000000052000
 PMM free frames: 0x0000000000007d87
 Physical memory manager initialized.
 Inherited CR3: 0x0000000007e93000
-Calyx CR3: 0x0000000000054000
+Seyrix CR3: 0x0000000000054000
 Paging initialized.
 Kernel stack protection initialized.
 PASS: PMM allocation/free, isolation, reservations, invalid/double free.
@@ -193,7 +193,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/Phase1.ps1
 ```
 
 The suite closes only its own QEMU instances. Close any interactive QEMU holding
-`build/calyx.iso` before cleanup. During implementation, an older interactive
+`build/seyrix.iso` before cleanup. During implementation, an older interactive
 Phase 0 instance locked this ISO; it was identified by command line and closed,
 then clean verification succeeded. That initial cleanup failure was not counted
 as a passing clean test.
@@ -216,7 +216,7 @@ WriteProtect, NoExecute, MissingResponse, MalformedResponse, Memory.
 The Phase 0 panic commands remain `Build.ps1 -PanicTest`, `New-Image.ps1`,
 `Smoke.ps1 -PanicTest`. Boot RAM can be selected with `Smoke.ps1 -MemoryMiB 256`.
 
-Final artifacts: `build/calyx-kernel.elf`, `build/calyx.iso`, `build/kernel.map`.
+Final artifacts: `build/seyrix-kernel.elf`, `build/seyrix.iso`, `build/kernel.map`.
 Evidence: `build/verification/phase1-suite.log`; for each mode, `*-serial.log`,
 `*-registers.log`, `*-qemu.log`. Normal variants use Normal-64/128/256, the restored
 image Final-Normal, and panic Panic. Negative-Smoke has serial/QEMU logs only,
@@ -233,7 +233,7 @@ Implemented architecture and file inventory:
   fault reporting, physical allocation and mapping tests.
 - Added `kernel/core/log.c`, `string.c`; changed `kernel/core/main.c`:
   serial hex formatting, freestanding compiler memory helpers, ordered boot.
-- Added `kernel/include/calyx/boot.h`, `cpu.h`, `log.h`, `pmm.h`, `vmm.h`:
+- Added `kernel/include/seyrix/boot.h`, `cpu.h`, `log.h`, `pmm.h`, `vmm.h`:
   subsystem contracts, normalized frame and ownership requirements.
 - Changed `scripts/Build.ps1`, `tests/Smoke.ps1`; added `tests/Phase1.ps1`:
   explicit fault images, serial/QMP assertions, clean reproducible suite.
@@ -296,7 +296,7 @@ Executed results:
 | Normal CPU halt | PASS | QMP register inspection: `HLT=1`, `RFL=00000002`, CPL 0 |
 | Panic path | PASS | Test build emitted expected panic; QMP confirmed halt and disabled interrupts |
 | PowerShell 5.1 compatibility | PASS | Build, ELF inspection, image creation, normal/panic smoke and cleanup executed |
-| Missing compiler detection | PASS | Invalid `CALYX_CLANG` path rejected with actionable error |
+| Missing compiler detection | PASS | Invalid `SEYRIX_CLANG` path rejected with actionable error |
 | Smoke negative control | PASS | Panic expectation against normal image timed out and failed |
 | Cleanup and rebuild | PASS | Build directory removed; complete build/image/test repeated |
 | Final deliverable | PASS | Normal kernel rebuilt and retested after panic build |
@@ -304,7 +304,7 @@ Executed results:
 Observed normal serial output:
 
 ```text
-Calyx Kernel
+Seyrix Kernel
 Architecture: x86_64
 Kernel initialization started.
 Phase 0 complete; halting CPU.
@@ -313,10 +313,10 @@ Phase 0 complete; halting CPU.
 Observed panic output:
 
 ```text
-CALYX PANIC: Phase 0 panic self-test
+SEYRIX PANIC: Phase 0 panic self-test
 ```
 
-Final artifacts: `build/calyx-kernel.elf`, `build/calyx.iso`, `build/kernel.map`.
+Final artifacts: `build/seyrix-kernel.elf`, `build/seyrix.iso`, `build/kernel.map`.
 Logs: `build/smoke-serial.log`, `build/smoke-registers.log`, `build/smoke-qemu.log`;
 panic evidence preserved in `build/panic-serial.log` and `build/panic-registers.log`.
 Artifacts/logs are ignored by Git and regenerated by the workflow.
@@ -341,3 +341,33 @@ QEMU's register-output format is the smoke test's halt-inspection dependency;
 unexpected formats fail explicitly. A localhost ephemeral monitor port is selected;
 a port allocation race also fails the test. The kernel itself has no dependency
 on QMP or the test monitor.
+
+## Phase 3 (2026-10-04)
+
+Scheduler/kernel-thread implementation and complete Phase 0–2 regressions passed.
+See [Phase 3 engineering report](phase3-report.md) for executed commands, exact
+statistics, preserved evidence, verification limits and deferred hardening.
+
+## Phase 4 — executed 2026-10-04
+
+`./tests/Phase4.ps1 -SkipClean` was actually invoked and returned successfully,
+including the complete Phase0–3 regression suite. All kernel sources were rebuilt
+under the original C17 warning/error and ELF protection flags. The final normal
+ELF/ISO was restored and verified at 64/128/256 MiB under BIOS/q35/TCG, one CPU.
+
+CPL3 CS=0x1b/SS=0x23, the independent INT 128 return handshake, non-yielding PIT
+userspace preemption, private-memory rejection in both directions, kernel
+read/write/execute rejection, code RO, data/stack NX, lower PUSH/upper stack guards,
+user-fault containment and exact deferred process recovery all passed.
+
+Representative final 128 MiB run: 1626 Phase4 ticks, 41884 cumulative context
+switches (including Phase3), 346 user switches, 584 scheduler CR3 changes,
+246 test gateway entries, 856 user PIT observations, ten contained user faults,
+134 processes created/terminated/reaped, PMM baseline/final 31930/31930, zero
+invariant failures. Mixed stress recreated 20 processes while user/kernel CPU
+workers remained live; 100 further healthy lifecycle cycles followed the faults.
+
+See [Phase4 engineering report](phase4-report.md) and [process contracts](processes.md).
+Evidence: build/verification/phase1-suite.log, phase2-suite.log and
+Phase2-Normal-{64,128,256}-{serial,registers,pic,qemu}.log. The gateway remains a
+Phase4 test mechanism; production syscalls, ELF loading and Phase5 are deferred.

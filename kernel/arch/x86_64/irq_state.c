@@ -1,4 +1,4 @@
-#include <calyx/sync.h>
+#include <seyrix/sync.h>
 irq_state arch_irq_save(void)
 {
     uint64_t flags;

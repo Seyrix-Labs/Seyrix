@@ -1,5 +1,5 @@
-#ifndef CALYX_TIME_H
-#define CALYX_TIME_H
+#ifndef SEYRIX_TIME_H
+#define SEYRIX_TIME_H
 #include <stdbool.h>
 #include <stdint.h>
 /* Timer owns its IRQ and PIT channel 0 until shutdown. Init/shutdown IF=0,

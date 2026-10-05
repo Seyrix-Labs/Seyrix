@@ -1,5 +1,5 @@
-#ifndef CALYX_SYNC_H
-#define CALYX_SYNC_H
+#ifndef SEYRIX_SYNC_H
+#define SEYRIX_SYNC_H
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdatomic.h>

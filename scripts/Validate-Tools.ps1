@@ -4,7 +4,7 @@ $tools = Get-KernelTools
 Invoke-Tool $tools.Clang @('--version')
 Invoke-Tool $tools.Lld @('--version')
 if ($Stage -in @('Image', 'All')) {
-    $xorriso = Find-Tool 'xorriso.exe' 'CALYX_XORRISO'
+    $xorriso = Find-Tool 'xorriso.exe' 'SEYRIX_XORRISO'
     Invoke-Tool $xorriso @('-version')
     $null = Assert-Limine
 }

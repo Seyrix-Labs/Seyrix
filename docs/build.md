@@ -6,8 +6,8 @@ runtime is linked into the kernel. Install native Windows tools from their
 upstream distributions; xorriso builds may require accompanying runtime DLLs.
 Tool installation is separate from the repository.
 
-Put executables on PATH or set full executable paths in `CALYX_CLANG`, `CALYX_LLD`,
-`CALYX_GIT`, `CALYX_XORRISO`, `CALYX_QEMU`. QEMU also checks
+Put executables on PATH or set full executable paths in `SEYRIX_CLANG`, `SEYRIX_LLD`,
+`SEYRIX_GIT`, `SEYRIX_XORRISO`, `SEYRIX_QEMU`. QEMU also checks
 `C:\Program Files\qemu\qemu-system-x86_64.exe`. Paths with spaces are supported.
 Validation is stage-specific: `Validate-Tools.ps1 -Stage Kernel` permits compilation
 without image or emulator tools. The default checks all stages.

@@ -1,8 +1,8 @@
-#ifndef CALYX_IRQ_H
-#define CALYX_IRQ_H
+#ifndef SEYRIX_IRQ_H
+#define SEYRIX_IRQ_H
 #include <stdbool.h>
 #include <stdint.h>
-#include <calyx/cpu.h>
+#include <seyrix/cpu.h>
 /* Backend owns routing and acknowledgement; generic callers use line IDs.
  * Init once with IF clear; backend storage must have permanent lifetime.
  * Routes immutable until a future routing API exists. */

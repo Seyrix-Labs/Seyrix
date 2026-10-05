@@ -3,7 +3,7 @@
 Status: Phases 0–2 boot, CPU/memory and interrupt/timer foundations are implemented.
 Scheduling, processes, syscalls and compatibility layers remain plans.
 
-Calyx owns its kernel implementation. Limine supplies only the initial loader
+Seyrix owns its kernel implementation. Limine supplies only the initial loader
 and boot handoff; no existing kernel, hosted runtime, Windows API, Linux, Cosmos,
 or WSL forms any part of the kernel. Development tools may be installed anywhere
 on Windows; their install directory does not become a target dependency.
@@ -15,7 +15,7 @@ there is evidence that it is needed. Services, shell, desktop, applications, lib
 and compatibility layers will execute in protected user space.
 
 `kernel/arch/x86_64` owns CPU instructions, boot protocol integration, link layout,
-and early PC UART access. Core code uses `calyx/arch.h` and cannot directly issue
+and early PC UART access. Core code uses `seyrix/arch.h` and cannot directly issue
 port I/O. The serial interface is deliberately an early-boot interface, not a
 general console framework. Hardware descriptor layouts, exception entry stubs
 and page-table formats also live under `arch/x86_64`. `interrupts/exceptions.c`

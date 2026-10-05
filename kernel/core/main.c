@@ -1,38 +1,40 @@
-#include <calyx/arch.h>
-#include <calyx/panic.h>
-#include <calyx/boot.h>
-#include <calyx/cpu.h>
-#include <calyx/log.h>
-#include <calyx/pmm.h>
-#include <calyx/vmm.h>
-#include <calyx/irq.h>
-#include <calyx/time.h>
-#include <calyx/sync.h>
+#include <seyrix/process.h>
+#include <seyrix/scheduler.h>
+#include <seyrix/arch.h>
+#include <seyrix/panic.h>
+#include <seyrix/boot.h>
+#include <seyrix/cpu.h>
+#include <seyrix/log.h>
+#include <seyrix/pmm.h>
+#include <seyrix/vmm.h>
+#include <seyrix/irq.h>
+#include <seyrix/time.h>
+#include <seyrix/sync.h>
 
 static _Noreturn void phase1_on_stack(void)
 {
     log_text("Kernel stack protection initialized.\n");
     pmm_self_test();
     vmm_self_test();
-#if CALYX_TEST_MODE == 1
+#if SEYRIX_TEST_MODE == 1
     __asm__ volatile ("xor %%edx, %%edx; mov $1, %%eax; xor %%ecx, %%ecx; div %%rcx" : : : "rax", "rcx", "rdx");
-#elif CALYX_TEST_MODE == 2
+#elif SEYRIX_TEST_MODE == 2
     __asm__ volatile ("ud2");
-#elif CALYX_TEST_MODE == 3
+#elif SEYRIX_TEST_MODE == 3
     *(volatile uint64_t *)UINT64_C(0xffffffffa0000000) = 1;
-#elif CALYX_TEST_MODE == 4
+#elif SEYRIX_TEST_MODE == 4
     *(volatile uint64_t *)(KERNEL_STACK_GUARD + 2048) = 1;
-#elif CALYX_TEST_MODE == 8
+#elif SEYRIX_TEST_MODE == 8
     /* First stack access faults; delivery itself faults on the guard. #DF
      * must reach its IST rather than reset/triple-fault. No return path. */
     __asm__ volatile ("mov %0, %%rsp; pushq $0; ud2" : : "r"(KERNEL_STACK_GUARD + 32) : "memory");
-#elif CALYX_TEST_MODE == 9 || CALYX_TEST_MODE == 10
+#elif SEYRIX_TEST_MODE == 9 || SEYRIX_TEST_MODE == 10
     uint64_t physical = pmm_alloc_page();
     if (physical == 0 || !vmm_map_page(UINT64_C(0xffffffffa0000000), physical,
-                                     CALYX_TEST_MODE == 10, false)) {
+                                     SEYRIX_TEST_MODE == 10, false)) {
         kernel_panic("Permission fault test setup failed");
     }
-#if CALYX_TEST_MODE == 9
+#if SEYRIX_TEST_MODE == 9
     *(volatile uint64_t *)UINT64_C(0xffffffffa0000000) = 1;
 #else
     *(volatile uint8_t *)UINT64_C(0xffffffffa0000000) = 0xc3;
@@ -45,7 +47,7 @@ static _Noreturn void phase1_on_stack(void)
     log_text("Interrupt controller initialized.\n");
     irq_init(controller);
     log_text("IRQ subsystem initialized.\n");
-#if CALYX_TEST_MODE == 12
+#if SEYRIX_TEST_MODE == 12
     __asm__ volatile ("int $48" : : : "memory");
 #endif
     phase2_self_test();
@@ -55,16 +57,22 @@ static _Noreturn void phase1_on_stack(void)
     arch_irq_enable();
     log_text("Interrupts enabled.\n");
     phase2_live_test();
-    log_text("Phase 2 complete.\nEntering kernel idle loop.\n");
-    for (;;) { arch_idle_wait(); }
+    log_text("Phase 2 complete.\n");
+    process_basic_test();
+    scheduler_init();
+    scheduler_self_test();
+    process_self_test();
+    log_text("Entering kernel idle loop.\n");
+    thread_block();
+    kernel_panic("Bootstrap unexpectedly resumed");
 }
 
 _Noreturn void kernel_main(void)
 {
-#ifdef CALYX_TEST_PANIC
+#ifdef SEYRIX_TEST_PANIC
     kernel_panic("Phase 0 panic self-test");
 #endif
-    if (!arch_serial_write("Calyx Kernel\n"
+    if (!arch_serial_write("Seyrix Kernel\n"
                            "Architecture: x86_64\n"
                            "Kernel initialization started.\n")) {
         kernel_panic("Serial output timed out");
