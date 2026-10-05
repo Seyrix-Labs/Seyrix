@@ -104,6 +104,14 @@ try {
     if ($Framebuffer -eq 'Displayed' -and !$output.Contains("Framebuffer boot message displayed under owned paging.`n")) {
         throw 'Framebuffer was not initialized and drawn under owned CR3.'
     }
+    if ($Framebuffer -eq 'Displayed') {
+        $last = -1
+        foreach ($stage in @('A', 'B', 'C', 'D', 'E')) {
+            $next = $output.IndexOf("FB CHECKPOINT $stage`n")
+            if ($next -le $last) { throw "Missing or unordered framebuffer checkpoint $stage" }
+            $last = $next
+        }
+    }
     if ($Framebuffer -eq 'Unavailable' -and !$output.Contains("Framebuffer unavailable; serial boot continues.`n")) {
         throw 'Missing framebuffer fallback diagnostic.'
     }

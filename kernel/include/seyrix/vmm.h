@@ -11,6 +11,8 @@ bool vmm_map_page(uint64_t virtual_address, uint64_t physical, bool writable, bo
 bool vmm_map_device_page(uint64_t virtual_address, uint64_t physical);
 bool vmm_unmap_page(uint64_t virtual_address);
 bool vmm_query_page(uint64_t virtual_address, struct page_mapping *mapping);
+/* Validate an HHDM range in Limine tables before boot_info/owned root exist. */
+bool vmm_boot_range(uint64_t address, uint64_t size, uint64_t hhdm, bool writable);
 void vmm_init(void);
 void vmm_self_test(void);
 uint64_t vmm_stack_init(void);

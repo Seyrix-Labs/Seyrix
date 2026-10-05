@@ -40,9 +40,11 @@ bool arch_serial_write(const char *text)
     }
     while (*text != '\0') {
         if (*text == '\n' && !serial_putc('\r')) {
+            serial_ready = false;
             return false;
         }
         if (!serial_putc(*text++)) {
+            serial_ready = false;
             return false;
         }
     }

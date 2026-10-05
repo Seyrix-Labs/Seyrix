@@ -1,12 +1,10 @@
 #include <seyrix/arch.h>
 #include <seyrix/log.h>
-#include <seyrix/panic.h>
+
 
 void log_text(const char *text)
 {
-    if (!arch_serial_write(text)) {
-        kernel_panic("Serial output timed out");
-    }
+    (void)arch_serial_write(text); /* UART absence must not block visual boot. */
 }
 
 void log_hex(const char *label, uint64_t value)

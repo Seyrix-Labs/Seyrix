@@ -4,6 +4,7 @@
 #include <seyrix/panic.h>
 #include <seyrix/pmm.h>
 #include <seyrix/vmm.h>
+#include <seyrix/framebuffer.h>
 
 #define PRESENT UINT64_C(1)
 #define WRITE UINT64_C(2)
@@ -67,6 +68,36 @@ static bool query_root(uint64_t physical_root, uint64_t address, struct page_map
     return false;
 }
 
+bool vmm_boot_range(uint64_t address, uint64_t size, uint64_t hhdm, bool writable)
+{
+    if (!size || hhdm < UINT64_C(0xffff800000000000) || (hhdm & 4095) ||
+        address < hhdm || address > UINT64_MAX - size || !canonical(address + size - 1)) { return false; }
+    uint64_t inherited;
+    __asm__ volatile ("mov %%cr3, %0" : "=r"(inherited));
+    for (uint64_t page = address & ~UINT64_C(4095); page < address + size;) {
+        uint64_t table_physical = inherited & ADDRESS;
+        bool write = true, found = false;
+        for (int shift = 39; shift >= 12; shift -= 9) {
+            if (table_physical > UINT64_MAX - hhdm || !canonical(hhdm + table_physical)) { return false; }
+            const uint64_t *table = (const uint64_t *)(hhdm + table_physical);
+            uint64_t entry = table[(page >> shift) & 511];
+            if (!(entry & PRESENT)) { return false; }
+            write = write && (entry & WRITE);
+            if (shift == 12 || ((entry & HUGE) && (shift == 21 || shift == 30))) {
+                uint64_t mask = (UINT64_C(1) << shift) - 1;
+                uint64_t physical = (entry & ADDRESS & ~mask) | (page & mask);
+                if (physical != page - hhdm || (writable && !write)) { return false; }
+                found = true; break;
+            }
+            if (entry & HUGE) { return false; }
+            table_physical = entry & ADDRESS;
+        }
+        if (!found) { return false; }
+        if (page > UINT64_MAX - 4096) { return false; }
+        page += 4096;
+    }
+    return true;
+}
 bool vmm_query_page(uint64_t address, struct page_mapping *mapping)
 {
     return query_root(root, address, mapping);
@@ -132,15 +163,17 @@ bool vmm_map_device_page(uint64_t address, uint64_t physical)
     if (!(d & (1u << 16))) { return false; }
     uint32_t low, high;
     __asm__ volatile ("rdmsr" : "=a"(low), "=d"(high) : "c"(0x277u));
-    (void)high;
-    if ((low >> 24) != 0) { return false; }
+    uint64_t pat = ((uint64_t)high << 32) | low;
+    unsigned int slot = 0;
+    for (; slot < 8; ++slot) { if (((pat >> (slot * 8)) & 255) == 0) { break; } }
+    if (slot == 8) { return false; }
     if (!vmm_map_page(address, physical, true, false)) { return false; }
     uint64_t *table = table_pointer(root);
     for (int shift = 39; shift > 12; shift -= 9) {
         table = table_pointer(table[(address >> shift) & 511] & ADDRESS);
     }
-    /* PCD|PWT selects the verified UC PAT entry 3; no WB alias. */
-    table[(address >> 12) & 511] |= UINT64_C(0x18);
+    /* Select the existing UC PAT slot; do not modify the PAT MSR. */
+    table[(address >> 12) & 511] |= ((uint64_t)(slot & 3) << 3) | ((uint64_t)(slot & 4) << 5);
     if (active) { __asm__ volatile ("invlpg (%0)" : : "r"(address) : "memory"); }
     return true;
 }
@@ -240,12 +273,14 @@ void vmm_init(void)
     if (!vmm_query_page(rsp, &mapping) || !mapping.writable || mapping.executable) {
         kernel_panic("Boot stack absent from owned page tables");
     }
+    framebuffer_map();
     /* A CR3 reload does not flush global translations. Drop inherited PGE
      * before switching; Seyrix does not create global entries in Phase 1. */
     cr4 &= ~(UINT64_C(1) << 7);
     __asm__ volatile ("mov %0, %%cr4" : : "r"(cr4) : "memory");
     __asm__ volatile ("mov %0, %%cr3" : : "r"(root) : "memory");
     active = true;
+    framebuffer_owned();
     uint64_t cr0;
     __asm__ volatile ("mov %%cr0, %0" : "=r"(cr0));
     cr0 |= UINT64_C(1) << 16;

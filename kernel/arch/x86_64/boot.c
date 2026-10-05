@@ -153,11 +153,10 @@ _Noreturn void kernel_main(void);
 _Noreturn void seyrix_entry(void)
 {
     arch_disable_interrupts();
-    if (!arch_serial_init()) {
-        kernel_panic("COM1 initialization failed");
-    }
+    (void)arch_serial_init();
     if (!LIMINE_BASE_REVISION_SUPPORTED) {
         kernel_panic("Limine base revision 3 unsupported");
     }
+    framebuffer_early(framebuffer_request.response, hhdm_request.response ? hhdm_request.response->offset : 0, memory_request.response);
     kernel_main();
 }

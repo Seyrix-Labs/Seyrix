@@ -63,6 +63,7 @@ static _Noreturn void phase1_on_stack(void)
     scheduler_init();
     scheduler_self_test();
     process_self_test();
+    framebuffer_boot_message();
     log_text("Entering kernel idle loop.\n");
     thread_block();
     kernel_panic("Bootstrap unexpectedly resumed");
@@ -73,11 +74,7 @@ _Noreturn void kernel_main(void)
 #ifdef SEYRIX_TEST_PANIC
     kernel_panic("Phase 0 panic self-test");
 #endif
-    if (!arch_serial_write("Seyrix Kernel\n"
-                           "Architecture: x86_64\n"
-                           "Kernel initialization started.\n")) {
-        kernel_panic("Serial output timed out");
-    }
+    log_text("Seyrix Kernel\nArchitecture: x86_64\nKernel initialization started.\n");
     arch_gdt_init();
     log_text("GDT initialized.\n");
     arch_tss_init();
@@ -90,7 +87,7 @@ _Noreturn void kernel_main(void)
     log_text("Physical memory manager initialized.\n");
     vmm_init();
     log_text("Paging initialized.\n");
-    framebuffer_boot_message();
+
     uint64_t stack = vmm_stack_init();
     arch_enter_stack(stack, phase1_on_stack);
 }
