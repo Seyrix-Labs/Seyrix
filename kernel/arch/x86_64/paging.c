@@ -125,6 +125,26 @@ bool vmm_map_page(uint64_t address, uint64_t physical, bool writable, bool execu
     return true;
 }
 
+bool vmm_map_device_page(uint64_t address, uint64_t physical)
+{
+    uint32_t a, b, c, d;
+    __asm__ volatile ("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(1u), "c"(0));
+    if (!(d & (1u << 16))) { return false; }
+    uint32_t low, high;
+    __asm__ volatile ("rdmsr" : "=a"(low), "=d"(high) : "c"(0x277u));
+    (void)high;
+    if ((low >> 24) != 0) { return false; }
+    if (!vmm_map_page(address, physical, true, false)) { return false; }
+    uint64_t *table = table_pointer(root);
+    for (int shift = 39; shift > 12; shift -= 9) {
+        table = table_pointer(table[(address >> shift) & 511] & ADDRESS);
+    }
+    /* PCD|PWT selects the verified UC PAT entry 3; no WB alias. */
+    table[(address >> 12) & 511] |= UINT64_C(0x18);
+    if (active) { __asm__ volatile ("invlpg (%0)" : : "r"(address) : "memory"); }
+    return true;
+}
+
 bool vmm_unmap_page(uint64_t address)
 {
     if (!canonical(address) || (address & 4095) != 0 || root == 0) {

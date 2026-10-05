@@ -7,6 +7,8 @@ struct page_mapping { uint64_t physical; bool writable, executable; };
  * Active page tables remain permanently owned by VMM, never free their frames.
  * Single CPU/IF=0 only; SMP needs locks and TLB shootdowns. */
 bool vmm_map_page(uint64_t virtual_address, uint64_t physical, bool writable, bool executable);
+/* Supervisor writable/NX uncached device page; single CPU, IF=0. */
+bool vmm_map_device_page(uint64_t virtual_address, uint64_t physical);
 bool vmm_unmap_page(uint64_t virtual_address);
 bool vmm_query_page(uint64_t virtual_address, struct page_mapping *mapping);
 void vmm_init(void);

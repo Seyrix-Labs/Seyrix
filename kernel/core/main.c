@@ -10,6 +10,7 @@
 #include <seyrix/irq.h>
 #include <seyrix/time.h>
 #include <seyrix/sync.h>
+#include <seyrix/framebuffer.h>
 
 static _Noreturn void phase1_on_stack(void)
 {
@@ -89,6 +90,7 @@ _Noreturn void kernel_main(void)
     log_text("Physical memory manager initialized.\n");
     vmm_init();
     log_text("Paging initialized.\n");
+    framebuffer_boot_message();
     uint64_t stack = vmm_stack_init();
     arch_enter_stack(stack, phase1_on_stack);
 }

@@ -4,6 +4,12 @@
 #include <seyrix/panic.h>
 #include <seyrix/boot.h>
 #include <seyrix/log.h>
+#include <seyrix/framebuffer.h>
+
+__attribute__((used, section(".limine_requests")))
+static volatile struct limine_framebuffer_request framebuffer_request = {
+    .id = LIMINE_FRAMEBUFFER_REQUEST, .revision = 0
+};
 
 __attribute__((used, section(".limine_requests")))
 static volatile struct limine_memmap_request memory_request = {
@@ -123,6 +129,7 @@ void boot_memory_init(void)
         require_reserved_pointer(memory->entries[i], sizeof(*memory->entries[i]));
     }
     log_hex("Memory regions: ", boot_info.count);
+    framebuffer_capture(framebuffer_request.response);
     static const char *const labels[8] = {
         "Usable bytes: ", "Reserved bytes: ", "ACPI reclaimable bytes: ", "ACPI NVS bytes: ",
         "Bad bytes: ", "Bootloader reserved bytes: ", "Kernel/modules bytes: ", "Framebuffer bytes: "

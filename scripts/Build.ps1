@@ -13,6 +13,7 @@ $sources = @('kernel/arch/x86_64/boot.c', 'kernel/arch/x86_64/serial.c',
     'kernel/interrupts/exceptions.c', 'kernel/interrupts/irq.c', 'kernel/interrupts/irq_test.c',
     'kernel/arch/x86_64/irq_state.c', 'kernel/arch/x86_64/pic.c', 'kernel/arch/x86_64/pit.c', 'kernel/arch/x86_64/context.S', 'kernel/scheduler/scheduler.c', 'kernel/process/process.c', 'kernel/arch/x86_64/user.S')
 $testMode = @('Normal', 'Divide', 'InvalidOpcode', 'PageFault', 'Guard', 'MissingResponse', 'MalformedResponse', 'Memory', 'StackOverflow', 'WriteProtect', 'NoExecute', 'Timer', 'Unrouted').IndexOf($Test)
+$sources += 'kernel/drivers/framebuffer.c'
 if ($PanicTest -and $Test -ne 'Normal') { throw 'PanicTest cannot be combined with another test mode.' }
 $flags = @('--target=x86_64-unknown-none-elf', '-ffreestanding', '-fno-stack-protector',
     '-fno-pic', '-fno-pie', '-mno-red-zone', '-mcmodel=kernel', '-mgeneral-regs-only',

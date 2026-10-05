@@ -1,6 +1,8 @@
 param([ValidateRange(1, 120)][int]$TimeoutSeconds = 90, [switch]$PanicTest,
     [ValidateSet('Normal', 'Divide', 'InvalidOpcode', 'PageFault', 'Guard', 'MissingResponse', 'MalformedResponse', 'Memory', 'StackOverflow', 'WriteProtect', 'NoExecute', 'Timer', 'Unrouted')]
-    [string]$Test = 'Normal', [ValidateRange(64, 4096)][int]$MemoryMiB = 128)
+    [string]$Test = 'Normal', [ValidateRange(64, 4096)][int]$MemoryMiB = 128,
+    [switch]$NoVga, [string]$Screenshot = '',
+    [ValidateSet('Any', 'Displayed', 'Unavailable')][string]$Framebuffer = 'Any')
 . "$PSScriptRoot/../scripts/Common.ps1"
 if (!(Test-Path -LiteralPath "$script:Build/seyrix.iso")) { throw 'Create the ISO before testing.' }
 $qemu = Get-Qemu
@@ -21,6 +23,7 @@ $arguments = @('-machine q35', '-accel tcg', "-m ${MemoryMiB}M", '-smp 1',
     ('-cdrom "{0}"' -f "$script:Build/seyrix.iso"), '-boot d', '-display none',
     ('-serial "file:{0}"' -f $serial), '-monitor none', '-no-reboot', '-no-shutdown',
     "-qmp tcp:127.0.0.1:${port},server=on,wait=off")
+if ($NoVga) { $arguments += '-vga none' }
 $process = Start-Process -FilePath $qemu -ArgumentList $arguments -PassThru -WindowStyle Hidden `
     -RedirectStandardError $stderr -RedirectStandardOutput $stdout
 $expected = "Entering kernel idle loop.`n"
@@ -76,6 +79,12 @@ try {
         if ($process.HasExited) { throw "QEMU exited before the expected message. See $stderr" }
     } while ([DateTime]::UtcNow -lt $deadline)
     if (!$passed) { throw "Boot smoke test timed out. See $serial and $stderr" }
+    if ($Framebuffer -eq 'Displayed' -and !$output.Contains("Framebuffer boot message displayed under owned paging.`n")) {
+        throw 'Framebuffer was not initialized and drawn under owned CR3.'
+    }
+    if ($Framebuffer -eq 'Unavailable' -and !$output.Contains("Framebuffer unavailable; serial boot continues.`n")) {
+        throw 'Missing framebuffer fallback diagnostic.'
+    }
     if (!$PanicTest) {
         $stages = @('Seyrix Kernel', 'Architecture: x86_64', 'Kernel initialization started.',
             'GDT initialized.', 'TSS initialized.', 'IDT initialized.', 'Exception handlers installed.')
@@ -129,6 +138,9 @@ try {
     $greeting = $readerQmp.ReadLine() | ConvertFrom-Json
     if (!($greeting.PSObject.Properties.Name -contains 'QMP')) { throw 'Invalid QMP greeting.' }
     $null = Invoke-Qmp @{ execute = 'qmp_capabilities' }
+    if ($Screenshot) {
+        $null = Invoke-Qmp @{ execute = 'screendump'; arguments = @{ filename = $Screenshot } }
+    }
     $state = Invoke-Qmp @{ execute = 'human-monitor-command'; arguments = @{ 'command-line' = 'info registers' } }
     Set-Content -LiteralPath $registers -Value $state -Encoding UTF8
     if ($state -notmatch 'HLT=1') { throw "CPU did not halt. See $registers" }
