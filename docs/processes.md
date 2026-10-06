@@ -1,4 +1,4 @@
-# Phase 4 processes and userspace
+# Processes and userspace
 
 The kernel has one scheduler and separate process/thread objects. `process.c`
 maintains 12 process slots, monotonic 64-bit PIDs, owned user mappings, a CR3 root,
@@ -7,7 +7,7 @@ allocation stops before UINT64_MAX and never wraps. The exhaustion path is teste
 by temporarily moving the allocator to its terminal value under disabled IRQs.
 Kernel threads have no process reference. Each user thread carries its process,
 entry RIP, user RSP, dedicated guarded kernel stack and gateway handshake state.
-A process can own up to eight user threads and 24 user mappings.
+A process can own up to eight user threads and 128 user mappings.
 
 ## Address spaces and ownership
 
@@ -28,10 +28,12 @@ unmapped lower/upper guards, and initial RSP=base+8192-8 (SysV entry alignment).
 The remainder of each reserved slot stays unmapped. No stack growth or demand
 paging exists. Process mapping rejects mappings into reserved stack guard space.
 
-`process_map` allocates/zeros a PMM frame, copies a bounded embedded image through
-the supervisor HHDM alias, then installs final permissions. Its owned list is the
-source of truth for teardown, including user stacks. User stacks remain process
-owned until whole-process destruction. A failed thread creation may retain its
+`process_map` remains the bounded one-page helper used by Phase 4 regression
+probes. The production Phase 5A ELF loader allocates each segment page, zeros its
+full frame, copies only file-backed bytes, applies final per-page permissions,
+and records it in the same owned list. Its owned list is the source of truth for
+teardown, including user stacks. User stacks remain process owned until
+whole-process destruction. A failed thread creation may retain its
 already-created user stack in that list until process destruction; it leaks no
 untracked allocation. VMM owns only page-table frames, not the mapped user frames.
 Missing table subtrees are constructed privately before publication; OOM rolls
@@ -46,11 +48,12 @@ Scheduler checks enforce active-root and current user RSP0 correspondence.
 
 ## Privilege boundary
 
-GDT slots 3/4 are DPL3 long-mode code and data (selectors 0x1b/0x23).
-Kernel selectors and TSS selector 0x28 remain unchanged. TSS I/O permissions
-remain disabled and DF IST1, NMI IST2 and MC IST3 are unchanged. User initial entry
-is isolated in `user.S`: sanitized GPRs, SS:RSP, RFLAGS=0x202, CS:RIP, IRETQ.
-The payloads use integer/GPR instructions only. No FP/SIMD state is promised.
+GDT slots 3/4 provide Phase 4 IRET user code/data selectors 0x1b/0x23; slots
+5/6 provide SYSRET-compatible data/code selectors 0x2b/0x33. Kernel selectors
+stay 0x08/0x10 and the TSS is selector 0x38. TSS I/O permissions remain disabled
+and DF IST1, NMI IST2 and MC IST3 are unchanged. Phase 4's initial entry uses
+IRETQ; scheduled native programs use a validated syscall path. User applications
+use general registers only; SIMD state is not initialized or preserved.
 
 The independent bootstrap proof uses a permanent 64 KiB RW/NX kernel-image entry
 stack; its suspended kernel continuation has a separate stack. This proof occurs
@@ -61,15 +64,37 @@ returning privilege. The ordinary IRQ dispatcher acknowledges the PIC before
 scheduler switching. Every observed CPL3 IRQ verifies CPL0 execution, owning CR3,
 correct trusted frame bounds and RSP0. PIT observations are counted separately.
 
-## Temporary test gateway
+## Phase 4-only regression gateway
 
 Only IDT vector 128 has DPL3. `INT 128` accepts RAX=0x1234, replaces it with 0x5678,
 and returns by IRETQ. The payload compares the result and then calls with RAX=1
 to finish. Handshake state belongs to the thread, not the process. Entry validates
-saved CS/SS, actual CPL0, frame bounds, owning CR3 and RSP0. There are no pointers,
-yield calls, syscall table, file operations or production syscall ABI.
-Invalid user operations terminate the offending process; broken kernel invariants
-panic. The second successful operation terminates the whole test process.
+saved CS/SS, actual CPL0, frame bounds, owning CR3 and RSP0. This private gateway
+is retained for Phase 4 regression probes; it is not the public native ABI and
+the hello program does not call it. Production user code calls the version 1
+SYSCALL table documented in `syscalls.md`.
+
+## Native syscall and ELF path
+
+The architecture layer enables EFER.SCE and configures STAR/LSTAR/FMASK. Entry
+uses `swapgs` with an explicit kernel-GS invariant and moves immediately from the
+untrusted user RSP to the current TSS.RSP0 kernel stack. Syscall dispatch runs
+with IF clear. Return addresses and flags are checked; SYSRETQ handles safe state
+and IRETQ handles the conservative fallback. Scheduler stack changes update both
+TSS.RSP0 and the kernel-GS record.
+
+The syscall table contains `exit`, `write_debug`, and `getpid`. User-copy validates
+canonical userspace bounds, arithmetic, every mapped page, U/S permission, and
+writable permission for copy-out. `write_debug` copies into a 256-byte kernel
+buffer before logging. The debug channel is not stdout or a descriptor.
+
+The VFS-backed ELF loader accepts static ELF64 little-endian x86-64 ET_EXEC images
+with PT_LOAD segments. It rejects dynamic/interpreter images, unsupported
+headers, malformed extents, overlap, out-of-range mappings, W+X, and an invalid
+entry point. Exact load rollback and runtime rejection cases are covered by the
+Phase 5A self-test. The preserved abihello ELF calls getpid, unknown
+syscall, malformed-pointer and cross-page write checks, then exits. Twenty
+load/run/exit/reap cycles verify exact PMM recovery.
 
 ## Faults and lifetime
 
@@ -88,7 +113,7 @@ must release process pointers before reaping; this phase has no external handles
 
 ## Verification and scope
 
-Normal boot runs the independent proof, all Phase3 tests and Phase4 mixed stress:
+The regression boot runs the independent proof, all Phase3 tests and Phase4 mixed stress:
 1600+ PIT ticks, two non-yielding user workers, a CPU-bound kernel worker, and 20
 create/run/terminate/reap sequences during that workload. Workers make progress
 before either invokes the gateway. Then private-memory rejection in both
@@ -103,6 +128,39 @@ inspection, fault/panic/negative controls, extended timer tests and 64/128/256 M
 boots. Smoke checks require Phase4 markers, minimum statistics, matching lifecycle
 counts, zero invariant failures and equal PMM baseline/final counts.
 
-See phase4-report.md for observed execution evidence. SMP, PCID, ELF loading,
-production syscalls, user-copy, demand paging, credentials, TLS, FP/SIMD, SMEP/SMAP
-and broad userspace multithreading are deferred. Phase5 is not implemented.
+Run `tests/Phase5A.ps1` for Phase 0–4 regressions plus Phase 5A checks at
+64/128/256 MiB. See `phase5a-report.md` for actual results. SMP, PCID, demand
+paging, credentials, TLS, FP/SIMD, SMEP/SMAP, and broad userspace multithreading
+remain deferred. Phase 5C adds the native interactive mechanisms below.
+
+## Phase 5B descriptor ownership
+
+Each process embeds 32 descriptor pointers, initialized by process creation.
+VFS slots 0–2 remain empty; interactive processes carry a separate TTY stdio capability. Regular allocation uses 3–31 lowest-first. Each slot
+exclusively owns an open handle and offset; no pointer crosses the ABI. Bad
+lookup/close returns BADF and closing permits slot reuse. Reap closes all slots
+before clearing the process and destroying its CR3, including exit/fault/cancel
+paths. Cleanup is deferred until the process has no live member stacks and its
+CR3 is inactive. Terminated processes cannot issue new production syscalls.
+
+Boot loads /bin/hello and /bin/filetest through generic VFS reads. Every filetest
+cycle leaves 29 descriptors open deliberately; boot verifies zero open handles
+and exact PMM baseline after reap. Two kernel-created processes separately test
+slot isolation. Run tests/Phase5B.ps1 for the complete regression chain.
+
+## Phase 5C children and wait ownership
+
+Normal interactive process creation installs reserved TTY stdio capability.
+Children retain a numeric parent PID and a waiter thread ID, never a userspace
+or persistent parent pointer. The existing fixed 12-slot process table and
+16-slot scheduler remain. Spawn rollback closes the executable handle, reclaims
+ELF mappings and removes failed processes. The executable handle is closed
+before a child is scheduled.
+
+A parent's child slot remains until wait consumes status; idle skips children
+with parent ownership. Termination wakes the waiter and clears any owned TTY
+reader ID. Parent death removes parent/waiter ownership from children, allowing
+idle cleanup after their termination. Wait runs with interrupts disabled,
+atomically publishes its waiter, and suspends via the scheduler. Before
+suspension a syscall restores ordinary GS state, then restores kernel syscall
+GS on resume. Deferred thread reap precedes process frame/address-space reap.

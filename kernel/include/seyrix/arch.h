@@ -2,6 +2,8 @@
 #define SEYRIX_ARCH_H
 
 #include <stdbool.h>
+#include <stdint.h>
+unsigned int arch_physical_address_bits(void);
 
 /* Early boot only: single CPU, interrupts disabled, no concurrent writers. */
 void arch_disable_interrupts(void);

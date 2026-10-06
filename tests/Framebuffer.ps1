@@ -1,6 +1,6 @@
 . "$PSScriptRoot/../scripts/Common.ps1"
 New-Item -ItemType Directory -Force "$script:Build/verification" | Out-Null
-& "$PSScriptRoot/../scripts/Build.ps1"
+& "$PSScriptRoot/../scripts/Build.ps1" -Regression
 & "$PSScriptRoot/Inspect-Elf.ps1"
 & "$PSScriptRoot/../scripts/New-Image.ps1"
 & "$PSScriptRoot/Smoke.ps1" -Framebuffer Displayed -Screenshot "$script:Build/verification/framebuffer.ppm"

@@ -363,11 +363,152 @@ user-fault containment and exact deferred process recovery all passed.
 Representative final 128 MiB run: 1626 Phase4 ticks, 41884 cumulative context
 switches (including Phase3), 346 user switches, 584 scheduler CR3 changes,
 246 test gateway entries, 856 user PIT observations, ten contained user faults,
-134 processes created/terminated/reaped, PMM baseline/final 31930/31930, zero
+134 processes created/terminated/reaped, PMM baseline/final 31891/31891, zero
 invariant failures. Mixed stress recreated 20 processes while user/kernel CPU
 workers remained live; 100 further healthy lifecycle cycles followed the faults.
 
 See [Phase4 engineering report](phase4-report.md) and [process contracts](processes.md).
 Evidence: build/verification/phase1-suite.log, phase2-suite.log and
 Phase2-Normal-{64,128,256}-{serial,registers,pic,qemu}.log. The gateway remains a
-Phase4 test mechanism; production syscalls, ELF loading and Phase5 are deferred.
+Phase4 test mechanism; the native syscall and ELF path is covered below.
+
+## Phase 5A — executed 2026-10-05
+
+`tests/Phase5A.ps1` completed from a clean workspace build. It ran the complete
+Phase 0–4 regression suite, then the native ELF/syscall acceptance at 64, 128,
+and 256 MiB, and rebuilt/restored the normal ISO. `tests/Inspect-Elf.ps1`
+validated the kernel and standalone hello program: four and two non-W+X LOAD
+segments respectively; the app entry is `0x400000`.
+
+The representative 128 MiB run observed 20 independently loaded native app
+cycles, 240 syscall dispatches, 20 `Hello from Seyrix userspace` writes, unknown
+syscall and bad-pointer errors, cross-page copy-in, ELF negative cases, and
+SYS_exit deferred teardown. User fault delta was 0. PMM baseline/final was
+31891/31891 frames (`0x7c93`) after exact checks on each app cycle. Phase 4
+regressions retained 246 INT 128 test transitions, 10 contained faults, and
+matching process lifecycle counts; invariant failures remained 0.
+
+Full-suite evidence: `build/verification/phase5a-suite.log` and
+`Phase5A-{64,128,256}-{serial,registers,qemu}.log`. The complete wrapper passed
+under Windows PowerShell 5.1.19041.7725 and PowerShell 7.6.5. Only BIOS/QEMU was
+run; UEFI and physical hardware remain unverified. Phase 5B was not started.
+
+## Phase 5B — executed 2026-10-05
+
+`tests/Phase5B.ps1` passed from a clean build under Windows PowerShell
+5.1.19041.7725, including the complete unchanged Phase 0–5A regression chain,
+all fault/panic/negative controls, PMM exhaustion, extended timer tests and
+64/128/256 MiB matrices. It validated the seven-record, 23,097-byte SXR1 image,
+compared both packaged ELF executables byte-for-byte with fresh outputs, and
+ran the dedicated Phase 5B matrix before restoring the normal BIOS boot ISO.
+
+| RAM MiB | PMM baseline/final | Filetest cycles | Phase 5B calls | Final handles | New user faults |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 64 | 15526 / 15526 | 20 | 7920 | 0 | 0 |
+| 128 | 31877 / 31877 | 20 | 7920 | 0 | 0 |
+| 256 | 64579 / 64579 | 20 | 7920 | 0 | 0 |
+
+Every reap checks exact counts. Each app compares actual release/readme bytes,
+tests safe buffer/path/descriptor/seek errors, repeats 100 open/read/close
+cycles, exhausts 29 descriptor slots and leaves them open at exit. Kernel
+tests check all 64 handle slots, process-local isolation and 20 malformed
+archive fixtures. Prior hello retains 20 runs and exactly 240 calls; invariant
+failures remain zero. Evidence: `build/verification/phase5b-suite.log` and
+`Phase5B-{64,128,256}-{serial,registers,qemu}.log`, plus the prior wrapper logs.
+The framebuffer layout suite also passed 66 cases and glyph coverage.
+See [Phase 5B report](phase5b-report.md) for file inventory, exact ownership,
+negative cases and limits. Phase 5C was not started.
+
+Supplementary `tests/Framebuffer.ps1` passed framebuffer drawing and no-VGA
+fallback. `tests/NoSerialFramebuffer.ps1` passed with COM1 removed, producing
+the same final framebuffer bytes as the verified serial boot. Normal ISO
+restoration was retained; artifact hashes are in
+`build/verification/phase5b-artifacts.json`.
+
+## Phase 5C verification
+
+Run tests/Phase5C.ps1 under Windows PowerShell 5.1. It invokes Phase5B's complete
+Phase0–5A chain with the explicit regression boot mode, retains every assertion,
+then strictly rebuilds/inspects/packages the normal image and runs the interactive
+64/128/256 MiB matrix. Its finally block restores the normal interactive image.
+
+Interactive.ps1 uses loopback QMP/HMP sendkey with actual PS/2 key transitions.
+It never writes shell memory or kernel input queues. It checks actual command
+contents, expected execution multiplicity, framebuffer glyph pixels and cleared
+screen, native negative assertions, child faults, measured PMM equality, VFS
+handles, process slots, keyboard IRQ counts and stdin blocking ticks. Evidence
+is saved as build/phase5c-*-serial.log and framebuffer PPM captures. Native
+negative tests are source-line assertions, not unconditional pass markers.
+
+## Phase 6A verification
+
+`tests/Phase6A.ps1` runs the unchanged Phase0–5C chain before the USB tests,
+including all previous warning, ELF permission, CPU fault, PMM/VMM, scheduler,
+process, syscall/VFS and PS/2 interactive assertions. It restores a normal
+interactive image in its finally block.
+
+`tests/UsbKeyboard.ps1` boots `q35,i8042=off` with `qemu-xhci,id=xhci,msi=off,
+msix=off` and `usb-kbd,bus=xhci.0`. HMP sendkey drives the emulated USB keyboard,
+with no PS/2 controller in the machine. The test runs help, ls /, cat of the
+release file, echo usb works, hello, Shift/Backspace/punctuation, blocked stdin
+negative tests, repeated execution and a 250-character command. Assertions check
+independent command output, initialization milestones, actual xHCI interrupt
+and HID report counts, zero IRQ1 acknowledgements, zero USB errors/drops/kernel
+invariant failures, exact shell PMM recovery and all initialization frame use
+accounted by resident DMA and MMIO table pages. The matrix is 64/128/256 MiB
+BIOS plus 128 MiB UEFI, a full-speed USB1 keyboard run and a raw USB disk boot.
+The raw disk is loaded by EDK2 firmware; kernel USB mass storage remains
+unimplemented. `-Trace` optionally records QEMU xHCI tracing.
+
+`tests/UsbNegative.ps1` compiles isolated test-only faults for BAR rejection,
+reset/CNR deadlines, unsupported capabilities, a real erroneous xHCI command
+and dropped command completion. Every boot must reach the shell, show the
+specific rejection and account/rollback DMA frames. Normal builds use fault
+mode zero. In-kernel fixtures exercise BAR parsing, two ring cycle transitions,
+command-error/unexpected/stale event matching, descriptor truncation/lengths/
+endpoints/unsupported HID, malformed reports, six simultaneous keys, modifiers
+and one thousand identical held-key reports. Prior PS/2 runs establish the
+no-xHCI case without replacing those tests.
+
+Physical acceptance is not inferred from QEMU. Use the normal interactive ISO
+or the existing USB image script on the target machine with a boot-connected
+keyboard. Framebuffer milestones distinguish MMIO/reset/rings/run/port/address/
+descriptor/configuration/HID/input stages without COM1. Verify help, ls /,
+cat /etc/seyrix-release, echo usb works and hello with visible echo, Enter and
+Backspace. Record controller/firmware, keyboard, root-port or hub topology,
+milestones and actual results in phase6a-report.md. A hub diagnostic or unsupported
+INTx route is an implementation gap requiring measured follow-up, not acceptance.
+
+Phase6B.1: `tests/Acpi.ps1` exercises production parser and GSI-range validation.
+`tests/Phase6B1.ps1` builds a focused image, boots BIOS/UEFI q35, compares QMP-dumped
+firmware against guest parsed state, and proves controlled IOAPIC PIT delivery,
+EOI, masking, vector ownership/exhaustion/release and exact post-init PMM recovery.
+BIOS covers 64/128/256 MiB; UEFI covers 128/256 MiB and records pinned Limine's
+64 MiB pre-entry OOM separately. Optional `-NoSerial` and `-NoVga` are supported.
+No-COM1 reads completion directly from guest virtual memory and captures display
+evidence; it cannot pass using a stale serial message or snapshot.
+
+`tests/Phase6B.ps1` runs the full unchanged Phase0–6A wrapper, followed by focused
+tests and BIOS 128 MiB no-COM1/no-VGA cases. It restores normal ISO/raw USB images
+in finally. PCI INTx firmware routing and USB hubs remain deferred. ECAM is covered by the separate Phase6B.2 suite below.
+See [Phase6B.1 evidence and limitations](phase6b1-report.md).
+
+Phase6B.2: `tests/Phase6B2.ps1` first runs Phase6B.ps1 (the complete Phase0-6B.1
+chain), then ECAM and forced-legacy PCI runtime fixtures across BIOS/UEFI and
+64/128/256 MiB. `-RuntimeOnly` selects focused verification and is not a full
+regression pass. Known UEFI 64 MiB Limine failures are explicitly unsupported.
+The suite compares configuration values and adjacent fields, checks multifunction
+xHCI discovery, tests two independent MSI/MSI-X owners, release/quarantine and
+negative layout/config fixtures, then runs unchanged real USB INTx/MSI/dual-MSI-X
+shell tests on both configuration backends. Logs reside in build/verification/
+phase6b2; generic production code is used for all exercised operations.
+Synthetic IRQ dispatch proves dispatch ownership, not physical MSI delivery;
+unchanged UsbKeyboard.ps1 provides the latter. See phase6b2-report.md for results.
+
+
+`tests/Pci.ps1` compiles the production generic PCI/IRQ sources into a CRT-free
+Windows DLL, using controlled configuration, allocator and MMIO boundaries.
+It programs an MSI-X table starting eight bytes before a 4 KiB boundary, verifies
+both table pages and the entry masks/data, and checks independent dispatch and
+rollback while a second owner remains live. These are model fixtures; runtime
+BAR page-crossing/NX checks and real USB MSI-X delivery are verified separately.

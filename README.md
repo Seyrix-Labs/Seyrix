@@ -1,73 +1,81 @@
 # Seyrix
 
-Seyrix is an independent operating-system project for x86-64. Phases 0 through 4 contain
-a freestanding C17 kernel, architecture-specific Assembly, a Limine boot path,
-and Windows-native PowerShell build and QEMU smoke-test scripts.
+Seyrix is an independent x86-64 operating system with a freestanding C17 kernel,
+Clang x86-64 assembly, Limine boot handoff and a Windows-native PowerShell toolchain.
+Phases 0–5C provide protected memory, guarded stacks, interrupts, preemptive
+scheduling, isolated Ring 3 processes, native syscalls, safe user-copy, static
+ELF64 loading and a read-only SXR1 initramfs VFS.
 
-**Implemented:** COM1 diagnostics, panic and interrupt-disabled halt; verified
-GDT/TSS/IDT, exception diagnostics, validated Limine memory information, usable-only
-4 KiB physical frame allocation, Seyrix-owned four-level paging with map/unmap/query,
-NX/write protection, guarded kernel/IST stacks, controller-backed IRQ ownership,
-PIC routing, a periodic PIT clock, interrupt-safe spinlocks and a timer-woken idle
-thread; round-robin kernel threads, guarded stacks, cooperative switching, PIT
-preemption, block/wake and deferred stack reclamation; isolated Ring 3 processes,
-user/kernel stacks, a temporary test gateway and contained user faults. No SMP.
-**Scaffolding:** directories for future kernel subsystems and native userland.
-**Planned:** production syscalls, ELF loading, POSIX compatibility, desktop, packages, and a
-user-space Wine port. None of those are implemented.
+Phase 5C adds a framebuffer TTY, IRQ-driven PS/2 keyboard, native stdio, minimal
+libc/CRT and a real userspace shell. Normal boot reaches `$ `.
 
-From PowerShell in this directory:
+Phase 6A adds segment-zero PCI discovery, xHCI INTx events and USB HID Boot
+keyboards feeding that same TTY. Physical USB acceptance is pending; see
+[Phase 6A report](docs/phase6a-report.md) for measured results and limitations.
+
+## Build and run
+
+Phase6B is in progress. Phase6B.1 provides real-boot validated ACPI discovery,
+BSP LAPIC/IOAPIC foundations and shared dynamic vectors. See the
+[focused report](docs/phase6b1-report.md) and [Phase6B status](docs/phase6b-report.md).
+`tests/Phase6B1.ps1` checks live firmware and controlled IOAPIC delivery;
+`tests/Phase6B.ps1` also runs the full Phase0–6A chain. Phase6B.2 adds ECAM and generic PCI MSI/MSI-X services; see [its report](docs/phase6b2-report.md) and `tests/Phase6B2.ps1`. PCI INTx firmware routing, broader xHCI portability and hubs remain deferred. Pinned Limine cannot enter
+Seyrix with UEFI and 64 MiB; the tests report that limitation separately.
 
 ```powershell
 .\scripts\Fetch-Limine.ps1
 .\scripts\Validate-Tools.ps1
-.\scripts\Configure.ps1
 .\scripts\Build.ps1
 .\tests\Inspect-Elf.ps1
+.\tests\Inspect-Initramfs.ps1
 .\scripts\New-Image.ps1
-.\tests\Smoke.ps1
-.\tests\Phase1.ps1 # Clean build and full verification; restores normal ISO
-.\tests\Phase2.ps1 # Includes Phase 0/1 regressions and extended timer tests
-.\tests\Phase3.ps1 # Scheduler stress plus complete Phase 0-2 regressions
-.\tests\Phase4.ps1 # Userspace/isolation stress and complete Phase 0-3 suite
-.\scripts\Run-Qemu.ps1 # Ctrl+C to stop
+.\scripts\Run-Qemu.ps1
 ```
 
-See [build instructions](docs/build.md), [architecture](docs/architecture.md),
-[roadmap](docs/roadmap.md), and [executed verification](docs/verification.md).
-Phase 4 is the current boundary. See [process design](docs/processes.md) and
-[Phase 4 report](docs/phase4-report.md).
+Boot build/seyrix.iso in QEMU with a display and legacy keyboard. Commands:
+help, clear, echo, pwd, ls, cat, info, exit. Bare executable names resolve under
+/bin; try hello and filetest. No arguments are passed to spawned programs.
 
-## Layout
+Outputs: seyrix-kernel.elf, libseyrix.o, hello.elf, filetest.elf, sh.elf,
+initramfs.sxr and seyrix.iso. The reusable library is a relocatable ELF equivalent
+to a static archive. Every CRT/library/application source rebuilds each time;
+failed builds invalidate deliverables.
 
-```text
-kernel/
-  arch/x86_64/       Limine, UART, GDT/TSS/IDT, stubs, paging, linker script
-  core/             Generic initialization, panic, logging, memory helpers
-  include/seyrix/    Internal interfaces
-  include/third_party/  Pinned Limine protocol header
-  memory/           Physical frame allocator and mapping self-tests
-  interrupts/       Exception diagnostics, IRQ ownership/dispatch and tests
-  scheduler/        Kernel threads, round robin and scheduler verification
-  process/           Processes, ownership and userspace verification
-  syscall/ fs/ drivers/  Scaffolding
-libc/               Scaffolding
-userland/shell/ services/ apps/  Scaffolding
-desktop/ ports/     Scaffolding
-tools/              Boot configuration; downloaded Limine is ignored
-scripts/            Windows-native build workflow
-tests/              ELF inspection, QEMU smoke, Phase 1/2/3/4 verification
-docs/               Architecture, conventions, plans, verification
+## Verify
+
+```powershell
+.\tests\Phase5C.ps1
+.\tests\Phase6A.ps1
 ```
 
-UART implementation stays under `arch/x86_64`: its current implementation uses
-x86 port I/O and the PC COM1 address. `drivers/` is reserved for later device
-drivers. `.S` is assembled by Clang, so NASM and CMake are not required.
+This runs the entire Phase0–5B regression chain, the real keyboard-driven
+interactive 64/128/256 MiB matrix, native negative tests, framebuffer checks and
+COM1-absent output verification, then restores the interactive image.
+Build.ps1 -Regression selects the preserved self-test boot. Older Phase1–5B
+scripts explicitly request that mode; their assertions remain intact.
+Phase6A runs that complete chain, USB fault tests, then USB-only QEMU shell
+sessions with `q35,i8042=off`, `qemu-xhci` and `usb-kbd`, including UEFI boot.
+The PS/2 controller is absent from the USB-only VM. Normal image restoration
+is preserved. See [PCI](docs/pci.md), [USB](docs/usb.md), [xHCI](docs/xhci.md) and
+[HID keyboard](docs/hid-keyboard.md).
 
-Normal boot runs memory/IRQ/timer and scheduler sanity/stress tests, enables interrupts after all
-foundations are ready and enters `STI; HLT` idle. The 8259 PIC backend is isolated
-behind a controller interface; the PIT provides approximately 100 Hz ticks.
-See [interrupt and timer contracts](docs/interrupts.md). Fault images are explicit
-build options; `Memory` also tests exhaustion and recovery. See
-[memory ownership and limitations](docs/memory.md) and
-[executed results and reproduction commands](docs/verification.md).
+See [verification](docs/verification.md), [Phase 5C report](docs/phase5c-report.md),
+[TTY](docs/tty.md), [keyboard](docs/keyboard.md), [libc](docs/libc.md),
+[shell](docs/shell.md), [syscalls](docs/syscalls.md), [processes](docs/processes.md),
+[VFS](docs/vfs.md), [ELF](docs/userspace-elf.md), [build](docs/build.md) and
+[architecture](docs/architecture.md).
+
+## Layout and limits
+
+kernel/ contains arch/x86_64, core, memory, interrupts, scheduler, process,
+syscall, fs and drivers. userland/libc and userland/crt contain native library and
+startup code; userland/apps contains independent ELF apps and diagnostic probes.
+scripts/ and tests/ use Windows PowerShell 5.1-compatible APIs.
+
+The system has one TTY, fixed queues/slots, a US legacy keyboard layout, a
+read-only filesystem and a bounded foreground shell. It has no writable storage,
+USB mouse or storage driver, allocator in libc, fork, exec replacement, signals, pipes, networking,
+dynamic linking, multiple consoles, GUI or SMP. No POSIX compatibility is claimed.
+**Only Phase 6A USB keyboard work has started. Broader Phase 6 remains deferred.**
+
+

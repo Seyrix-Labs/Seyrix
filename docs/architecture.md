@@ -1,7 +1,11 @@
 # Architecture and decisions
 
-Status: Phases 0–2 boot, CPU/memory and interrupt/timer foundations are implemented.
-Scheduling, processes, syscalls and compatibility layers remain plans.
+Status: Phases 0–5C boot, CPU/memory, scheduling, isolated processes, the native
+syscall entry path, safe user-copy foundations, and a minimal ELF loader are
+implemented alongside read-only VFS/initramfs and process-local descriptors.
+See `phase5c-report.md` for current executed results.
+Phase6A adds PCI/xHCI/HID keyboard support; physical acceptance is tracked
+separately in [phase6a-report.md](phase6a-report.md).
 
 Seyrix owns its kernel implementation. Limine supplies only the initial loader
 and boot handoff; no existing kernel, hosted runtime, Windows API, Linux, Cosmos,
@@ -22,6 +26,14 @@ and page-table formats also live under `arch/x86_64`. `interrupts/exceptions.c`
 owns serial fault reports; `memory/pmm.c` owns frame allocation; `core/main.c`
 orders initialization through subsystem interfaces. No device registry exists.
 
+The narrowly scoped USB path is PCI discovery → xHCI MMIO/DMA/events → USB
+root-device enumeration → HID Boot keyboard → the existing generic keyboard
+queue → TTY → Ring 3 shell. PCI configuration access stays behind `seyrix/pci.h`;
+USB parsing and HID report translation do not depend on controller registers.
+Fixed controller/device pools replace a general heap. DMA ownership and PIC
+INTx constraints are documented in [xHCI](xhci.md). There is no mouse, storage
+or general device/hotplug framework in this phase.
+
 Decisions:
 
 - C17 and ELF64 System V AMD64 calling convention, explicit cross target.
@@ -36,8 +48,12 @@ Decisions:
 - Direct PowerShell compilation with explicit sources and strict warnings.
 - BIOS CD boot is the tested baseline. The ISO includes EFI boot assets; UEFI
   and hardware support require separate verification.
-- Serial mandatory, framebuffer deferred to avoid fonts and graphics code.
-- Code/data selectors 0x08/0x10, future user slots 0x18/0x20, TSS selector 0x28.
+- Serial diagnostics remain mandatory. The existing physical framebuffer path
+  and owned-paging presentation are retained; fonts, compositor, and GUI remain
+  deferred.
+- Kernel selectors 0x08/0x10, Phase 4 IRET user selectors 0x1b/0x23, dedicated
+  SYSRET user selectors 0x33/0x2b, and TSS selector 0x38. STAR selector ordering
+  requires the SYSRET SS selector to precede CS by eight bytes.
   The IDT contains 256 present ring-0 interrupt gates.
 - Stubs save 15 GPRs and the long-mode CPU frame, clear DF, align the C call
   stack and normalize error codes. CPU error-code vectors: 8, 10–14, 17, 21,
@@ -48,6 +64,48 @@ Decisions:
   owns callback lifetime and EOI. See `interrupts.md` for contracts and limitations.
 - Owned four-level supervisor paging, 4 KiB leaves, NX required, CR0.WP enabled.
   See `memory.md` for ownership, reservations and stack layout.
+- Native syscall entry uses SYSCALL/SYSRET with IRETQ fallback. `swapgs` is paired
+  with a kernel-GS record containing only the current trusted stack top and saved
+  user RSP; scheduler updates it with TSS.RSP0. Syscall execution keeps IF clear.
+- Phase 5B supplies independent ELF files inside a validated root initramfs and supports only static ELF64
+  ET_EXEC PT_LOAD images. User-copy consults page tables and checks each page.
+  No SIMD state is enabled or saved; user builds use general registers only.
 
-No public ABI is frozen. Later changes need explicit versioning and decisions,
-particularly before distributing native applications.
+The version 1 native Seyrix syscall ABI is documented in `syscalls.md`. It makes
+no Linux or POSIX compatibility claim. Later ABI changes require explicit
+versioning before distributing native applications.
+
+The root VFS owns a fixed pool of 64 open handles. Filesystem drivers own permanent
+immutable nodes and implement lookup/read-at. Processes own 32 descriptor slots;
+3–31 are usable and deferred reap closes them all. The ELF loader reads generic
+VFS handles. See vfs.md and initramfs.md. Phase 5C has not started.
+
+## Phase 5C console path
+
+PS/2 IRQ1 -> bounded generic keyboard FIFO -> kernel input worker -> canonical
+TTY -> fd 0 read -> native Ring 3 shell. fd 1/2 write -> bounded usercopy staging
+-> TTY output -> existing framebuffer aperture/font renderer. Independent
+serial diagnostics mirror output for automated observation. The shell uses
+opendir/readdir for listing and spawn/wait for isolated ELF applications.
+
+Normal boot initializes the scheduler, mounts initramfs, initializes TTY/input
+and loads /bin/sh. Regression builds use Build.ps1 -Regression, retaining the
+full Phase0–5B self-test path and original halt/screenshot behavior. No Phase6
+storage, filesystem writes, networking, SMP or additional terminal machinery
+is included.
+
+## Phase6B firmware foundation
+
+Optional ACPI discovery separates physical mapping from a bounded pure parser.
+Validated MADT/MCFG snapshots feed the generic BSP LAPIC/IOAPIC foundation.
+Firmware table views are temporary read-only mappings; parsed state has kernel
+lifetime. MSI and IOAPIC routes share the IRQ subsystem's dynamic vector pool.
+Normal PIC/PIT/PS2 behavior remains; controlled IOAPIC proof uses a focused image.
+No PCI INTx/ECAM, USB hub or xHCI/HID expansion is included. See [ACPI](acpi.md),
+[APIC](apic.md), [IOAPIC](ioapic.md) and the [Phase6B.1 report](phase6b1-report.md).
+
+Phase6B.2 introduces segment-aware PCI config access (validated MCFG ECAM with
+segment-zero mechanism-1 fallback), bounded bridge/multifunction enumeration,
+BAR mappings, defensive conventional capabilities and opaque PCI IRQ handles.
+xHCI consumes PCI services and retains USB events/rings. See pci.md,
+pci-ecam.md and pci-interrupts.md. Modern PCI INTx routing remains unimplemented.

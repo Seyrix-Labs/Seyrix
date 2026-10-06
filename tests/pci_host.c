@@ -1,0 +1,123 @@
+#include <seyrix/pci.h>
+#include <seyrix/pci_mapping.h>
+#include <seyrix/sync.h>
+#include <seyrix/panic.h>
+#include <seyrix/log.h>
+#include <seyrix/lapic.h>
+#include <seyrix/pmm.h>
+static uint32_t config[2][64];
+__attribute__((aligned(4096))) static uint32_t tables[2][2048];
+static unsigned int mapped_pages, calls[2];
+static bool map_failure, enable_failure;
+struct slot { const void *owner; irq_handler handler; void *context; bool masked, published, reserved; };
+static struct slot slots[256];
+irq_state arch_irq_save(void) { return 0; }
+void arch_irq_restore(irq_state flags) { (void)flags; }
+bool irq_in_dispatch(void) { return false; }
+uint64_t pmm_free_count(void) { return 4096; }
+bool lapic_init(void) { return true; }
+uint32_t lapic_msi_address(void) { return 0xfee00000; }
+void log_text(const char *s) { (void)s; }
+void log_hex(const char *s,uint64_t v) { (void)s; (void)v; }
+_Noreturn void kernel_panic(const char *s) { (void)s; __builtin_trap(); }
+void __chkstk(void) { }
+const struct acpi_platform *acpi_get_platform(void) { return 0; }
+enum pci_backend pci_config_backend(struct pci_device d) { (void)d; return PCI_CONFIG_LEGACY; }
+static bool access(struct pci_device d,unsigned int offset,unsigned int width,uint32_t *value,bool write)
+{
+    if (d.device>=2 || offset>=256 || width>256-offset || (offset & (width-1))) { return false; }
+    if (write && enable_failure && d.device==0 && offset==0x42 && (*value & 0x8000)) { return false; }
+    if (write && width==4 && offset==16 && *value==UINT32_MAX) { config[d.device][4]=0xffffe000; return true; }
+    uint8_t *bytes=(uint8_t *)config[d.device];
+    if (write) { for (unsigned int i=0;i<width;++i) { bytes[offset+i]=(uint8_t)(*value>>(i*8)); } }
+    else { *value=0; for (unsigned int i=0;i<width;++i) { *value|=(uint32_t)bytes[offset+i]<<(i*8); } }
+    return true;
+}
+#define READ(bits) bool pci_config_read##bits(struct pci_device d,unsigned int o,uint##bits##_t *v) { uint32_t x; if (!v || !access(d,o,bits/8,&x,false)) { return false; } *v=(uint##bits##_t)x; return true; }
+#define WRITE(bits) bool pci_config_write##bits(struct pci_device d,unsigned int o,uint##bits##_t v) { uint32_t x=v; return access(d,o,bits/8,&x,true); }
+READ(8)
+READ(16)
+READ(32)
+WRITE(8)
+WRITE(16)
+WRITE(32)
+uint32_t pci_read(struct pci_device d,uint8_t o) { uint32_t value=UINT32_MAX; (void)pci_config_read32(d,o,&value); return value; }
+void pci_write(struct pci_device d,uint8_t o,uint32_t v) { (void)pci_config_write32(d,o,v); }
+bool pci_map_bar(struct pci_device d,unsigned int index,uint64_t offset,uint64_t length,uint64_t va,struct pci_mapping *m)
+{
+    if (map_failure || d.device>=2 || index || offset>8192 || length>8192-offset) { return false; }
+    uint64_t pages=((offset & 4095)+length+4095)/4096;
+    *m=(struct pci_mapping){.base=va,.length=length,.pages=pages,.active=true,
+        .pointer=(volatile uint8_t *)tables[d.device]+offset};
+    mapped_pages+=(unsigned int)pages; return true;
+}
+bool pci_unmap_bar(struct pci_mapping *m)
+{
+    if (!m->active) { return false; } mapped_pages-=(unsigned int)m->pages;
+    m->active=false; m->pages=0; m->pointer=0; return true;
+}
+bool irq_allocate_message(const void *owner,irq_handler handler,void *context,unsigned int *vector)
+{
+    for (unsigned int i=0x50;i<=0xef;++i) {
+        if (i==0x80 || slots[i].reserved) { continue; }
+        slots[i]=(struct slot){.owner=owner,.handler=handler,.context=context,.masked=true,.reserved=true};
+        *vector=i; return true;
+    }
+    return false;
+}
+bool irq_set_mask(unsigned int v,const void *owner,bool masked)
+{
+    if (v>=256 || slots[v].owner!=owner) { return false; }
+    slots[v].masked=masked; if (!masked) { slots[v].published=true; } return true;
+}
+bool irq_release_vector(unsigned int v,const void *owner)
+{
+    if (v>=256 || slots[v].owner!=owner || slots[v].published || !slots[v].masked) { return false; }
+    slots[v]=(struct slot){0}; return true;
+}
+bool irq_remove(unsigned int v,const void *owner)
+{
+    if (v>=256 || slots[v].owner!=owner) { return false; }
+    slots[v].owner=0; slots[v].handler=0; slots[v].context=0; slots[v].masked=true; return true;
+}
+bool irq_register(unsigned int line,const void *owner,irq_handler handler,void *context)
+{ (void)line; (void)owner; (void)handler; (void)context; return false; }
+bool irq_is_masked(unsigned int line) { (void)line; return true; }
+static void handler(void *context) { ++*(unsigned int *)context; }
+static void invoke(unsigned int v)
+{ if (!slots[v].masked && slots[v].handler) { slots[v].handler(slots[v].context); } }
+#define CHECK(value) do { if (!(value)) { return __LINE__; } } while (0)
+__declspec(dllexport) int validate_pci(void)
+{
+    for (unsigned int i=0;i<2;++i) {
+        config[i][0]=0x12345678; config[i][1]=(1u<<20)|7;
+        config[i][4]=0x100000+i*0x100000;
+        config[i][13]=0x40; config[i][16]=17u|(1u<<16); /* two entries */
+        config[i][17]=0xff8; config[i][18]=0x1f00;
+    }
+    struct pci_device da={.device=0},db={.device=1}; struct pci_irq *a,*b,*failed;
+    CHECK(pci_request_interrupt(da,handler,&calls[0],PCI_IRQ_MSIX,&a));
+    CHECK(pci_request_interrupt(db,handler,&calls[1],PCI_IRQ_MSIX,&b));
+    CHECK(mapped_pages==4); /* each actual programmed table crosses a page */
+    unsigned int va=pci_interrupt_vector(a),vb=pci_interrupt_vector(b); CHECK(va!=vb);
+    CHECK(tables[0][0xff8/4]==0xfee00000 && tables[0][0xff8/4+2]==va);
+    CHECK(tables[1][0xff8/4+2]==vb && (tables[0][0xff8/4+3]&1) && (tables[0][0xff8/4+7]&1));
+    CHECK(pci_interrupt_enable(a) && pci_interrupt_enable(b));
+    CHECK(!(tables[0][0xff8/4+3]&1) && (tables[0][0xff8/4+7]&1));
+    invoke(va); CHECK(calls[0]==1 && !calls[1]); invoke(vb); CHECK(calls[1]==1);
+    CHECK(pci_release_interrupt(a) && !pci_release_interrupt(a) && mapped_pages==2);
+    invoke(va); CHECK(calls[0]==1); invoke(vb); CHECK(calls[1]==2);
+    CHECK((tables[0][0xff8/4+3]&1) && !(config[0][16] & (1u<<31)) && (config[0][16] & (1u<<30)));
+    map_failure=true; CHECK(!pci_request_interrupt(da,handler,&calls[0],PCI_IRQ_MSIX,&failed) && !failed && mapped_pages==2);
+    map_failure=false; enable_failure=true;
+    CHECK(!pci_request_interrupt(da,handler,&calls[0],PCI_IRQ_MSIX,&failed) && !failed && mapped_pages==2);
+    CHECK(!slots[0x52].reserved && (tables[0][0xff8/4+3]&1));
+    CHECK(!(config[0][16] & (1u<<31)) && (config[0][16] & (1u<<30)));
+    invoke(vb); CHECK(calls[1]==3 && calls[0]==1);
+    CHECK(pci_release_interrupt(b) && !mapped_pages);
+    struct pci_irq_accounting stats; pci_interrupt_accounting(&stats);
+    CHECK(!stats.live && !stats.table_pages && stats.quarantined==2 && stats.released==2 && !stats.architecture_frames);
+    enable_failure=false; CHECK(pci_request_interrupt(da,handler,&calls[0],PCI_IRQ_MSIX,&a));
+    CHECK(pci_interrupt_vector(a)==0x52 && pci_release_interrupt(a) && !mapped_pages);
+    return 0;
+}

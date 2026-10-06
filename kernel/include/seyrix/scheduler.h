@@ -8,9 +8,14 @@ enum thread_state { READY, RUNNING, BLOCKED, TERMINATED };
 struct thread_context { uint64_t rsp; };
 void arch_context_switch(struct thread_context *old, const struct thread_context *next);
 void scheduler_init(void);
+void scheduler_enable_preemption(void);
 uint64_t thread_create(void (*entry)(void *), void *argument);
 void thread_yield(void);
 void thread_block(void);
+/* Atomic wait: caller holds IF clear, return still has IF clear. */
+void thread_block_locked(void);
+uint64_t thread_current_id(void);
+unsigned int thread_live_count(void);
 bool thread_wake(uint64_t id);
 _Noreturn void thread_exit(void);
 void thread_reap(void);

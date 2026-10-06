@@ -2,7 +2,7 @@
 #define SEYRIX_VMM_H
 #include <stdbool.h>
 #include <stdint.h>
-struct page_mapping { uint64_t physical; bool writable, executable; };
+struct page_mapping { uint64_t physical; bool writable, executable, user; };
 /* Supervisor 4 KiB mappings. No replacement or W+X. Caller owns mapped frames.
  * Active page tables remain permanently owned by VMM, never free their frames.
  * Single CPU/IF=0 only; SMP needs locks and TLB shootdowns. */
@@ -19,6 +19,7 @@ uint64_t vmm_stack_init(void);
 uint64_t vmm_space_create(void);
 bool vmm_user_map(uint64_t space, uint64_t address, uint64_t physical, bool writable, bool executable);
 bool vmm_user_unmap(uint64_t space, uint64_t address);
+bool vmm_user_query(uint64_t space, uint64_t address, struct page_mapping *mapping);
 void vmm_space_destroy(uint64_t space);
 void vmm_activate(uint64_t space);
 uint64_t vmm_kernel_root(void);

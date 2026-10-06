@@ -100,6 +100,10 @@ public static class SeyrixUsbImage
     }
     public static byte[] Create(byte[] efi, byte[] kernel, byte[] config)
     {
+        return Create(efi, kernel, config, null);
+    }
+    public static byte[] Create(byte[] efi, byte[] kernel, byte[] config, byte[] initramfs)
+    {
         byte[] image = new byte[Sectors * Sector];
         // Protective MBR only: no BIOS loader or hybrid entries.
         image[447] = 0; image[448] = 2; image[450] = 0xee;
@@ -126,6 +130,7 @@ public static class SeyrixUsbImage
         int efiCluster = FileData(image, efi, ref next);
         int kernelCluster = FileData(image, kernel, ref next);
         int configCluster = FileData(image, config, ref next);
+        int initramfsCluster = initramfs == null ? 0 : FileData(image, initramfs, ref next);
         int slot = 0;
         Entry(image, 2, ref slot, null, "SEYRIX USB ", 8, 0, 0);
         Entry(image, 2, ref slot, null, "EFI        ", 16, 3, 0);
@@ -143,12 +148,13 @@ public static class SeyrixUsbImage
         Entry(image, 5, ref slot, null, ".          ", 16, 5, 0);
         Entry(image, 5, ref slot, null, "..         ", 16, 0, 0);
         Entry(image, 5, ref slot, "seyrix-kernel.elf", "SEYRIX~1ELF", 32, kernelCluster, kernel.Length);
+        if (initramfs != null) Entry(image, 5, ref slot, "initramfs.sxr", "INITRA~1SXR", 32, initramfsCluster, initramfs.Length);
         int info = v + Sector;
         U32(image, info, 0x41615252); U32(image, info + 484, 0x61417272);
         U32(image, info + 488, (uint)(Clusters - (next - 2))); U32(image, info + 492, (uint)next);
         U32(image, info + 508, 0xaa550000);
         Buffer.BlockCopy(image, v, image, v + 6 * Sector, 3 * Sector);
-        Validate(image, efi, kernel, config);
+        Validate(image, efi, kernel, config, initramfs);
         return image;
     }
 
@@ -244,6 +250,10 @@ public static class SeyrixUsbImage
     }
     public static void Validate(byte[] image, byte[] efi, byte[] kernel, byte[] config)
     {
+        Validate(image, efi, kernel, config, null);
+    }
+    public static void Validate(byte[] image, byte[] efi, byte[] kernel, byte[] config, byte[] initramfs)
+    {
         Require(image.Length == Sectors * Sector, "Raw image must be exactly 128 MiB");
         Require(R16(image, 510) == 0xaa55 && image[446] == 0 && image[450] == 0xee &&
             R32(image, 454) == 1 && R32(image, 458) == Sectors - 1, "Protective MBR");
@@ -270,9 +280,11 @@ public static class SeyrixUsbImage
         Require(R32(image, fat) == 0x0ffffff8 && R32(image, fat + 4) == 0x0fffffff &&
             Equal(image, fat, image, fat + FatSectors * Sector, FatSectors * Sector), "FAT mirrors/reserved entries");
         Reader reader = new Reader(image); reader.Directory(2, "/", 0); reader.Allocation();
-        string[] paths = {"/EFI/BOOT/BOOTX64.EFI", "/boot/seyrix-kernel.elf", "/limine.conf"};
-        byte[][] expected = {efi, kernel, config};
-        Require(reader.Files.Count == 3, "Unexpected/missing boot files");
+        string[] paths = initramfs == null ?
+            new string[] {"/EFI/BOOT/BOOTX64.EFI", "/boot/seyrix-kernel.elf", "/limine.conf"} :
+            new string[] {"/EFI/BOOT/BOOTX64.EFI", "/boot/seyrix-kernel.elf", "/limine.conf", "/boot/initramfs.sxr"};
+        byte[][] expected = initramfs == null ? new byte[][] {efi, kernel, config} : new byte[][] {efi, kernel, config, initramfs};
+        Require(reader.Files.Count == paths.Length, "Unexpected/missing boot files");
         for (int i = 0; i < paths.Length; ++i) {
             byte[] contents;
             Require(reader.Files.TryGetValue(paths[i], out contents), "Missing image file: " + paths[i]);
@@ -285,6 +297,7 @@ public static class SeyrixUsbImage
             R16(efi, pe + 24) == 0x20b && R16(efi, pe + 92) == 10, "Loader is not an x64 PE32+ EFI application");
         Require(kernel.Length > 64 && R32(kernel, 0) == 0x464c457f && kernel[4] == 2 && R16(kernel, 18) == 62,
             "Kernel is not x86-64 ELF");
+        if (initramfs != null) Require(initramfs.Length >= 8 && R32(initramfs, 0) == 0x31525853, "Initramfs is not SXR1");
         string configuration = Encoding.UTF8.GetString(config);
         Require(configuration.Contains("protocol: limine") && configuration.Contains("boot():/boot/seyrix-kernel.elf"),
             "Limine config does not select the image kernel");

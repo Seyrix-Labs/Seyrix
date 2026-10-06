@@ -171,7 +171,14 @@ try {
     if ($Screenshot) {
         $null = Invoke-Qmp @{ execute = 'screendump'; arguments = @{ filename = $Screenshot } }
     }
-    $state = Invoke-Qmp @{ execute = 'human-monitor-command'; arguments = @{ 'command-line' = 'info registers' } }
+    # A live PIT can wake HLT between serial completion and this QMP sample.
+    # Retry only the snapshot, with a hard bound; require the original HLT/IF
+    # assertions on the captured idle frame, never accept an active CPU.
+    for ($sample=0; $sample -lt 20; ++$sample) {
+        $state = Invoke-Qmp @{ execute = 'human-monitor-command'; arguments = @{ 'command-line' = 'info registers' } }
+        if ($state -match 'HLT=1') { break }
+        Start-Sleep -Milliseconds 50
+    }
     Set-Content -LiteralPath $registers -Value $state -Encoding UTF8
     if ($state -notmatch 'HLT=1') { throw "CPU did not halt. See $registers" }
     if ($state -notmatch '(?:RFL|EFL)=([0-9a-fA-F]+)') { throw 'Missing CPU flags in QEMU response.' }
@@ -228,6 +235,23 @@ try {
             'PASS: Phase4 fault containment and 100 process cycles with exact PMM recovery.', 'Phase 4 complete.')) {
             if (!$output.Contains($marker + "`n")) { throw "Missing Phase4 verification: $marker" }
         }
+        foreach ($marker in @('PASS: Phase5A user-copy writable and executable permissions verified.',
+            'PASS: Phase5A independently linked ELF reached native syscall dispatch.',
+            'PASS: Phase5A SYSCALL observed from CPL3 with trusted TSS kernel stack and active process CR3.',
+            'PASS: Phase5A ELF magic, class, endian, machine, truncation, dynamic, filesz, W+X, range, overlap and entry rejection with exact PMM recovery.',
+            'USER: Hello from Seyrix userspace', 'PASS: Phase5A SYS_exit deferred reap and exact PMM recovery.')) {
+            if (!$output.Contains($marker + "`n")) { throw "Missing Phase5A verification: $marker" }
+        }
+        foreach ($stat in @(@('Phase5A lifecycle cycles',20), @('Phase5A syscall count',240), @('Phase5A contained user faults',0))) {
+            if ($output -notmatch ($stat[0] + ': 0x([0-9a-f]+)') -or
+                [Convert]::ToUInt64($Matches[1],16) -lt $stat[1]) { throw "Phase5A statistic below minimum: $($stat[0])" }
+        }
+        $phase5Counts = @{}
+        foreach ($name in @('PMM baseline','PMM final')) {
+            if ($output -notmatch ('Phase5A ' + $name + ': 0x([0-9a-f]+)')) { throw "Missing Phase5A count: $name" }
+            $phase5Counts[$name] = [Convert]::ToUInt64($Matches[1],16)
+        }
+        if ($phase5Counts['PMM baseline'] -ne $phase5Counts['PMM final']) { throw 'Phase5A resource mismatch.' }
         foreach ($stat in @(@('Phase4 ticks',1600), @('Phase4 user switches',200),
             @('Phase4 CR3 switches',200), @('Phase4 Ring3 kernel gateway transitions',246),
             @('Phase4 user PIT interrupts',500), @('Phase4 user faults',10),
@@ -249,7 +273,7 @@ try {
     } elseif ($eflags -band 0x200) { throw 'Maskable interrupts remain enabled at fault halt.' }
     if ($state -notmatch 'CPL=0') { throw 'Kernel did not halt in ring 0.' }
     if (!$PanicTest -and $Test -notin @('MissingResponse', 'MalformedResponse')) {
-        if ($state -notmatch 'TR =0028' -or $state -notmatch 'IDT=\s+[0-9a-fA-F]+ 00000fff') {
+        if ($state -notmatch 'TR =0038' -or $state -notmatch 'IDT=\s+[0-9a-fA-F]+ 00000fff') {
             throw 'Unexpected TSS selector or IDT limit.'
         }
         if ($state -notmatch 'CR0=([0-9a-fA-F]+)' -or !([Convert]::ToUInt64($Matches[1], 16) -band 0x10000)) {

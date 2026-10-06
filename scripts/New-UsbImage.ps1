@@ -9,9 +9,9 @@ foreach ($path in @($script:Root, $script:Build, $imagePath)) {
         if ((Get-Item -LiteralPath $path).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "USB image path must not be a link: $path" }
     }
 }
-$image = [SeyrixUsbImage]::Create($inputFiles.Efi, $inputFiles.Kernel, $inputFiles.Config)
+$image = [SeyrixUsbImage]::Create($inputFiles.Efi, $inputFiles.Kernel, $inputFiles.Config, $inputFiles.Initramfs)
 [IO.File]::WriteAllBytes($imagePath, $image)
 $image = $null
 # Reopen the actual artifact; validation never relies on staging directories.
-[SeyrixUsbImage]::Validate([IO.File]::ReadAllBytes($imagePath), $inputFiles.Efi, $inputFiles.Kernel, $inputFiles.Config)
+[SeyrixUsbImage]::Validate([IO.File]::ReadAllBytes($imagePath), $inputFiles.Efi, $inputFiles.Kernel, $inputFiles.Config, $inputFiles.Initramfs)
 Write-Host "Created and validated $imagePath (128 MiB, GPT, FAT32 ESP, x64 UEFI removable-media loader)."

@@ -89,3 +89,11 @@ Future speaker support must remove or explicitly own this fixture resource.
 images, and finally rebuilds/retests the normal image at 64/128/256 MiB. Smoke
 checks ordered serial messages, tick/time values, live IF/HLT, PIC IMRs, owned
 CR3, WP/NX and old fault diagnostics. Fault tests still require IF clear.
+
+## Phase 6A message interrupts
+
+The historical Phase2 PIC contract remains for PIT/PS2. Phase6A adds a lazy
+bootstrap LAPIC and separately owned message vectors 0x50..0x6f to the generic
+layer. MSI/MSI-X delivery uses LAPIC EOI and never PIC EOI. The PIC continues via
+BSP LINT0 ExtINT virtual wire; no IOAPIC routing or SMP framework was added.
+See [USB interrupt delivery](usb-interrupts.md) for programming and lifecycle rules.

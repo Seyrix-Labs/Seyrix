@@ -14,18 +14,18 @@ function Save-Phase2Evidence {
 }
 try {
     try {
-        & "$PSScriptRoot/../scripts/Build.ps1" -Test Timer
+        & "$PSScriptRoot/../scripts/Build.ps1" -Regression -Test Timer
         & "$PSScriptRoot/Inspect-Elf.ps1"
         & "$PSScriptRoot/../scripts/New-Image.ps1"
         & "$PSScriptRoot/Smoke.ps1" -Test Timer -TimeoutSeconds 90
         Save-Phase2Evidence 'Extended-Timer' -Pic
-        & "$PSScriptRoot/../scripts/Build.ps1" -Test Unrouted
+        & "$PSScriptRoot/../scripts/Build.ps1" -Regression -Test Unrouted
         & "$PSScriptRoot/Inspect-Elf.ps1"
         & "$PSScriptRoot/../scripts/New-Image.ps1"
         & "$PSScriptRoot/Smoke.ps1" -Test Unrouted
         Save-Phase2Evidence 'Unrouted'
     } finally {
-        & "$PSScriptRoot/../scripts/Build.ps1"
+        & "$PSScriptRoot/../scripts/Build.ps1" -Regression
         & "$PSScriptRoot/Inspect-Elf.ps1"
         & "$PSScriptRoot/../scripts/New-Image.ps1"
         foreach ($ram in @(64, 128, 256)) {

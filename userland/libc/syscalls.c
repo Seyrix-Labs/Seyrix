@@ -1,0 +1,15 @@
+#include <seyrix/libc.h>
+#include <seyrix/syscall.h>
+static int64_t call(uint64_t number,uint64_t a,uint64_t b,uint64_t c) { return seyrix_syscall6(number,a,b,c,0,0,0); }
+_Noreturn void exit(int status) { (void)call(SEYRIX_SYS_EXIT,(uint64_t)(int64_t)status,0,0); for (;;) { __asm__ volatile("ud2"); } }
+int64_t getpid(void) { return call(SEYRIX_SYS_GETPID,0,0,0); }
+int64_t open(const char *p) { return call(SEYRIX_SYS_OPEN,(uint64_t)p,0,0); }
+int64_t close(int64_t fd) { return call(SEYRIX_SYS_CLOSE,(uint64_t)fd,0,0); }
+int64_t read(int64_t fd,void *b,size_t n) { return call(SEYRIX_SYS_READ,(uint64_t)fd,(uint64_t)b,n); }
+int64_t write(int64_t fd,const void *b,size_t n) { return call(SEYRIX_SYS_WRITE,(uint64_t)fd,(uint64_t)b,n); }
+int64_t seek(int64_t fd,int64_t off,unsigned int w) { return call(SEYRIX_SYS_SEEK,(uint64_t)fd,(uint64_t)off,w); }
+int64_t opendir(const char *p) { return call(SEYRIX_SYS_OPENDIR,(uint64_t)p,0,0); }
+int64_t readdir(int64_t fd,struct seyrix_dirent *e) { return call(SEYRIX_SYS_READDIR,(uint64_t)fd,(uint64_t)e,0); }
+int64_t spawn(const char *p) { return call(SEYRIX_SYS_SPAWN,(uint64_t)p,0,0); }
+int64_t wait(int64_t pid) { return call(SEYRIX_SYS_WAIT,(uint64_t)pid,0,0); }
+int64_t clear(void) { return call(SEYRIX_SYS_TTY_CLEAR,0,0,0); }

@@ -23,7 +23,7 @@ Run these from the repository root:
 .\scripts\Build.ps1
 .\tests\Inspect-Elf.ps1
 .\scripts\New-Image.ps1
-.\tests\Smoke.ps1
+.\tests\Interactive.ps1
 .\scripts\Run-Qemu.ps1
 .\scripts\Clean.ps1
 ```
@@ -41,14 +41,14 @@ Windows builds. This CD image requires no `limine bios-install` hard-disk step.
 Do not write it to a physical disk as part of verification.
 
 Run-Qemu uses software emulation (TCG), q35, 128 MiB, one CPU, BIOS, serial stdout,
-and no monitor or graphical display. Ctrl+C stops it. Smoke starts a hidden QEMU,
+a visible framebuffer display, and no monitor. Ctrl+C stops it. Smoke starts a hidden QEMU,
 captures fresh serial output, checks all boot lines in order, rejects panic, and
 checks QEMU CPU registers through a localhost QMP monitor for `HLT=1` and IF set
 in normal idle (IF clear for panic/fault images). It stops its own emulator
 process on success or failure. Phase 2 additionally checks timer diagnostics
 and PIC masks.
 It also checks CPL 0, TSS/IDT, owned CR3, CR0.WP and EFER.NXE for completed
-Phase 1 boots. Timeout and RAM are configurable:
+Phase 1 boots. Build.ps1 -Regression is required for a standalone normal Smoke run. Timeout and RAM are configurable:
 `.\tests\Smoke.ps1 -TimeoutSeconds 40 -MemoryMiB 256`. Logs remain under `build/`.
 
 Panic-path verification:
@@ -60,7 +60,7 @@ Panic-path verification:
 # Restore normal deliverable:
 .\scripts\Build.ps1
 .\scripts\New-Image.ps1
-.\tests\Smoke.ps1
+.\tests\Interactive.ps1
 ```
 
 The panic option is a build-time test hook, not a runtime feature. Clean removes
@@ -71,8 +71,7 @@ unmodified tracked files, and never overwrites an existing checkout.
 Full verification (close interactive QEMU instances holding the ISO):
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/Phase1.ps1
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/Phase2.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/Phase5C.ps1
 ```
 
 This cleans, builds, inspects ELF, creates ISO, boots at 64/128/256 MiB, runs
@@ -91,10 +90,10 @@ normal image at all three RAM sizes.
 # Restore normal after an individual test:
 .\scripts\Build.ps1
 .\scripts\New-Image.ps1
-.\tests\Smoke.ps1
+.\tests\Interactive.ps1
 ```
 
-Normal boot includes small PMM/VMM/IRQ/timer sanity checks. `Memory` also tests exhaustion,
+Regression boot includes PMM/VMM/IRQ/timer sanity checks; normal boot reaches the shell. `Memory` also tests exhaustion,
 usable-only allocation, OOM and full recovery. Missing/malformed response tests
 inject local memory-response substitutions without modifying Limine.
 
@@ -179,3 +178,13 @@ existing BIOS/CD regression suite. Run it before rebuilding and verifying the
 USB image for final delivery. UEFI/QEMU success does not establish physical
 Lenovo hardware success. Phase 5 and kernel filesystem/storage support are not
 part of this target.
+
+## Build modes and Phase 5C artifacts
+
+Default Build.ps1 builds the interactive kernel. -Regression retains the complete
+Phase0–5B self-test boot; fault/panic selections also enable regression mode.
+All regression entry scripts request this mode explicitly, preserving their
+assertions and halt/CPU checks. Expected native outputs include libseyrix.o,
+hello.elf, filetest.elf, sh.elf, abihello.elf, initramfs.sxr and seyrix.iso.
+The library is a relocatable ELF aggregation because the pinned existing native
+LLVM tool bundle supplies Clang/LLD but no llvm-ar. No extra tool was installed.

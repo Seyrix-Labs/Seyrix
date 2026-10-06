@@ -10,6 +10,7 @@
 #define WRITE UINT64_C(2)
 #define HUGE UINT64_C(128)
 #define NX (UINT64_C(1) << 63)
+#define USER UINT64_C(4)
 #define ADDRESS UINT64_C(0x000ffffffffff000)
 static uint64_t root;
 static bool active;
@@ -45,19 +46,19 @@ static bool query_root(uint64_t physical_root, uint64_t address, struct page_map
         return false;
     }
     uint64_t *table = table_pointer(physical_root);
-    bool writable = true, executable = true;
+    bool writable = true, executable = true, user = true;
     for (int shift = 39; shift >= 12; shift -= 9) {
         uint64_t entry = table[(address >> shift) & 511];
         if ((entry & PRESENT) == 0) {
             return false;
         }
         writable = writable && (entry & WRITE) != 0;
+        user = user && (entry & USER) != 0;
         executable = executable && (entry & NX) == 0;
         if (shift == 12 || ((entry & HUGE) != 0 && (shift == 30 || shift == 21))) {
             uint64_t offset_mask = (UINT64_C(1) << shift) - 1;
-            *mapping = (struct page_mapping){
-                (entry & ADDRESS & ~offset_mask) | (address & offset_mask), writable, executable
-            };
+            *mapping = (struct page_mapping){.physical = (entry & ADDRESS & ~offset_mask) | (address & offset_mask),
+                .writable = writable, .executable = executable, .user = user};
             return true;
         }
         if ((entry & HUGE) != 0) {
@@ -319,7 +320,6 @@ uint64_t vmm_stack_init(void)
     return top;
 }
 
-#define USER UINT64_C(4)
 uint64_t vmm_kernel_root(void) { return root; }
 uint64_t vmm_active_root(void)
 {
@@ -393,6 +393,11 @@ bool vmm_user_unmap(uint64_t space, uint64_t address)
     *leaf = 0;
     if (space == vmm_active_root()) { __asm__ volatile ("invlpg (%0)" : : "r"(address) : "memory"); }
     return true;
+}
+bool vmm_user_query(uint64_t space, uint64_t address, struct page_mapping *mapping)
+{
+    if (!space || address < USER_MIN || address >= USER_END || !mapping || !query_root(space, address, mapping)) { return false; }
+    return mapping->user;
 }
 static void destroy_tables(uint64_t physical, unsigned int level)
 {

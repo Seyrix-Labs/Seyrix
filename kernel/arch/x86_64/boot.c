@@ -5,6 +5,7 @@
 #include <seyrix/boot.h>
 #include <seyrix/log.h>
 #include <seyrix/framebuffer.h>
+#include <seyrix/vmm.h>
 
 __attribute__((used, section(".limine_requests")))
 static volatile struct limine_framebuffer_request framebuffer_request = {
@@ -20,6 +21,11 @@ static volatile struct limine_hhdm_request hhdm_request = {
     .id = LIMINE_HHDM_REQUEST, .revision = 0
 };
 __attribute__((used, section(".limine_requests")))
+static volatile struct limine_rsdp_request rsdp_request = {
+    .id = LIMINE_RSDP_REQUEST, .revision = 0
+};
+uint64_t boot_rsdp;
+__attribute__((used, section(".limine_requests")))
 static volatile struct limine_kernel_address_request address_request = {
     .id = LIMINE_KERNEL_ADDRESS_REQUEST, .revision = 0
 };
@@ -30,7 +36,14 @@ static volatile struct limine_paging_mode_request paging_request = {
     .max_mode = LIMINE_PAGING_MODE_X86_64_4LVL,
     .min_mode = LIMINE_PAGING_MODE_X86_64_4LVL
 };
+__attribute__((used, section(".limine_requests")))
+static volatile struct limine_internal_module hello_module = { .path = "/boot/initramfs.sxr", .cmdline = "seyrix-initramfs", .flags = LIMINE_INTERNAL_MODULE_REQUIRED };
+__attribute__((used, section(".limine_requests")))
+static volatile struct limine_internal_module *hello_modules[] = { (struct limine_internal_module *)&hello_module };
+__attribute__((used, section(".limine_requests")))
+static volatile struct limine_module_request module_request = { .id = LIMINE_MODULE_REQUEST, .revision = 1, .internal_module_count = 1, .internal_modules = (struct limine_internal_module **)hello_modules };
 struct boot_info boot_info;
+struct boot_module boot_initramfs;
 extern char __kernel_start[], __kernel_end[];
 
 static void require_reserved_pointer(const void *pointer, uint64_t length)
@@ -49,7 +62,22 @@ static void require_reserved_pointer(const void *pointer, uint64_t length)
     }
     /* Refuse to allocate from a map which labels live loader metadata usable.
      * All loader RAM stays reserved; no bootloader reclamation in Phase 1. */
+    log_hex("Unreserved metadata address: ", address);
+    log_hex("Unreserved metadata length: ", length);
     kernel_panic("Limine metadata outside reserved loader memory");
+}
+static void require_module_pointer(const void *pointer, uint64_t length)
+{
+    uint64_t address = (uint64_t)pointer;
+    if (address < boot_info.hhdm || !length || address > UINT64_MAX - length ||
+        !vmm_boot_range(address, length, boot_info.hhdm, false)) { kernel_panic("Invalid Limine module range"); }
+    uint64_t physical = address - boot_info.hhdm;
+    for (uint64_t i = 0; i < boot_info.count; ++i) {
+        const struct memory_region *r = &boot_info.regions[i];
+        if ((r->type == MEMORY_KERNEL_MODULES || r->type == MEMORY_BOOTLOADER) && physical >= r->base &&
+            physical - r->base <= r->length && length <= r->length - (physical - r->base)) { return; }
+    }
+    kernel_panic("Limine module outside reserved module memory");
 }
 
 void boot_memory_init(void)
@@ -58,6 +86,7 @@ void boot_memory_init(void)
     struct limine_hhdm_response *hhdm = hhdm_request.response;
     struct limine_kernel_address_response *address = address_request.response;
     struct limine_paging_mode_response *paging = paging_request.response;
+    struct limine_module_response *modules = module_request.response;
 #if SEYRIX_TEST_MODE == 5
     memory = 0;
 #elif SEYRIX_TEST_MODE == 6
@@ -67,6 +96,11 @@ void boot_memory_init(void)
     if (!memory || !hhdm || !address || !paging) {
         kernel_panic("Missing required Limine response");
     }
+    if (!modules) { kernel_panic("Missing Limine module response"); }
+    log_hex("Limine module count: ", modules->module_count);
+    log_hex("Limine module response revision: ", modules->revision);
+    if (modules->module_count && modules->modules && modules->modules[0]) { log_hex("Limine module size: ", modules->modules[0]->size); }
+    if (modules->revision > 2 || modules->module_count != 1 || !modules->modules || !modules->modules[0] || modules->modules[0]->size < 64 || !modules->modules[0]->address) { kernel_panic("Malformed native application module"); }
     if (memory->revision != 0 || hhdm->revision != 0 || address->revision != 0 || paging->revision != 0) {
         kernel_panic("Unsupported Limine response revision");
     }
@@ -125,10 +159,22 @@ void boot_memory_init(void)
     require_reserved_pointer(address, sizeof(*address));
     require_reserved_pointer(paging, sizeof(*paging));
     require_reserved_pointer(memory->entries, memory->entry_count * sizeof(*memory->entries));
+    require_reserved_pointer(modules, sizeof(*modules));
+    require_reserved_pointer(modules->modules, sizeof(*modules->modules));
+    require_reserved_pointer(modules->modules[0], sizeof(*modules->modules[0]));
+    require_module_pointer(modules->modules[0]->address, modules->modules[0]->size);
+    boot_initramfs = (struct boot_module){modules->modules[0]->address, modules->modules[0]->size};
     for (uint64_t i = 0; i < memory->entry_count; ++i) {
         require_reserved_pointer(memory->entries[i], sizeof(*memory->entries[i]));
     }
     log_hex("Memory regions: ", boot_info.count);
+    if (rsdp_request.response) {
+        require_reserved_pointer(rsdp_request.response,sizeof(*rsdp_request.response));
+        /* This kernel requests Limine base revision 3: RSDP is physical. */
+        if (rsdp_request.response->revision == 0) {
+            boot_rsdp = (uint64_t)rsdp_request.response->address;
+        }
+    }
     framebuffer_capture(framebuffer_request.response);
     static const char *const labels[8] = {
         "Usable bytes: ", "Reserved bytes: ", "ACPI reclaimable bytes: ", "ACPI NVS bytes: ",

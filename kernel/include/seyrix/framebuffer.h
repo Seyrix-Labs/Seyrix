@@ -8,4 +8,6 @@ void framebuffer_capture(const struct limine_framebuffer_response *response);
 void framebuffer_map(void);
 void framebuffer_owned(void);
 void framebuffer_boot_message(void);
+void framebuffer_console_clear(void);
+void framebuffer_console_put(char c);
 #endif

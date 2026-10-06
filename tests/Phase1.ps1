@@ -14,7 +14,7 @@ function Save-Evidence {
 function Invoke-Phase1Suite {
 try {
     & "$PSScriptRoot/../scripts/Validate-Tools.ps1"
-    & "$PSScriptRoot/../scripts/Build.ps1"
+    & "$PSScriptRoot/../scripts/Build.ps1" -Regression
     & "$PSScriptRoot/Inspect-Elf.ps1"
     & "$PSScriptRoot/../scripts/New-Image.ps1"
     foreach ($ram in @(64, 128, 256)) {
@@ -22,13 +22,13 @@ try {
         Save-Evidence "Normal-$ram"
     }
     foreach ($mode in @('Divide', 'InvalidOpcode', 'PageFault', 'Guard', 'StackOverflow', 'WriteProtect', 'NoExecute', 'MissingResponse', 'MalformedResponse', 'Memory')) {
-        & "$PSScriptRoot/../scripts/Build.ps1" -Test $mode
+        & "$PSScriptRoot/../scripts/Build.ps1" -Regression -Test $mode
         & "$PSScriptRoot/Inspect-Elf.ps1"
         & "$PSScriptRoot/../scripts/New-Image.ps1"
         & "$PSScriptRoot/Smoke.ps1" -Test $mode
         Save-Evidence $mode
     }
-    & "$PSScriptRoot/../scripts/Build.ps1" -PanicTest
+    & "$PSScriptRoot/../scripts/Build.ps1" -Regression -PanicTest
     & "$PSScriptRoot/../scripts/New-Image.ps1"
     & "$PSScriptRoot/Smoke.ps1" -PanicTest
     Save-Evidence 'Panic'
@@ -45,7 +45,7 @@ try {
     } finally { $env:SEYRIX_CLANG = $previousCompiler }
 } finally {
     # Always restore the normal deliverable; failures are still propagated.
-    & "$PSScriptRoot/../scripts/Build.ps1"
+    & "$PSScriptRoot/../scripts/Build.ps1" -Regression
     & "$PSScriptRoot/Inspect-Elf.ps1"
     & "$PSScriptRoot/../scripts/New-Image.ps1"
     & "$PSScriptRoot/Smoke.ps1"

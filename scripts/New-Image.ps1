@@ -2,9 +2,12 @@
 $limine = Assert-Limine
 $xorriso = Find-Tool 'xorriso.exe' 'SEYRIX_XORRISO'
 if (!(Test-Path -LiteralPath "$script:Build/seyrix-kernel.elf")) { throw 'Build the kernel first: .\scripts\Build.ps1' }
+if (!(Test-Path -LiteralPath "$script:Build/hello.elf")) { throw 'Build the independent userspace ELF first: .\scripts\Build.ps1' }
 $stage = Join-Path $script:Build 'iso-root'
 New-Item -ItemType Directory -Force "$stage/boot/limine", "$stage/EFI/BOOT" | Out-Null
 Copy-Item -LiteralPath "$script:Build/seyrix-kernel.elf" -Destination "$stage/boot/seyrix-kernel.elf"
+& "$PSScriptRoot/New-Initramfs.ps1"
+Copy-Item -LiteralPath "$script:Build/initramfs.sxr" -Destination "$stage/boot/initramfs.sxr"
 Copy-Item -LiteralPath "$script:Root/tools/limine.conf" -Destination "$stage/limine.conf"
 foreach ($file in @('limine-bios.sys', 'limine-bios-cd.bin', 'limine-uefi-cd.bin')) {
     Copy-Item -LiteralPath "$limine/$file" -Destination "$stage/boot/limine/$file"

@@ -150,11 +150,27 @@ void thread_yield(void)
     if (!(flags & 0x200)) { kernel_panic("Yield with IF clear"); }
     ++yields; schedule(READY, false); arch_irq_restore(flags);
 }
+void scheduler_enable_preemption(void)
+{
+    irq_state flags = arch_irq_save(); preemptive = true; arch_irq_restore(flags);
+}
 void thread_block(void)
 {
     irq_state flags = arch_irq_save();
     if (!(flags & 0x200) || current == 1) { kernel_panic("Invalid thread block"); }
     schedule(BLOCKED, false); arch_irq_restore(flags);
+}
+void thread_block_locked(void)
+{
+    if (arch_irq_enabled() || current == 1) { kernel_panic("Invalid atomic block"); }
+    schedule(BLOCKED, false);
+}
+uint64_t thread_current_id(void) { return threads[current].id; }
+unsigned int thread_live_count(void)
+{
+    unsigned int count = 0;
+    for (unsigned int i = 0; i < LIMIT; ++i) { count += threads[i].id != 0; }
+    return count;
 }
 bool thread_wake(uint64_t id)
 {
@@ -276,7 +292,9 @@ static void unused_user_entry(void *arg) { (void)arg; kernel_panic("User entered
 uint64_t thread_create_user(struct process *p, uint64_t rip)
 {
     irq_state flags = arch_irq_save(); uint64_t id = 0, top;
-    if (p && p->pid && !p->terminated && rip == USER_CODE && p->members < PROCESS_THREADS && process_stack(p, &top)) {
+    struct page_mapping entry_mapping;
+    if (p && p->pid && !p->terminated && vmm_user_query(p->cr3, rip, &entry_mapping) && entry_mapping.executable &&
+        p->members < PROCESS_THREADS && process_stack(p, &top)) {
         id = thread_create(unused_user_entry, 0);
         if (id) {
             for (unsigned int i = 2; i < LIMIT; ++i) {

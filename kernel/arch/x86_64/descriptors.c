@@ -14,10 +14,19 @@ struct tss64 {
 _Static_assert(sizeof(struct tss64) == 104, "TSS layout");
 _Static_assert(offsetof(struct tss64, ist) == 36, "TSS IST offset");
 /* User code/data occupy slots 3/4; TSS remains at slots 5/6. */
-static uint64_t gdt[7] __attribute__((aligned(16))) = {
-    0, UINT64_C(0x00af9a000000ffff), UINT64_C(0x00cf92000000ffff), UINT64_C(0x00affa000000ffff), UINT64_C(0x00cff2000000ffff), 0, 0
+static uint64_t gdt[9] __attribute__((aligned(16))) = {
+    0, UINT64_C(0x00af9a000000ffff), UINT64_C(0x00cf92000000ffff), UINT64_C(0x00affa000000ffff), UINT64_C(0x00cff2000000ffff),
+    UINT64_C(0x00cff2000000ffff), UINT64_C(0x00affa000000ffff), 0, 0
 };
 static struct tss64 tss;
+struct syscall_gs { uint64_t stack, user_rsp; };
+static struct syscall_gs syscall_gs;
+static void syscall_gs_update(uint64_t top)
+{
+    syscall_gs.stack = top;
+    uint64_t base = (uint64_t)&syscall_gs;
+    __asm__ volatile("wrmsr" : : "c"(UINT32_C(0xc0000102)), "a"((uint32_t)base), "d"((uint32_t)(base >> 32)) : "memory");
+}
 static uint8_t emergency_stacks[3][16384] __attribute__((aligned(4096)));
 extern void arch_load_gdt(const struct table_pointer *pointer);
 
@@ -42,13 +51,14 @@ void arch_tss_init(void)
         tss.ist[i] = (uint64_t)&emergency_stacks[i][sizeof(emergency_stacks[i])];
     }
     __asm__ volatile ("mov %%rsp, %0" : "=r"(tss.rsp[0]));
+    syscall_gs_update(tss.rsp[0]);
     uint64_t base = (uint64_t)&tss;
-    gdt[5] = (sizeof(tss) - 1) | ((base & 0xffffff) << 16) |
+    gdt[7] = (sizeof(tss) - 1) | ((base & 0xffffff) << 16) |
              (UINT64_C(0x89) << 40) | (((base >> 24) & 0xff) << 56);
-    gdt[6] = base >> 32;
-    uint16_t selector = 40, observed;
+    gdt[8] = base >> 32;
+    uint16_t selector = 56, observed;
     __asm__ volatile ("ltr %1; str %0" : "=r"(observed) : "r"(selector) : "memory");
-    if (observed != 40) {
+    if (observed != selector) {
         kernel_panic("TSS verification failed");
     }
 }
@@ -89,5 +99,5 @@ void arch_idt_init(void)
     }
 }
 
-void arch_set_rsp0(uint64_t top) { tss.rsp[0] = top; }
+void arch_set_rsp0(uint64_t top) { tss.rsp[0] = top; syscall_gs_update(top); }
 uint64_t arch_get_rsp0(void) { return tss.rsp[0]; }

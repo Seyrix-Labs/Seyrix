@@ -1,15 +1,35 @@
 #include <seyrix/scheduler.h>
 #include <seyrix/time.h>
 #include <seyrix/process.h>
+#include <seyrix/fd.h>
 #include <seyrix/boot.h>
 #include <seyrix/vmm.h>
 #include <seyrix/pmm.h>
 #include <seyrix/sync.h>
 #include <seyrix/log.h>
 #include <seyrix/panic.h>
+#include <seyrix/tty.h>
+#include <seyrix/syscall.h>
 #define LIMIT 12u
 static struct process processes[LIMIT];
 static uint64_t next_pid = 1, created, terminated, reaped, transitions, faults, user_irqs;
+static uint64_t waits, irqs_while_stdin_waiting;
+void process_interactive_stats(void)
+{
+    log_hex("Phase5C processes created: ",created);
+    log_hex("Phase5C processes terminated: ",terminated);
+    log_hex("Phase5C processes reaped: ",reaped);
+    log_hex("Phase5C completed waits: ",waits);
+    log_hex("Phase5C user faults: ",faults);
+    log_hex("Phase5C user IRQs while stdin blocked: ",irqs_while_stdin_waiting);
+}
+uint64_t process_user_fault_count(void) { return faults; }
+unsigned int process_live_count(void)
+{
+    unsigned int count = 0;
+    for (unsigned int i = 0; i < LIMIT; ++i) { count += processes[i].pid != 0; }
+    return count;
+}
 static struct process *probe;
 static uint64_t probe_stack;
 static unsigned char proof_entry_stack[16 * PAGE_SIZE] __attribute__((aligned(4096)));
@@ -25,6 +45,7 @@ struct process *process_create(void)
                 if (!space) { break; }
                 p = &processes[i];
                 *p = (struct process){ .pid = next_pid++, .cr3 = space };
+                p->stdio = tty_ready();
                 ++created; break;
             }
         }
@@ -59,7 +80,14 @@ void process_terminate(struct process *p)
 {
     if (!p || !p->pid) { kernel_panic("Invalid process termination"); }
     irq_state flags = arch_irq_save();
-    if (!p->terminated) { p->terminated = true; ++terminated; if (!probe) { thread_cancel_process(p); } }
+    if (!p->terminated) {
+        p->terminated = true; ++terminated; (void)thread_wake(p->waiter);
+        tty_cancel(p->pid);
+        for (unsigned int i = 0; i < LIMIT; ++i) {
+            if (processes[i].parent_pid == p->pid) { processes[i].parent_pid = 0; processes[i].waiter = 0; }
+        }
+        if (!probe) { thread_cancel_process(p); }
+    }
     arch_irq_restore(flags);
 }
 void process_reap(void)
@@ -67,11 +95,11 @@ void process_reap(void)
     irq_state flags = arch_irq_save();
     for (unsigned int i = 0; i < LIMIT; ++i) {
         struct process *p = &processes[i];
-        if (!p->pid || !p->terminated || p->members || p->cr3 == vmm_active_root()) { continue; }
+        if (!p->pid || p->parent_pid || !p->terminated || p->members || p->cr3 == vmm_active_root()) { continue; }
         for (unsigned int m = 0; m < p->mappings; ++m) {
             if (!vmm_user_unmap(p->cr3, p->owned[m].address) || !pmm_free_page(p->owned[m].physical)) { kernel_panic("Process mapping reap"); }
         }
-        vmm_space_destroy(p->cr3); *p = (struct process){0}; ++reaped;
+        fd_cleanup(p); vmm_space_destroy(p->cr3); *p = (struct process){0}; ++reaped;
     }
     arch_irq_restore(flags);
 }
@@ -79,9 +107,23 @@ static void validate_entry(const struct exception_frame *f, struct process *p, u
 {
     uint16_t cs;
     __asm__ volatile ("mov %%cs,%0" : "=r"(cs));
-    if (!p || p->terminated || (f->cs & 3) != 3 || cs != 8 || f->ss != 0x23 ||
+    unsigned int failure = (!p || p->terminated ? 1u : 0u) | ((f->cs & 3) != 3 ? 2u : 0u) | (cs != 8 ? 4u : 0u) |
+        ((f->ss != 0x23 && f->ss != 0x2b) ? 8u : 0u) | ((uint64_t)f < top - 16 * PAGE_SIZE ? 16u : 0u) |
+        ((uint64_t)f + sizeof(*f) > top ? 32u : 0u) | (arch_get_rsp0() != top ? 64u : 0u) |
+        (vmm_active_root() != p->cr3 ? 128u : 0u) | (arch_irq_enabled() ? 256u : 0u);
+    if (!p || p->terminated || (f->cs & 3) != 3 || cs != 8 || (f->ss != 0x23 && f->ss != 0x2b) ||
         (uint64_t)f < top - 16 * PAGE_SIZE || (uint64_t)f + sizeof(*f) > top ||
-        arch_get_rsp0() != top || vmm_active_root() != p->cr3 || arch_irq_enabled()) { kernel_panic("User entry invariant"); }
+        arch_get_rsp0() != top || vmm_active_root() != p->cr3 || arch_irq_enabled()) {
+        log_hex("Entry diagnostic PID: ", p ? p->pid : 0); log_hex("Entry diagnostic vector: ", f ? f->vector : 0);
+        log_hex("Entry diagnostic RIP: ", f ? f->rip : 0); log_hex("Entry diagnostic CS: ", f ? f->cs : 0);
+        log_hex("Entry diagnostic SS: ", f ? f->ss : 0); log_hex("Entry diagnostic RFLAGS: ", f ? f->rflags : 0);
+        log_hex("Entry diagnostic frame: ", (uint64_t)f); log_hex("Entry diagnostic top: ", top);
+        log_hex("Entry diagnostic TSS RSP0: ", arch_get_rsp0()); log_hex("Entry diagnostic CR3: ", vmm_active_root());
+        log_hex("Entry diagnostic expected CR3: ", p ? p->cr3 : 0); log_hex("Entry diagnostic IF: ", arch_irq_enabled());
+        log_hex("Entry diagnostic failure bits: ", failure); log_hex("Entry diagnostic RAX: ", f ? f->rax : 0);
+        log_hex("Entry diagnostic RSI: ", f ? f->rsi : 0); log_hex("Entry diagnostic R10: ", f ? f->r10 : 0);
+        kernel_panic("User entry invariant");
+    }
 }
 void process_gateway(struct exception_frame *f)
 {
@@ -107,6 +149,8 @@ _Noreturn void process_fault(const struct exception_frame *f)
     struct process *p = thread_current_process();
     validate_entry(f, p, arch_get_rsp0());
     ++faults; p->fault_vector = f->vector; p->fault_error = f->error;
+    log_hex("Contained user fault vector: ", f->vector); log_hex("Contained user fault RIP: ", f->rip);
+    log_hex("Contained user fault RAX: ", f->rax);
     if (f->vector == 14) { __asm__ volatile ("mov %%cr2, %0" : "=r"(p->fault_address)); }
     log_hex("Contained user fault PID: ", p->pid);
     log_hex("User fault address: ", p->fault_address); log_hex("User fault error: ", p->fault_error);
@@ -272,4 +316,23 @@ void process_irq_check(const struct exception_frame *f)
     struct process *p = probe ? probe : thread_current_process();
     validate_entry(f, p, probe ? probe_stack : arch_get_rsp0());
     if (f->vector == 32) { ++user_irqs; }
+    if (f->vector == 32 && tty_waiting()) { ++irqs_while_stdin_waiting; }
+}
+
+int64_t process_wait(uint64_t pid)
+{
+    struct process *parent = thread_current_process(), *child = 0;
+    for (unsigned int i = 0; i < LIMIT; ++i) {
+        if (processes[i].pid == pid && processes[i].parent_pid == parent->pid) { child = &processes[i]; break; }
+    }
+    if (!child) { return -SEYRIX_ERR_CHILD; }
+    while (!child->terminated) {
+        child->waiter = thread_current_id();
+        arch_syscall_block();
+    }
+    int64_t status = child->fault_vector ? 128 + (int64_t)child->fault_vector : child->exit_status;
+    child->parent_pid = 0; child->waiter = 0;
+    thread_reap(); process_reap();
+    ++waits;
+    return status;
 }

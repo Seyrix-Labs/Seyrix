@@ -74,9 +74,11 @@ CR3 reload handles TLB invalidation; there is no PCID or global translation supp
 
 ## Privilege architecture
 
-GDT slots 3/4 provide DPL3 long-mode code/data, user CS=0x1b and SS=0x23. Existing
-kernel CS/SS and TSS selector 0x28 remain. GDT validation checks DPL and long-mode
-code flags. TSS.RSP0 follows the scheduled thread's trusted kernel stack; existing
+At the Phase 4 baseline, GDT slots 3/4 provided DPL3 long-mode code/data, user
+CS=0x1b and SS=0x23, with TSS selector 0x28. Phase 5A added dedicated SYSRET
+descriptors and moved the TSS selector to 0x38; the Phase 4 IRET selectors remain
+unchanged. GDT validation checks DPL and long-mode code flags. TSS.RSP0 follows
+the scheduled thread's trusted kernel stack; existing
 DF IST1, NMI IST2, MC IST3 and disabled I/O bitmap policy remain intact.
 
 `user.S` builds SS:RSP/RFLAGS/CS:RIP and uses IRETQ with RFLAGS=0x202 and cleared

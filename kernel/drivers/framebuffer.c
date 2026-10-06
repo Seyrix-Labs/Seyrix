@@ -155,6 +155,36 @@ void framebuffer_owned(void)
 }
 /* Original 5x7 bitmap glyphs; only the boot message alphabet is needed. */
 static const struct glyph { char character; uint8_t rows[7]; } font[] = {
+    {'A',{14,17,17,31,17,17,17}}, {'B',{30,17,17,30,17,17,30}},
+    {'C',{15,16,16,16,16,16,15}}, {'D',{30,17,17,17,17,17,30}},
+    {'F',{31,16,16,30,16,16,16}}, {'G',{14,17,16,23,17,17,15}},
+    {'H',{17,17,17,31,17,17,17}}, {'J',{7,2,2,2,2,18,12}},
+    {'K',{17,18,20,24,20,18,17}}, {'L',{16,16,16,16,16,16,31}},
+    {'M',{17,27,21,21,17,17,17}}, {'N',{17,25,21,19,17,17,17}},
+    {'O',{14,17,17,17,17,17,14}}, {'Q',{14,17,17,17,21,18,13}},
+    {'T',{31,4,4,4,4,4,4}}, {'U',{17,17,17,17,17,17,14}},
+    {'V',{17,17,17,17,17,10,4}}, {'W',{17,17,17,21,21,21,10}},
+    {'Z',{31,1,2,4,8,16,31}}, {' ',{0,0,0,0,0,0,0}},
+    {'"',{10,10,20,0,0,0,0}}, {'[',{14,8,8,8,8,8,14}},
+    {']',{14,2,2,2,2,2,14}}, {';',{0,4,4,0,0,4,8}},
+    {'\\',{16,8,8,4,2,2,1}}, {'<',{0,2,4,8,4,2,0}},
+    {'>',{0,8,4,2,4,8,0}}, {'|',{4,4,4,4,4,4,4}},
+    {'+',{0,4,4,31,4,4,0}}, {'*',{0,21,14,31,14,21,0}},
+    {'#',{10,31,10,10,31,10,0}}, {'%',{17,2,4,8,17,0,0}},
+    {'&',{12,18,20,8,21,18,13}}, {'@',{14,17,23,21,23,16,14}},
+    {'^',{4,10,17,0,0,0,0}}, {'`',{8,4,2,0,0,0,0}},
+    {'~',{0,0,9,22,0,0,0}}, {'{',{3,4,4,8,4,4,3}},
+    {'}',{24,4,4,2,4,4,24}},
+    {'g',{0,0,15,17,15,1,14}}, {'j',{2,0,6,2,2,18,12}},
+    {'q',{0,0,15,17,15,1,1}}, {'v',{0,0,17,17,17,10,4}}, {'z',{0,0,31,2,4,8,31}},
+    {'0',{14,17,19,21,25,17,14}}, {'1',{4,12,4,4,4,4,14}}, {'2',{14,17,1,2,4,8,31}},
+    {'3',{30,1,1,14,1,1,30}}, {'5',{31,16,16,30,1,1,30}}, {'6',{14,16,16,30,17,17,14}},
+    {'7',{31,1,2,4,8,8,8}}, {'8',{14,17,17,14,17,17,14}}, {'9',{14,17,17,15,1,1,14}},
+    {'/',{1,2,2,4,8,8,16}}, {'-',{0,0,0,31,0,0,0}}, {'_',{0,0,0,0,0,0,31}},
+    {'$',{4,15,20,14,5,30,4}}, {':',{0,12,12,0,12,12,0}}, {'\'',{4,4,8,0,0,0,0}},
+    {'?',{14,17,1,2,4,0,4}}, {'!',{4,4,4,4,4,0,4}}, {'=',{0,0,31,0,31,0,0}},
+    {'(',{2,4,8,8,8,4,2}}, {')',{8,4,2,2,2,4,8}}, {',',{0,0,0,0,0,4,8}}
+    ,
     {'S',{15,16,16,14,1,1,30}}, {'E',{31,16,16,30,16,16,31}},
     {'Y',{17,17,10,4,4,4,4}}, {'R',{30,17,17,30,20,18,17}},
     {'I',{14,4,4,4,4,4,14}}, {'X',{17,17,10,4,10,17,17}},
@@ -232,4 +262,49 @@ void framebuffer_boot_message(void)
     text("Physical hardware boot test.", 16, 108, 2, white);
     text("Phase 4 complete.", 16, 136, 2, white);
     log_text("Framebuffer boot message displayed under owned paging.\n");
+}
+
+static uint64_t console_column, console_row;
+void framebuffer_console_clear(void)
+{
+    console_column = 0; console_row = 0;
+    if (!owned_mapping) { return; }
+    for (uint64_t y = 0; y < screen.height; ++y) {
+        for (uint64_t x = 0; x < screen.width; ++x) { pixel(x,y,0); }
+    }
+}
+void framebuffer_console_put(char c)
+{
+    if (!owned_mapping || screen.width < 12 || screen.height < 16) { return; }
+    uint64_t columns = screen.width / 12, rows = screen.height / 16;
+    if (c == '\r') { console_column = 0; return; }
+    if (c == '\n') { console_column = 0; ++console_row; }
+    else if (c == '\b') {
+        if (console_column) { --console_column; }
+        else if (console_row) { --console_row; console_column = columns-1; }
+        else { return; }
+        for (unsigned int y = 0; y < 16; ++y) {
+            for (unsigned int x = 0; x < 12; ++x) { pixel(console_column*12+x,console_row*16+y,0); }
+        }
+    } else {
+        if (c == '\t') { c = ' '; }
+        if (c < 32 || c > 126) { return; }
+        for (unsigned int y = 0; y < 16; ++y) {
+            for (unsigned int x = 0; x < 12; ++x) { pixel(console_column*12+x,console_row*16+y,0); }
+        }
+        char message[2] = {c,0};
+        bool found = false;
+        for (unsigned int i = 0; i < sizeof(font)/sizeof(font[0]); ++i) { found |= font[i].character == c; }
+        if (!found && c >= 'A' && c <= 'Z') { message[0] = (char)(c-'A'+'a'); }
+        text(message,console_column*12,console_row*16,2,fb_pack(&screen,230,230,230));
+        if (++console_column == columns) { console_column = 0; ++console_row; }
+    }
+    if (console_row == rows) {
+        uint64_t bytes = (rows-1)*16*screen.pitch, skip = 16*screen.pitch;
+        for (uint64_t i = 0; i < bytes; ++i) { pixels[i] = pixels[i+skip]; }
+        for (uint64_t y = (rows-1)*16; y < rows*16; ++y) {
+            for (uint64_t x = 0; x < screen.width; ++x) { pixel(x,y,0); }
+        }
+        console_row = rows-1;
+    }
 }
