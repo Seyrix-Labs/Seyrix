@@ -3,6 +3,15 @@
 #include <seyrix/keyboard.h>
 #include <seyrix/time.h>
 #include <seyrix/log.h>
+#include <seyrix/pmm.h>
+#include <seyrix/panic.h>
+#include <seyrix/scheduler.h>
+#include <seyrix/gpt.h>
+#include <seyrix/memory.h>
+#include <seyrix/tty.h>
+static bool enumerate_device(struct xhci_device *d);
+static void attach(struct xhci_controller *c, struct xhci_device *parent, unsigned int port, unsigned int speed, unsigned int speed_id);
+static void detach(struct xhci_device *d);
 static uint32_t *input_context(struct xhci_device *d, unsigned int index)
 {
     return d->input+index*(d->controller->context_size/4);
@@ -11,12 +20,19 @@ static void clear_input(struct xhci_device *d)
 {
     for (unsigned int i = 0; i < 4096/4; ++i) { d->input[i] = 0; }
 }
+static void copy_slot(struct xhci_device *d, uint32_t *slot)
+{
+    /* Hardware address/state and opaque output words are not input fields. */
+    slot[0] = d->output[0] & ~(1u << 24);
+    slot[1] = d->output[1]; slot[2] = d->output[2] & UINT32_C(0xffc3ffff);
+}
 static void endpoint_context(uint32_t *ep, unsigned int type, unsigned int packet,
                              unsigned int interval, uint64_t ring)
 {
     ep[0] = interval << 16; ep[1] = (3u << 1) | (type << 3) | (packet << 16);
     ep[2] = (uint32_t)ring | 1; ep[3] = (uint32_t)(ring >> 32);
-    ep[4] = type == 4 ? 8u : (8u | (packet << 16));
+    /* Bulk has no ESIT payload; average TRB length is only a scheduling hint. */
+    ep[4] = type == 4 ? 8u : (type==2 || type==6) ? 4096u : (8u | (packet << 16));
 }
 static bool control_transfer(struct xhci_device *d, uint8_t type, uint8_t request,
                              uint16_t value, uint16_t index, uint16_t length, size_t *actual)
@@ -54,10 +70,15 @@ static bool descriptor(struct xhci_device *d, unsigned int type, uint16_t size, 
 }
 static bool allocate_device(struct xhci_controller *c, struct xhci_device *d)
 {
-    d->input_phys = xhci_dma_page(c); d->output_phys = xhci_dma_page(c);
-    d->buffer_phys = xhci_dma_page(c); d->report_phys = xhci_dma_page(c);
-    uint64_t control = xhci_dma_page(c), interrupt = xhci_dma_page(c);
-    if (!d->input_phys || !d->output_phys || !d->buffer_phys || !d->report_phys || !control || !interrupt) { return false; }
+    for (unsigned int i = 0; i < 6; ++i) {
+        if (!d->dma[i]) { d->dma[i] = xhci_dma_page(c); }
+        if (!d->dma[i]) { return false; }
+        uint8_t *memory = xhci_dma_pointer(d->dma[i]);
+        for (unsigned int j = 0; j < 4096; ++j) { memory[j] = 0; }
+    }
+    d->input_phys = d->dma[0]; d->output_phys = d->dma[1];
+    d->buffer_phys = d->dma[2]; d->report_phys = d->dma[3];
+    uint64_t control = d->dma[4], interrupt = d->dma[5];
     d->input = xhci_dma_pointer(d->input_phys); d->output = xhci_dma_pointer(d->output_phys);
     d->buffer = xhci_dma_pointer(d->buffer_phys); d->report = xhci_dma_pointer(d->report_phys);
     xhci_ring_init(&d->control,xhci_dma_pointer(control),control);
@@ -67,19 +88,191 @@ static void submit_report(struct xhci_device *d)
 {
     /* Exactly one outstanding 8-byte report TD. Buffer owned by HC until its
      * matching Transfer Event; ISR copies/translates before submitting again. */
-    d->report_trb = xhci_ring_push(&d->interrupt,d->report_phys,8,(1u << 10) | (1u << 5) | (1u << 2));
+    unsigned int length = d->hub ? (d->hub_descriptor.ports+8u)/8u : 8u;
+    d->report_trb = xhci_ring_push(&d->interrupt,d->report_phys,length,(1u << 10) | (1u << 5) | (1u << 2));
     xhci_doorbell(d->controller,d->slot,d->dci);
+}
+static bool hub_status(struct xhci_device *d, unsigned int port, uint16_t *status, uint16_t *change)
+{
+    size_t actual;
+    if (!port || port > d->hub_descriptor.ports ||
+        !control_transfer(d,0xa3,0,0,(uint16_t)port,4,&actual) || actual != 4) { return false; }
+    *status = (uint16_t)(d->buffer[0] | (uint16_t)d->buffer[1] << 8);
+    *change = (uint16_t)(d->buffer[2] | (uint16_t)d->buffer[3] << 8); return true;
+}
+static bool hub_feature(struct xhci_device *d, unsigned int port, unsigned int feature, bool set)
+{
+    return control_transfer(d,0x23,set ? 3 : 1,(uint16_t)feature,(uint16_t)port,0,0);
+}
+static bool configure_hub(struct xhci_device *d, unsigned int configuration, unsigned int protocol)
+{
+    struct xhci_controller *c = d->controller; size_t actual;
+    if ((d->speed == 1 && d->interface.packet > 64) || d->speed == 2 || d->speed == 4 || d->depth >= USB_HUB_DEPTH || protocol > 2 ||
+        !control_transfer(d,0,9,(uint16_t)configuration,0,0,0) ||
+        !control_transfer(d,0xa0,6,0x2900,0,7,&actual) || actual != 7 || d->buffer[0] > 32) { return false; }
+    unsigned int length = d->buffer[0];
+    if (length < 9 || !control_transfer(d,0xa0,6,0x2900,0,(uint16_t)length,&actual) ||
+        !usb_hub_descriptor(d->buffer,actual,&d->hub_descriptor)) { return false; }
+    if (d->interface.packet < (d->hub_descriptor.ports+8u)/8u || (d->speed == 3 && d->interface.interval > 16)) { return false; }
+    d->hub = true; d->multi_tt = false; /* alternate zero: single-TT, including multi-TT capable hubs */
+    d->dci = (d->interface.endpoint & 15u)*2u+1u;
+    clear_input(d); d->input[1] = 1u | (1u << d->dci);
+    uint32_t *slot = input_context(d,1);
+    copy_slot(d,slot);
+    slot[0] |= (1u << 26) | (d->multi_tt ? 1u << 25 : 0);
+    slot[0] = (slot[0] & ~(31u << 27)) | (d->dci << 27);
+    slot[1] |= (unsigned int)d->hub_descriptor.ports << 24;
+    if (d->speed == 3) { slot[2] |= (unsigned int)d->hub_descriptor.tt_think << 16; }
+    unsigned int interval = d->speed == 3 ? d->interface.interval-1u : 3u;
+    if (d->speed != 3) { for (unsigned int frames = d->interface.interval; frames > 1; frames >>= 1) { ++interval; } }
+    endpoint_context(input_context(d,d->dci+1),7,d->interface.packet,interval,d->interrupt.physical);
+    if (!xhci_command(c,d->input_phys,(12u << 10) | (d->slot << 24),0)) { return false; }
+    for (unsigned int p = 1; p <= d->hub_descriptor.ports; ++p) {
+        if ((d->hub_descriptor.characteristics & 3u) != 2u && !hub_feature(d,p,8,true)) { return false; }
+    }
+    xhci_delay(((unsigned int)d->hub_descriptor.power_ticks*2u+9u)/10u+2u);
+    irq_state flags = arch_irq_save(); d->active = true; submit_report(d); arch_irq_restore(flags);
+    xhci_diagnostic("USB PHASE: USB2 hub configured, bounded port polling.\n"); return true;
+}
+static bool storage_connected(struct xhci_device *d)
+{
+    if (!d->occupied || !d->active || d->retiring || d->suppressed || d->controller->failed ||
+        !(xhci_read(d->controller,d->controller->op+0x400+(d->port-1)*16)&1u)) { return false; }
+    for (struct xhci_device *p=d->parent;p;p=p->parent) {
+        /* Hub IRQs suppress only the descendants of the changed port; an
+         * unrelated port's pending notification must not offline this disk. */
+        if (!p->active || p->suppressed) { return false; }
+    }
+    return true;
+}
+bool usb_storage_online(void *context)
+{
+    struct xhci_device *d=context;
+    return d && d->storage && d->occupied && d->active && !d->retiring && d->bot.online && !d->controller->failed;
+}
+static enum usb_bulk_result storage_bulk(void *context,bool in,void *data,size_t length,size_t *actual)
+{
+    struct xhci_device *d=context; struct xhci_controller *c=d->controller;
+    *actual=0;
+    if (!storage_connected(d)) { return USB_BULK_GONE; }
+    if (!data || !length || length>4096) { return USB_BULK_IO; }
+    /* Hardware sees only the page owned by this device, never a caller buffer. */
+    if (!in) { memcpy(d->buffer,data,length); } else { memset(d->buffer,0,length); }
+    unsigned int endpoint=in ? d->storage_interface.in : d->storage_interface.out;
+    unsigned int dci=(endpoint&15u)*2u+(in ? 1u : 0u);
+    struct xhci_ring *ring=in ? &d->interrupt : &d->bulk_out;
+    irq_state flags=arch_irq_save();
+    c->request=(struct xhci_request){.slot=d->slot,.endpoint=dci};
+    c->request.expected=xhci_ring_push(ring,d->buffer_phys,(uint32_t)length,(1u<<10)|(1u<<5)|(1u<<2));
+    xhci_doorbell(c,d->slot,dci); arch_irq_restore(flags);
+    bool ok=xhci_request_wait(c);
+    if (!c->request.done) { d->bot.online=false; return USB_BULK_TIMEOUT; }
+    if (!storage_connected(d)) { return USB_BULK_GONE; }
+    if (c->request.remaining>length) { return USB_BULK_IO; }
+    *actual=length-c->request.remaining;
+    if (!ok) { if (c->request.code==6) { *actual=0; return USB_BULK_STALL; } return USB_BULK_IO; }
+    if (in) { memcpy(data,d->buffer,*actual); }
+    return USB_BULK_OK;
+}
+static bool storage_clear(void *context,bool in)
+{
+    struct xhci_device *d=context; struct xhci_controller *c=d->controller;
+    unsigned int ep=in ? d->storage_interface.in : d->storage_interface.out;
+    unsigned int dci=(ep&15u)*2u+(in ? 1u : 0u);
+    struct xhci_ring *ring=in ? &d->interrupt : &d->bulk_out;
+    if (!storage_connected(d) || !control_transfer(d,2,1,0,(uint16_t)ep,0,0)) { return false; }
+    __asm__ volatile ("lfence" : : : "memory");
+    unsigned int state=d->output[dci*(c->context_size/4)]&7u;
+    if (state==2 && !xhci_command(c,0,(14u<<10)|(dci<<16)|(d->slot<<24),0)) { return false; }
+    else if (state==1 && !xhci_command(c,0,(15u<<10)|(dci<<16)|(d->slot<<24),0)) { return false; }
+    if (state!=1 && state!=2 && state!=3) { return false; }
+    /* Set TR Dequeue discards the completed/stalled TD; preserve ring cycle. */
+    return xhci_command(c,ring->physical+(uint64_t)ring->next*16u+(ring->cycle ? 1u : 0u),
+                        (16u<<10)|(dci<<16)|(d->slot<<24),0);
+}
+static bool storage_reset(void *context)
+{
+    struct xhci_device *d=context;
+    /* BOT 5.3.4 order: class reset, clear IN halt, clear OUT halt. */
+    bool ok=storage_connected(d) && control_transfer(d,0x21,0xff,0,d->storage_interface.interface,0,0) &&
+        storage_clear(d,true) && storage_clear(d,false);
+    if (!ok) { d->bot.online=false; d->active=false; }
+    return ok;
+}
+static enum block_result storage_read(void *context,uint64_t lba,uint32_t count,void *buffer,size_t length)
+{
+    struct xhci_device *d=context; struct xhci_controller *c=d->controller;
+    if (!buffer || !count || !d->bot.sector || count>SIZE_MAX/d->bot.sector || length!=(size_t)count*d->bot.sector) { return BLOCK_INVALID; }
+    if (lba>=d->bot.blocks || count>d->bot.blocks-lba) { return BLOCK_RANGE; }
+    if (!arch_irq_enabled() || irq_in_dispatch()) { return BLOCK_BUSY; }
+    irq_state flags=arch_irq_save();
+    if (c->storage_busy || (c->servicing && c->topology_owner!=thread_current_id()+1)) { arch_irq_restore(flags); return BLOCK_BUSY; }
+    c->storage_busy=true; arch_irq_restore(flags);
+    enum block_result result=BLOCK_OK;
+    uint8_t bounce[4096],cdb[16]; uint8_t *out=buffer;
+    while (count) {
+        if (!d->bot.online || !storage_connected(d)) { result=BLOCK_IO; break; }
+        uint32_t chunk=count>4096/d->bot.sector ? 4096/d->bot.sector : count; unsigned int n;
+        if (!usb_read_cdb(cdb,&n,lba,chunk,d->bot.blocks)) { result=BLOCK_RANGE; break; }
+        size_t bytes=(size_t)chunk*d->bot.sector;
+        enum usb_scsi_result r=usb_bot_command(&d->bot,cdb,n,bounce,bytes);
+        if (r!=USB_SCSI_OK) {
+            if (r==USB_SCSI_FAILED) {
+                uint8_t sense[18],request[6]={3,0,0,0,18,0};
+                if (usb_bot_command(&d->bot,request,6,sense,18)!=USB_SCSI_OK || !usb_sense_parse(sense,18,&d->bot.sense)) {
+                    d->bot.sense=(struct usb_sense){0xff,0,0}; d->bot.online=false;
+                }
+                /* A mounted removable medium must not silently change identity. */
+                if (d->bot.sense.key==6 || (d->bot.sense.key==2 && d->bot.sense.asc==0x3a)) { d->bot.online=false; d->active=false; }
+            }
+            result=r==USB_SCSI_TIMEOUT ? BLOCK_TIMEOUT : BLOCK_IO; break;
+        }
+        memcpy(out,bounce,bytes); out+=bytes; lba+=chunk; count-=chunk;
+    }
+    flags=arch_irq_save(); if (!d->bot.online) { d->active=false; } c->storage_busy=false; arch_irq_restore(flags); return result;
+}
+static unsigned int storage_number;
+static void storage_ready_delay(void *context) { (void)context; xhci_delay(50); }
+static bool configure_storage(struct xhci_device *d)
+{
+    struct xhci_controller *c=d->controller; struct usb_storage_interface *s=&d->storage_interface;
+    if (d->speed==2 || (d->speed==1 && (s->in_packet>64 || s->out_packet>64)) ||
+        (d->speed==3 && (s->in_packet!=512 || s->out_packet!=512)) ||
+        (d->speed==4 && (s->in_packet!=1024 || s->out_packet!=1024 || !s->in_companion || !s->out_companion)) ||
+        !control_transfer(d,0,9,s->configuration,0,0,0)) { return false; }
+    unsigned int in=(s->in&15u)*2u+1u,out=(s->out&15u)*2u,top=in>out ? in : out;
+    /* Reuse the HID report page for the OUT ring: storage has no report TD. */
+    xhci_ring_init(&d->bulk_out,d->report,d->report_phys);
+    clear_input(d); d->input[1]=1u|(1u<<in)|(1u<<out);
+    uint32_t *slot=input_context(d,1); copy_slot(d,slot); slot[0]=(slot[0]&~(31u<<27))|(top<<27);
+    endpoint_context(input_context(d,in+1),6,s->in_packet,0,d->interrupt.physical);
+    endpoint_context(input_context(d,out+1),2,s->out_packet,0,d->bulk_out.physical);
+    if (d->speed==4) { input_context(d,in+1)[1]|=(uint32_t)s->in_burst<<8; input_context(d,out+1)[1]|=(uint32_t)s->out_burst<<8; }
+    if (!xhci_command(c,d->input_phys,(12u<<10)|(d->slot<<24),0)) { return false; }
+    d->storage=true; d->active=true;
+    d->bot=(struct usb_bot){.context=d,.bulk=storage_bulk,.clear=storage_clear,.reset=storage_reset,.delay=storage_ready_delay,.online=true};
+    if (!usb_scsi_discover(&d->bot)) { d->active=false; return false; }
+    char name[BLOCK_NAME]={'u','s','b'}; char digits[10]; unsigned int k=0,v=storage_number,n=3;
+    do { digits[k++]=(char)('0'+v%10); v/=10; } while (v); while (k) { name[n++]=digits[--k]; } name[n]=0;
+    irq_state flags=arch_irq_save(); d->block=block_register(name,d->bot.sector,d->bot.blocks,storage_read,d); arch_irq_restore(flags);
+    if (!d->block) { d->active=false; return false; } ++storage_number;
+    log_text("USB storage: "); log_text(name); log_text(" read-only BOT LUN0\n");
+    static struct gpt_table table;
+    enum gpt_result r=gpt_scan(d->block,&table); if (r==GPT_OK) { r=gpt_publish(d->block,&table); }
+    log_text("USB GPT "); log_text(name); log_text(r==GPT_OK ? ": OK\n" : r==GPT_NONE ? ": no GPT\n" : ": rejected\n");
+    return true;
 }
 static bool enumerate_device(struct xhci_device *d)
 {
     struct xhci_controller *c = d->controller;
     if (!allocate_device(c,d)) { return false; }
-    if (!xhci_command(c,0,9u << 10,&d->slot) || !d->slot || d->slot > c->slots) { return false; }
+    if (!xhci_command(c,0,(9u << 10) | ((unsigned int)c->root_ports[d->port].slot_type << 16),&d->slot) || !d->slot || d->slot > c->slots) { return false; }
     c->dcbaa[d->slot] = d->output_phys;
     d->input[1] = 3; /* Input Control: add Slot + EP0. */
     uint32_t *slot = input_context(d,1), *ep0 = input_context(d,2);
-    slot[0] = (d->speed_id << 20) | (1u << 27); slot[1] = d->port << 16;
-    unsigned int packet = d->speed == 3 ? 64u : 8u;
+    slot[0] = d->route | (d->speed_id << 20) | (1u << 27); slot[1] = d->port << 16;
+    slot[2] = d->tt_slot | (d->tt_port << 8);
+    unsigned int packet = d->speed == 4 ? 512u : d->speed == 3 ? 64u : 8u;
     endpoint_context(ep0,4,packet,0,d->control.physical);
     if (!xhci_command(c,d->input_phys,(11u << 10) | (d->slot << 24),0)) { return false; }
     xhci_diagnostic("USB PHASE: device addressed.\n");
@@ -88,28 +281,46 @@ static bool enumerate_device(struct xhci_device *d)
      * Evaluate Context for full-speed keyboards with larger EP0 packets. */
     if (!descriptor(d,1,8,&actual) || actual != 8 || d->buffer[0] != 18 || d->buffer[1] != 1) { return false; }
     unsigned int advertised = d->buffer[7];
+    if (d->speed==4) { if (advertised!=9) { return false; } advertised=512; }
     if ((d->speed == 2 && advertised != 8) || (d->speed == 3 && advertised != 64) ||
         (d->speed == 1 && advertised != 8 && advertised != 16 && advertised != 32 && advertised != 64)) { return false; }
     if (advertised != packet) {
         clear_input(d); d->input[1] = 2;
         uint32_t *old = d->output+c->context_size/4;
         ep0 = input_context(d,2);
-        for (unsigned int i = 0; i < c->context_size/4; ++i) { ep0[i] = old[i]; }
+        for (unsigned int i = 0; i < 5; ++i) { ep0[i] = old[i]; }
+        ep0[0] &= ~7u; /* EP State is output-only; opaque words stay zero. */
         ep0[1] = (ep0[1] & 65535u) | (advertised << 16);
         if (!xhci_command(c,d->input_phys,(13u << 10) | (d->slot << 24),0)) { return false; }
     }
     uint16_t validated;
     if (!descriptor(d,1,18,&actual) || !usb_device_descriptor(d->buffer,actual,d->speed,&validated)) { return false; }
     log_hex("USB device class: ",d->buffer[4]);
-    if (d->buffer[4] == 9) { xhci_diagnostic("USB: hub detected; downstream keyboard topology needs hardware evidence.\n"); return false; }
+    unsigned int device_class = d->buffer[4], protocol = d->buffer[6], configurations = d->buffer[17];
+    log_hex("USB VID: ",d->buffer[8] | (unsigned int)d->buffer[9] << 8);
+    log_hex("USB PID: ",d->buffer[10] | (unsigned int)d->buffer[11] << 8);
+    if (configurations > USB_CONFIGURATIONS) { return false; }
     xhci_diagnostic("USB PHASE: device descriptor validated.\n");
-    if (!descriptor(d,2,9,&actual) || actual != 9 || d->buffer[0] != 9 || d->buffer[1] != 2) { return false; }
-    unsigned int total = (unsigned int)d->buffer[2] | (unsigned int)d->buffer[3] << 8;
-    if (total < 9 || total > USB_CONFIG_MAX) { return false; }
-    if (!descriptor(d,2,(uint16_t)total,&actual) || actual != total ||
-        !usb_keyboard_configuration(d->buffer,actual,&d->interface)) { xhci_diagnostic("USB: unsupported interface or malformed configuration.\n"); return false; }
+    bool found = false, storage_found=false;
+    for (unsigned int config = 0; config < configurations; ++config) {
+        if (!control_transfer(d,128,6,(uint16_t)(0x200u | config),0,9,&actual) || actual != 9 || d->buffer[0] != 9 || d->buffer[1] != 2) { return false; }
+        unsigned int total = (unsigned int)d->buffer[2] | (unsigned int)d->buffer[3] << 8;
+        if (total < 9 || total > USB_CONFIG_MAX || !d->buffer[5]) { return false; }
+        if (!control_transfer(d,128,6,(uint16_t)(0x200u | config),0,(uint16_t)total,&actual) || actual != total) { return false; }
+        if (!usb_configuration(d->buffer,actual,device_class == 9 ? 9 : 3,&d->interface)) { return false; }
+        if (device_class!=9 && !d->interface.endpoint) {
+            struct usb_storage_interface storage;
+            if (!usb_storage_configuration(d->buffer,actual,&storage)) { return false; }
+            if (storage.in && !storage_found) { d->storage_interface=storage; storage_found=true; }
+        }
+        if (!d->interface.endpoint) { continue; }
+        if (device_class == 9) { return configure_hub(d,d->interface.configuration,protocol); }
+        found = true; break;
+    }
+    if (!found && storage_found) { return configure_storage(d); }
+    if (!found) { xhci_diagnostic("USB: unsupported interface or malformed configuration.\n"); return false; }
     xhci_diagnostic("USB PHASE: HID keyboard interface found.\n");
-    if ((d->speed == 2 && d->interface.packet > 8) || (d->speed == 1 && d->interface.packet > 64)) { return false; }
+    if (d->speed==4 || (d->speed == 2 && d->interface.packet > 8) || (d->speed == 1 && d->interface.packet > 64)) { return false; }
     if (!control_transfer(d,0,9,d->interface.configuration,0,0,0)) { return false; }
     xhci_diagnostic("USB PHASE: configuration selected.\n");
     if (!control_transfer(d,0x21,11,0,d->interface.interface,0,0)) { return false; }
@@ -130,7 +341,7 @@ static bool enumerate_device(struct xhci_device *d)
     }
     clear_input(d); d->input[1] = 1u | (1u << d->dci);
     slot = input_context(d,1);
-    for (unsigned int i = 0; i < c->context_size/4; ++i) { slot[i] = d->output[i]; }
+    copy_slot(d,slot);
     slot[0] = (slot[0] & ~(31u << 27)) | (d->dci << 27);
     endpoint_context(input_context(d,d->dci+1),7,d->interface.packet,interval,d->interrupt.physical);
     if (!xhci_command(c,d->input_phys,(12u << 10) | (d->slot << 24),0)) { return false; }
@@ -138,63 +349,286 @@ static bool enumerate_device(struct xhci_device *d)
     irq_state flags = arch_irq_save(); d->active = true; submit_report(d); arch_irq_restore(flags);
     xhci_diagnostic("USB PHASE: HID boot keyboard configured, interrupt IN armed.\n"); return true;
 }
+static void reset_device(struct xhci_device *d)
+{
+    uint64_t dma[6];
+    for (unsigned int i = 0; i < 6; ++i) { dma[i] = d->dma[i]; }
+    *d = (struct xhci_device){0};
+    for (unsigned int i = 0; i < 6; ++i) { d->dma[i] = dma[i]; }
+}
+static void quarantine_controller(struct xhci_controller *c)
+{
+    c->failed = true;
+    for (unsigned int i = 0; i < XHCI_DEVICES; ++i) {
+        if (c->devices[i].occupied) { c->devices[i].active = false; c->devices[i].quarantined = true; }
+    }
+}
+static void detach(struct xhci_device *d)
+{
+    struct xhci_controller *c = d->controller;
+    /* Invalidate producer before issuing Disable Slot. DMA is retained until
+     * that command completes; on uncertainty retain object/slot/pages forever. */
+    irq_state flags = arch_irq_save(); d->active = false; d->retiring = true; arch_irq_restore(flags);
+    d->bot.online=false;
+    for (unsigned int i = 0; i < XHCI_DEVICES; ++i) {
+        if (c->devices[i].occupied && c->devices[i].parent == d) { detach(&c->devices[i]); }
+    }
+    for (unsigned int i=0;i<XHCI_DEVICES;++i) {
+        if (c->devices[i].occupied && c->devices[i].parent==d) { return; }
+    }
+    if (d->quarantined) { return; }
+    if (d->storage_retired) { goto unpublish; }
+    /* EP0 has no outstanding TD after the serialized control wait. An armed
+     * interrupt IN may still be Running, including while unplugged. Stop it
+     * first; its forced stopped event precedes command completion on ring 0. */
+    if (d->slot && d->report_trb && !c->failed) {
+        __asm__ volatile ("lfence" : : : "memory");
+        unsigned int state = d->output[d->dci*(c->context_size/4)] & 7u;
+        if (!state || state > 4) { quarantine_controller(c); }
+        if (state == 1 && !xhci_command(c,0,(15u << 10) | (d->dci << 16) | (d->slot << 24),0)) {
+            __asm__ volatile ("lfence" : : : "memory");
+            unsigned int final = d->output[d->dci*(c->context_size/4)] & 7u;
+            if (c->failed || !c->request.done || c->request.code != 19 || (final != 2 && final != 3 && final != 4)) {
+                quarantine_controller(c);
+            }
+        }
+    }
+    if (d->slot && (c->failed || !xhci_command(c,0,(10u << 10) | (d->slot << 24),0))) {
+        quarantine_controller(c); xhci_diagnostic("USB: detached device DMA quarantined.\n"); return;
+    }
+    if (d->slot) { c->dcbaa[d->slot] = 0; }
+    d->slot=0; d->storage_retired=d->storage;
+unpublish:
+    if (d->block) {
+        /* Keep the stable device/context and the entire tree while any mount or
+         * open handle retains a node. Offline callbacks fail without DMA. */
+        flags=arch_irq_save();
+        for (unsigned int i=0;i<BLOCK_LIMIT;++i) {
+            struct block_device *b=block_at(i);
+            if (b && (b==d->block || b->parent==d->block) && b->references) { arch_irq_restore(flags); return; }
+        }
+        for (unsigned int i=0;i<BLOCK_LIMIT;++i) { struct block_device *b=block_at(i); if (b && b->parent==d->block) { (void)block_unregister(b); } }
+        if (!block_unregister(d->block)) { arch_irq_restore(flags); return; }
+        d->block=0; arch_irq_restore(flags);
+    }
+    reset_device(d);
+    xhci_diagnostic("USB PHASE: device detached, slot and DMA retired.\n");
+}
+static struct xhci_device *child(struct xhci_controller *c, struct xhci_device *parent, unsigned int port)
+{
+    for (unsigned int i = 0; i < XHCI_DEVICES; ++i) {
+        struct xhci_device *d = &c->devices[i];
+        if (d->occupied && d->parent == parent && (parent ? d->parent_port : d->port) == port) { return d; }
+    }
+    return 0;
+}
+static void attach(struct xhci_controller *c, struct xhci_device *parent, unsigned int port, unsigned int speed, unsigned int speed_id)
+{
+    if (c->failed || child(c,parent,port)) { return; }
+    unsigned int occupied = 0;
+    for (unsigned int i = 0; i < XHCI_DEVICES; ++i) { occupied += c->devices[i].occupied ? 1u : 0u; }
+    if (occupied >= c->slots) { xhci_diagnostic("USB: controller slot capacity reached.\n"); return; }
+    struct xhci_device *d = 0;
+    for (unsigned int i = 0; i < XHCI_DEVICES; ++i) { if (!c->devices[i].occupied) { d = &c->devices[i]; break; } }
+    if (!d) { xhci_diagnostic("USB: device pool full.\n"); return; }
+    uint64_t dma[6]; for (unsigned int i = 0; i < 6; ++i) { dma[i] = d->dma[i]; }
+    *d = (struct xhci_device){.controller=c,.occupied=true,.parent=parent,.parent_port=parent ? port : 0,
+        .port=parent ? parent->port : port,.depth=parent ? parent->depth+1u : 0,.speed=speed,.speed_id=speed_id};
+    for (unsigned int i = 0; i < 6; ++i) { d->dma[i] = dma[i]; }
+    if (parent) {
+        if (!usb_route_child(parent->route,parent->depth,port,&d->route)) { reset_device(d); return; }
+        if (speed == 1 || speed == 2) {
+            d->tt_slot = parent->speed == 3 ? parent->slot : parent->tt_slot;
+            d->tt_port = parent->speed == 3 ? port : parent->tt_port;
+        }
+    }
+    c->device_count = XHCI_DEVICES; /* fixed pool iteration, never an append-only lifetime limit */
+    log_hex("USB root port: ",d->port); log_hex("USB route string: ",d->route); log_hex("USB hub depth: ",d->depth);
+    log_hex("USB port speed ID: ",d->speed_id); log_hex("USB decoded speed: ",d->speed);
+    if (d->tt_slot) { log_hex("USB TT hub slot: ",d->tt_slot); log_hex("USB TT port: ",d->tt_port); }
+    if (!enumerate_device(d)) { xhci_diagnostic("USB: device rejected; shell continues.\n"); detach(d); }
+}
+static void hub_ports(struct xhci_device *hub)
+{
+    struct xhci_controller *c = hub->controller;
+    if (hub->hub_pending && (hub->report[0] & 1u)) {
+        size_t actual;
+        if (!control_transfer(hub,0xa0,0,0,0,4,&actual) || actual != 4) { detach(hub); return; }
+        unsigned int change = hub->buffer[2] | (unsigned int)hub->buffer[3] << 8;
+        for (unsigned int bit = 0; bit < 2; ++bit) {
+            if ((change & (1u << bit)) && !control_transfer(hub,0x20,1,(uint16_t)bit,0,0,0)) { detach(hub); return; }
+        }
+    }
+    for (unsigned int p = 1; p <= hub->hub_descriptor.ports && !c->failed; ++p) {
+        uint16_t status, change;
+        if (!hub_status(hub,p,&status,&change)) { detach(hub); return; }
+        struct xhci_device *d = child(c,hub,p);
+        if (!(status & 1u) || (change & 1u) || (d && (!(status & 2u) || (status & 8u)))) {
+            if (d) { detach(d); if (d->occupied) { continue; } }
+            hub->hub_attempted &= (uint16_t)~(1u << p);
+        }
+        for (unsigned int bit = 0; bit < 5; ++bit) {
+            if ((change & (1u << bit)) && !hub_feature(hub,p,16u+bit,false)) { detach(hub); return; }
+        }
+        d = child(c,hub,p);
+        if (d && (status & 3u) == 3u && !(status & 8u)) {
+            irq_state flags = arch_irq_save();
+            /* Resume only this direct child. Nested children are checked by
+             * their own hub, so an outer change cannot unmask stale reports. */
+            d->suppressed = false;
+            if (d->active && !d->hub && d->report_pending) {
+                d->report_pending = false; submit_report(d);
+            }
+            arch_irq_restore(flags);
+        }
+        if (!(status & 1u) || (status & 8u) || (hub->hub_attempted & (1u << p))) { continue; }
+        hub->hub_attempted |= (uint16_t)(1u << p);
+        if (!hub_feature(hub,p,4,true)) { continue; }
+        bool ready = false;
+        for (unsigned int n = 0; n < 50 && !c->failed; ++n) {
+            xhci_delay(1);
+            if (!hub_status(hub,p,&status,&change) || !(status & 1u) || (status & 8u)) { break; }
+            if (!(status & 16u) && (status & 2u) && (change & 16u)) { ready = true; break; }
+        }
+        if (!ready) { xhci_diagnostic("USB: hub port reset/disconnect timeout.\n"); continue; }
+        bool cleared = true;
+        for (unsigned int bit = 0; bit < 5; ++bit) {
+            if ((change & (1u << bit)) && !hub_feature(hub,p,16u+bit,false)) { cleared = false; break; }
+        }
+        if (!cleared) { continue; }
+        if ((status & 1536u) == 1536u || ((status & 1024u) && hub->speed != 3)) {
+            xhci_diagnostic("USB: impossible hub child speed.\n"); continue;
+        }
+        unsigned int speed = status & 512u ? 2u : status & 1024u ? 3u : 1u;
+        /* Hub wPortStatus encodes USB2 speed, not controller-specific PSIV. */
+        unsigned int speed_id = 0;
+        for (unsigned int id = 1; id < 16; ++id) { if (c->root_ports[hub->port].speeds[id] == speed) { speed_id = id; break; } }
+        if (speed_id) { attach(c,hub,p,speed,speed_id); }
+    }
+    irq_state flags = arch_irq_save();
+    if (hub->active && hub->hub_pending && !c->failed) { hub->hub_pending = false; submit_report(hub); }
+    arch_irq_restore(flags);
+}
+void xhci_topology_service(struct xhci_controller *c)
+{
+    irq_state service_flags=arch_irq_save();
+    if (c->servicing || c->storage_busy || c->failed) { arch_irq_restore(service_flags); return; }
+    c->servicing = true; c->topology_owner=thread_current_id()+1; arch_irq_restore(service_flags);
+    for (unsigned int i = 0; i < XHCI_DEVICES && !c->failed; ++i) {
+        if (c->devices[i].occupied && !c->devices[i].active) { detach(&c->devices[i]); }
+    }
+    for (unsigned int port = 1; port <= c->ports && !c->failed; ++port) {
+        uint32_t offset = c->op+0x400+(port-1)*16, value = xhci_read(c,offset);
+        struct xhci_root_port *root = &c->root_ports[port];
+        struct xhci_device *d = child(c,0,port);
+        bool connected = (value & 1u) != 0;
+        irq_state flags = arch_irq_save(); bool changed = root->changed; root->changed = false; arch_irq_restore(flags);
+        if (!connected || changed || (value & (1u << 17)) || (d && !(value & 2u))) {
+            if (d) { detach(d); if (d->occupied) { continue; } }
+            root->attempted = false;
+        }
+        root->connected = connected; root->enabled = (value & 2u) != 0;
+        root->speed_id = (uint8_t)((value >> 10) & 15u);
+        xhci_write(c,offset,(value & UINT32_C(0x0e000200)) | (value & UINT32_C(0x00fe0000)));
+        if (!connected || root->attempted) { continue; }
+        root->attempted = true;
+        if (!root->capability) { continue; }
+        if (!(value & 512u) && c->port_power_control) { xhci_write(c,offset,(value & UINT32_C(0x0e000200)) | 512u); xhci_delay(10); }
+        value = xhci_read(c,offset); if (!(value & 1u)) { continue; }
+        root->resetting = true;
+        xhci_write(c,offset,(value & UINT32_C(0x0e000200)) | 16u);
+        bool ready = false;
+        for (unsigned int n = 0; n < 100; ++n) {
+            value = xhci_read(c,offset);
+            if (!(value & 1u)) { break; }
+            if (!(value & 16u) && (value & 2u)) { ready = true; break; }
+            xhci_delay(1);
+        }
+        root->resetting = false; root->enabled = ready;
+        xhci_write(c,offset,(value & UINT32_C(0x0e000200)) | (value & UINT32_C(0x00fe0000)));
+        if (!ready) { xhci_diagnostic("USB: port reset/enable timeout or disconnect.\n"); continue; }
+        unsigned int id = (value >> 10) & 15u, speed = root->speeds[id]; root->speed_id = (uint8_t)id;
+        if (speed >= 1 && speed <= 4) { attach(c,0,port,speed,id); }
+    }
+    /* Parent slots precede children at initial attach. Two passes ensure nested
+     * hub discovery is bounded even when replug fills an earlier free object. */
+    for (unsigned int depth = 0; depth < USB_HUB_DEPTH && !c->failed; ++depth) {
+        for (unsigned int i = 0; i < XHCI_DEVICES && !c->failed; ++i) {
+            struct xhci_device *d = &c->devices[i];
+            if (d->occupied && d->active && d->hub && d->depth == depth) { hub_ports(d); }
+        }
+    }
+    service_flags=arch_irq_save(); c->servicing = false; c->topology_owner=0; arch_irq_restore(service_flags);
+}
 void xhci_ports(struct xhci_controller *c)
 {
+    /* Reserve reusable DMA capacity before the interactive PMM baseline.
+     * Detach returns objects to this pool after Disable Slot, never to PMM. */
+    for (unsigned int i = 0; i < XHCI_DEVICES; ++i) {
+        c->devices[i].controller = c;
+        if (!allocate_device(c,&c->devices[i])) { c->failed = true; return; }
+    }
     bool powered = false;
     if (c->port_power_control) {
         for (unsigned int port = 1; port <= c->ports; ++port) {
             uint32_t offset = c->op+0x400+(port-1)*16, value = xhci_read(c,offset);
-            if (!(value & 512)) {
-                xhci_write(c,offset,(value & UINT32_C(0x0e000200)) | 512); powered = true;
-            }
+            if (!(value & 512u)) { xhci_write(c,offset,(value & UINT32_C(0x0e000200)) | 512u); powered = true; }
         }
     }
-    if (powered) {
-        uint64_t deadline = kernel_ticks()+10;
-        for (unsigned int i = 0; i < 100000000u && kernel_ticks() < deadline; ++i) { __asm__ volatile ("pause" : : : "memory"); }
-    }
-    for (unsigned int port = 1; port <= c->ports && !c->failed; ++port) {
-        uint32_t offset = c->op+0x400+(port-1)*16, value = xhci_read(c,offset);
-        if (!(value & 1)) { continue; }
-        xhci_diagnostic("USB PHASE: connected root port.\n"); log_hex("USB root port: ",port);
-        if (c->port_major[port] == 3) { xhci_diagnostic("USB: SuperSpeed device deferred; boot keyboards use USB2 ports.\n"); continue; }
-        if (!(value & 512)) { xhci_write(c,offset,(value & UINT32_C(0x0e000200)) | 512); }
-        uint64_t settle = kernel_ticks()+10;
-        for (unsigned int i = 0; i < 100000000u && kernel_ticks() < settle; ++i) { __asm__ volatile ("pause" : : : "memory"); }
-        value = xhci_read(c,offset);
-        xhci_write(c,offset,(value & UINT32_C(0x0e000200)) | 16); /* PR */
-        if (!xhci_wait(c,offset,16,0,100) || !xhci_wait(c,offset,3,3,100)) { xhci_diagnostic("USB: port reset/enable timeout.\n"); continue; }
-        value = xhci_read(c,offset); unsigned int speed = (value >> 10) & 15;
-        log_hex("USB port speed ID: ",speed);
-        if (speed < 1 || speed > 3) { xhci_diagnostic("USB: unsupported root-port speed.\n"); continue; }
-        if (c->device_count == XHCI_DEVICES) { xhci_diagnostic("USB: device pool full.\n"); break; }
-        struct xhci_device *d = &c->devices[c->device_count++];
-        d->controller = c; d->port = port; d->speed = speed; d->speed_id = speed;
-        unsigned int first_page = c->page_count;
-        if (!enumerate_device(d)) {
-            xhci_diagnostic("USB: device rejected; shell continues.\n");
-            bool disabled = !d->slot;
-            if (d->slot && !c->failed) { disabled = xhci_command(c,0,(10u << 10) | (d->slot << 24),0); }
-            if (disabled && !c->failed) {
-                if (d->slot) { c->dcbaa[d->slot] = 0; }
-                xhci_dma_release_tail(c,first_page);
-            }
-        }
-    }
+    if (powered) { xhci_delay(10); }
+    xhci_topology_service(c);
 }
 static void emit(char c, void *context)
 {
     struct xhci_controller *controller = context;
     controller->first_input = true; keyboard_push(c);
 }
+bool xhci_retire_event(struct xhci_controller *c, const struct xhci_trb *e)
+{
+    unsigned int code = e->status >> 24, slot = e->control >> 24, endpoint = (e->control >> 16) & 31u;
+    if (code < 26 || code > 28 || ((e->control >> 10) & 63u) != 32 || (e->control & 4u)) { return false; }
+    for (unsigned int i = 0; i < XHCI_DEVICES; ++i) {
+        struct xhci_device *d = &c->devices[i];
+        if (!d->occupied || !d->retiring || d->slot != slot || endpoint != d->dci) { continue; }
+        uint64_t pointer = e->parameter & ~UINT64_C(15);
+        return pointer >= d->interrupt.physical && pointer < d->interrupt.physical+4096u;
+    }
+    return false;
+}
 void xhci_report_event(struct xhci_controller *c, const struct xhci_trb *e)
 {
+    if (c->failed) { return; }
     unsigned int slot = e->control >> 24, endpoint = (e->control >> 16) & 31;
     for (unsigned int i = 0; i < c->device_count; ++i) {
         struct xhci_device *d = &c->devices[i];
-        if (!d->active || d->slot != slot || d->dci != endpoint || (e->parameter & ~UINT64_C(15)) != d->report_trb) { continue; }
+        if (!d->occupied || d->slot != slot || d->dci != endpoint || (e->parameter & ~UINT64_C(15)) != d->report_trb) { continue; }
+        if (!d->active) { return; }
+        struct xhci_device *parent = d->parent;
+        for (unsigned int depth = 0; parent && depth < USB_HUB_DEPTH; ++depth) {
+            if (!parent->active) { d->suppressed = true; d->report_pending = true; return; }
+            parent = parent->parent;
+        }
+        if (!(xhci_read(c,c->op+0x400+(d->port-1)*16) & 1u)) { d->active = false; return; }
         unsigned int code = e->status >> 24, remaining = e->status & 0xffffff;
         if (code != 1 && code != 13) { ++c->errors; d->active = false; return; }
+        if (d->hub) {
+            unsigned int length = (d->hub_descriptor.ports+8u)/8u;
+            unsigned int bits = (d->hub_descriptor.ports+1u) % 8u;
+            if (remaining || (bits && (d->report[length-1] >> bits))) { ++c->errors; d->active = false; return; }
+            unsigned int bitmap = d->report[0] | (length == 2 ? (unsigned int)d->report[1] << 8 : 0);
+            for (unsigned int i = 0; i < XHCI_DEVICES; ++i) {
+                struct xhci_device *descendant = &c->devices[i], *ancestor = descendant;
+                for (unsigned int depth = 0; ancestor && depth < USB_HUB_DEPTH; ++depth) {
+                    if (ancestor->parent == d && ((bitmap & 1u) || (bitmap & (1u << ancestor->parent_port)))) {
+                        descendant->suppressed = true; break;
+                    }
+                    ancestor = ancestor->parent;
+                }
+            }
+            d->hub_pending = true; /* Rearm only after worker clears port changes. */
+            return;
+        }
+        if (d->suppressed) { d->report_pending = true; return; }
         if (!remaining && hid_keyboard_report(&d->keyboard,d->report,8,emit,c)) { if (!c->reports) { xhci_diagnostic("USB PHASE: first HID report.\n"); } ++c->reports; }
         else { ++c->errors; }
         submit_report(d); return;

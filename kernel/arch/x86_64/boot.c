@@ -199,6 +199,11 @@ _Noreturn void kernel_main(void);
 _Noreturn void seyrix_entry(void)
 {
     arch_disable_interrupts();
+#if SEYRIX_EARLY_FB
+    if (LIMINE_BASE_REVISION_SUPPORTED) {
+        framebuffer_probe_start(framebuffer_request.response,hhdm_request.response ? hhdm_request.response->offset : 0,memory_request.response);
+    }
+#endif
     (void)arch_serial_init();
     if (!LIMINE_BASE_REVISION_SUPPORTED) {
         kernel_panic("Limine base revision 3 unsupported");

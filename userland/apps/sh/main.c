@@ -33,6 +33,18 @@ static void info(const char *path)
     (void)print(path); (void)print(" file bytes: "); print_integer(size); (void)putchar('\n');
     (void)close(fd);
 }
+static void checksum(const char *path)
+{
+    int64_t fd=open(path),n; static unsigned char buffer[4096]; uint64_t hash=UINT64_C(14695981039346656037),bytes=0;
+    if (fd<0) { error("Cannot open file.\n"); return; }
+    while ((n=read(fd,buffer,sizeof(buffer)))>0) {
+        for (int64_t i=0;i<n;++i) { hash^=buffer[i]; hash*=UINT64_C(1099511628211); } bytes+=(uint64_t)n;
+    }
+    (void)close(fd); if (n<0) { error("Checksum read failed.\n"); return; }
+    char hex[17]; const char digits[]="0123456789abcdef";
+    for (unsigned int i=0;i<16;++i) { hex[15-i]=digits[hash&15]; hash>>=4; } hex[16]=0;
+    (void)print("FNV1a64 "); (void)print(hex); (void)print(" bytes "); print_integer((int64_t)bytes); (void)putchar('\n');
+}
 int main(void)
 {
     (void)puts("Seyrix\n\nWelcome to Seyrix\nType 'help' for available commands.\n");
@@ -58,14 +70,26 @@ int main(void)
         if (bad) { error("Too many arguments.\n"); continue; }
         if (!argc) { continue; }
         if (!strcmp(args[0],"exit")) { return 0; }
-        if (!strcmp(args[0],"help")) { (void)puts("help clear echo pwd ls cat info exit; hello filetest"); }
+        if (!strcmp(args[0],"help")) { (void)puts("help clear echo pwd ls cat info stat checksum mount umount exit; hello filetest; storage [readtest|ahci]"); }
+        else if (!strcmp(args[0],"mount")) {
+            if (argc!=3) { error("Usage: mount device /\n"); }
+            else { int64_t r=mount(args[1],args[2]); if (r) { (void)print("Mount failed: "); print_integer(r); (void)putchar('\n'); } else { (void)puts("Mounted FAT32 read-only."); } }
+        }
+        else if (!strcmp(args[0],"umount")) { if (unmount()) { error("Unmount failed.\n"); } else { (void)puts("Initramfs root restored."); } }
+        else if (!strcmp(args[0],"checksum")) { if (argc==2) { checksum(args[1]); } else { error("Usage: checksum /file\n"); } }
+        else if (!strcmp(args[0],"storage")) {
+            if (argc==1) { (void)storage_info(); }
+            else if (argc==2 && !strcmp(args[1],"readtest")) { (void)storage_readtest(); }
+            else if (argc==2 && !strcmp(args[1],"ahci")) { (void)storage_ahci(); }
+            else { (void)puts("Usage: storage [readtest|ahci]"); }
+        }
         else if (!strcmp(args[0],"clear")) { (void)clear(); }
         else if (!strcmp(args[0],"pwd")) { (void)puts("/"); }
         else if (!strcmp(args[0],"echo")) {
             for (size_t i=1;i<argc;++i) { if (i>1) { (void)putchar(' '); } (void)print(args[i]); }
             (void)putchar('\n');
         } else if (!strcmp(args[0],"ls")) { list(argc>1 ? args[1] : "/",0); }
-        else if (!strcmp(args[0],"info")) { info(argc>1 ? args[1] : "/"); }
+        else if (!strcmp(args[0],"info") || !strcmp(args[0],"stat")) { info(argc>1 ? args[1] : "/"); }
         else if (!strcmp(args[0],"cat")) { if (argc<2) { error("Usage: cat /path\n"); } else { for (size_t i=1;i<argc;++i) { cat(args[i]); } } }
         else {
             char path[128]; const char *name=args[0]; size_t n=strlen(name);

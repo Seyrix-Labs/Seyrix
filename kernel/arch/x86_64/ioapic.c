@@ -9,20 +9,32 @@ static struct ioapic_info chips[ACPI_MAX_IOAPICS];
 static unsigned int chip_count;
 static bool ready, quarantined;
 static struct { const void *owner; unsigned int vector; bool published; } routes[ACPI_MAX_IOAPICS][IOAPIC_MAX_ENTRIES];
+#if !SEYRIX_IOAPIC_HOST
 static uint64_t window(unsigned int chip)
 {
     return IOAPIC_VA+(uint64_t)chip*4096+(chips[chip].address & 4095);
 }
+#endif
 static uint32_t read_reg(unsigned int chip, unsigned int reg)
 {
+#if SEYRIX_IOAPIC_HOST
+    extern uint32_t ioapic_host_read(unsigned int chip, unsigned int reg);
+    return ioapic_host_read(chip,reg);
+#else
     *(volatile uint32_t *)window(chip) = reg;
     return *(volatile uint32_t *)(window(chip)+16);
+#endif
 }
 static void write_reg(unsigned int chip, unsigned int reg, uint32_t value)
 {
+#if SEYRIX_IOAPIC_HOST
+    extern void ioapic_host_write(unsigned int chip, unsigned int reg, uint32_t value);
+    ioapic_host_write(chip,reg,value);
+#else
     *(volatile uint32_t *)window(chip) = reg;
     *(volatile uint32_t *)(window(chip)+16) = value;
     (void)read_reg(chip,reg);
+#endif
 }
 bool ioapic_init(void)
 {
@@ -131,4 +143,92 @@ bool ioapic_release(uint32_t gsi, const void *owner)
     ok = routes[chip][entry].published ? irq_remove(vector,owner) : irq_release_vector(vector,owner);
     if (ok) { routes[chip][entry].owner = 0; }
     arch_irq_restore(flags); return ok;
+}
+
+#define SHARED_GROUPS 32u
+#define SHARED_HANDLERS 8u
+#define UNCLAIMED_LIMIT 1024u
+struct shared_member { const void *owner; irq_claim_handler handler; void *context; bool enabled; };
+struct shared_group {
+    uint32_t gsi; unsigned int vector, streak, diagnostics;
+    bool active, low, level, published, quarantined, storm;
+    uint64_t total, claimed, unclaimed;
+    struct shared_member members[SHARED_HANDLERS];
+};
+static struct shared_group shared[SHARED_GROUPS];
+static void shared_dispatch(void *context)
+{
+    struct shared_group *g=context; bool claimed=false; ++g->total;
+    for (unsigned int i=0;i<SHARED_HANDLERS;++i) {
+        struct shared_member *m=&g->members[i];
+        if (m->owner && m->enabled) { claimed=m->handler(m->context) || claimed; }
+    }
+    if (claimed) { ++g->claimed; g->streak=0; }
+    else {
+        ++g->unclaimed; ++g->streak;
+        if (g->diagnostics<4 && (g->streak==1 || g->streak==16 || g->streak==256 || g->streak==UNCLAIMED_LIMIT)) {
+            ++g->diagnostics; log_hex("PCI INTx unclaimed GSI: ",g->gsi); log_hex("PCI INTx unclaimed streak: ",g->streak);
+        }
+        if (g->streak>=UNCLAIMED_LIMIT) {
+            unsigned int chip,entry;
+            if (ioapic_find_gsi(chips,chip_count,g->gsi,&chip,&entry)) {
+                unsigned int reg=0x10+entry*2; write_reg(chip,reg,read_reg(chip,reg)|(1u<<16)); g->storm=true;
+            }
+        }
+    }
+}
+static struct shared_group *shared_find(uint32_t gsi)
+{
+    for (unsigned int i=0;i<SHARED_GROUPS;++i) { if (shared[i].active && shared[i].gsi==gsi) { return &shared[i]; } } return 0;
+}
+bool ioapic_request_shared(uint32_t gsi,bool low,bool level,const void *owner,irq_claim_handler handler,void *context,unsigned int *vector)
+{
+    if (!owner || !handler || !vector || !level || irq_in_dispatch() || !ioapic_init()) { return false; }
+    irq_state flags=arch_irq_save(); struct shared_group *g=shared_find(gsi);
+    if (g && (g->low!=low || g->level!=level)) { arch_irq_restore(flags); return false; }
+    if (!g) {
+        for (unsigned int i=0;i<SHARED_GROUPS;++i) { if (!shared[i].active && !shared[i].quarantined) { g=&shared[i]; break; } }
+        if (!g) { arch_irq_restore(flags); return false; }
+        *g=(struct shared_group){.gsi=gsi,.low=low,.level=level};
+        if (!ioapic_request(gsi,low,level,g,shared_dispatch,g,&g->vector)) { arch_irq_restore(flags); return false; }
+        g->active=true;
+    }
+    struct shared_member *slot=0;
+    for (unsigned int i=0;i<SHARED_HANDLERS;++i) {
+        if (g->members[i].owner==owner) { arch_irq_restore(flags); return false; }
+        if (!g->members[i].owner && !slot) { slot=&g->members[i]; }
+    }
+    if (!slot) { arch_irq_restore(flags); return false; }
+    *slot=(struct shared_member){.owner=owner,.handler=handler,.context=context}; *vector=g->vector;
+    arch_irq_restore(flags); return true;
+}
+bool ioapic_shared_mask(uint32_t gsi,const void *owner,bool masked)
+{
+    if (!owner || irq_in_dispatch()) { return false; } irq_state flags=arch_irq_save(); struct shared_group *g=shared_find(gsi);
+    if (!g) { arch_irq_restore(flags); return false; } struct shared_member *m=0;
+    for (unsigned int i=0;i<SHARED_HANDLERS;++i) { if (g->members[i].owner==owner) { m=&g->members[i]; } }
+    if (!m) { arch_irq_restore(flags); return false; }
+    bool before=m->enabled; m->enabled=!masked; bool enabled=false;
+    for (unsigned int i=0;i<SHARED_HANDLERS;++i) { enabled=enabled || g->members[i].enabled; }
+    bool ok=ioapic_set_mask(gsi,g,!enabled || (g->storm && masked));
+    if (!ok) { m->enabled=before; } else if (enabled && !masked) { g->published=true; g->storm=false; g->streak=0; }
+    arch_irq_restore(flags); return ok;
+}
+bool ioapic_shared_release(uint32_t gsi,const void *owner)
+{
+    if (!owner || irq_in_dispatch()) { return false; } irq_state flags=arch_irq_save(); struct shared_group *g=shared_find(gsi);
+    if (!g || !ioapic_shared_mask(gsi,owner,true)) { arch_irq_restore(flags); return false; }
+    struct shared_member *m=0; unsigned int count=0;
+    for (unsigned int i=0;i<SHARED_HANDLERS;++i) { if (g->members[i].owner) { ++count; } if (g->members[i].owner==owner) { m=&g->members[i]; } }
+    if (count==1 && !ioapic_release(gsi,g)) { arch_irq_restore(flags); return false; }
+    *m=(struct shared_member){0}; if (count==1) { g->active=false; g->quarantined=g->published; }
+    arch_irq_restore(flags); return true;
+}
+bool ioapic_shared_accounting(uint32_t gsi,struct ioapic_shared_stats *out)
+{
+    if (!out) { return false; } irq_state flags=arch_irq_save(); struct shared_group *g=shared_find(gsi);
+    if (!g) { arch_irq_restore(flags); return false; }
+    *out=(struct ioapic_shared_stats){.total=g->total,.claimed=g->claimed,.unclaimed=g->unclaimed,.eois=irq_ack_count(g->vector),.storm_masked=g->storm};
+    for (unsigned int i=0;i<SHARED_HANDLERS;++i) { if (g->members[i].owner) { ++out->handlers; } if (g->members[i].enabled) { ++out->enabled; } }
+    arch_irq_restore(flags); return true;
 }

@@ -17,7 +17,22 @@ arch_halt:
 .global arch_load_gdt
 .type arch_load_gdt, @function
 arch_load_gdt:
+    /* Entry RSP is 8 mod 16; save RDI to align each C call. */
+#if SEYRIX_EARLY_FB && SEYRIX_DESCRIPTOR_STOP
+    pushq %rdi
+    movl $3, %edi
+    call framebuffer_descriptor_checkpoint
+    popq %rdi
+#endif
     lgdt (%rdi)
+#if SEYRIX_EARLY_FB && SEYRIX_DESCRIPTOR_STOP
+    pushq %rdi
+    movl $4, %edi
+    call framebuffer_descriptor_checkpoint
+    movl $5, %edi
+    call framebuffer_descriptor_checkpoint
+    popq %rdi
+#endif
     pushq $8
     leaq 2f(%rip), %rax
     pushq %rax
@@ -30,6 +45,12 @@ arch_load_gdt:
     xor %eax, %eax
     movw %ax, %fs
     movw %ax, %gs
+#if SEYRIX_EARLY_FB && SEYRIX_DESCRIPTOR_STOP
+    pushq %rdi
+    movl $6, %edi
+    call framebuffer_descriptor_checkpoint
+    popq %rdi
+#endif
     ret
 .size arch_load_gdt, .-arch_load_gdt
 

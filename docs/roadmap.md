@@ -33,13 +33,23 @@ Phase 5C — implemented: one framebuffer TTY, PS/2 IRQ input, canonical stdin, 
 
 Phase 6A — USB keyboard implementation and automated verification delivered:
 PCI discovery, xHCI DMA/rings/INTx, USB2 root-device enumeration, HID Boot
-keyboard and shared TTY input. Physical hardware acceptance remains pending.
-See phase6a-report.md. USB mouse and mass storage are explicitly deferred.
+keyboard and shared TTY input. Physical hardware acceptance was confirmed by the project owner.
+See phase6a-report.md. USB mouse remains deferred; read-only BOT storage is
+implemented in Phase7C.2 (see phase7c2-usb-storage-report.md).
 
 Broader Phase 6 — planned: POSIX semantics, dynamic loading, IPC/signals, sockets,
 expanded device/input/audio support and software ports.
 
-Phase 7 — planned: graphics/windowing, desktop, package management/repositories.
+Phase 7A — kernel/platform storage completion: generic block devices, NVMe
+controller/namespace discovery, interrupt-driven read-only block access and
+validated GPT partition devices. See phase7a-report.md for measured acceptance.
+Writable filesystems, GUI, mouse, networking, audio and SMP remain deferred.
+
+Phase 7C.1 adds read-only AHCI/SATA controllers to the existing block/GPT/VFS
+stack, with IRQ completion, DMA ownership/quarantine, and BIOS/UEFI host/guest
+validation. Physical SATA acceptance remains pending. See
+[the AHCI report](phase7c1-ahci-report.md).
+Desktop/windowing follows kernel/platform completion under a separately scoped phase.
 
 Phase 8 — planned: evidence-driven Wine feasibility and user-space port.
 
@@ -51,8 +61,11 @@ IRQ-driven legacy keyboard, reserved stdio, write, opendir/readdir, spawn/wait,
 minimal libc/CRT and /bin/sh. Broader Phase 6 remains deferred; only the separately
 authorized Phase6A USB keyboard scope is being implemented.
 
-Phase6B — in progress. Phase6B.1 delivers real-boot ACPI mapping/validation and BSP
-LAPIC/IOAPIC/vector foundations. Phase6B.2 adds generic PCI config/ECAM and MSI/MSI-X allocation, with acceptance status in phase6b2-report.md. Modern PCI INTx routing remains Phase6B.3; broader xHCI portability and hubs remain deferred.
-See phase6b1-report.md and phase6b-report.md for verification and stop boundaries.
+Phase6B.1–6B.4 — delivered platform foundations: real-boot ACPI mapping and BSP
+LAPIC/IOAPIC vectors, generic PCI config/ECAM/MSI/MSI-X, ACPI PCI INTx routing,
+xHCI portability, bounded USB2 hubs and keyboard hotplug. See phase6b1-report.md,
+phase6b2-report.md, phase6b3-report.md and phase6b4-report.md for verification and
+limits. Broader Phase 6 subsystems remain deferred while kernel/platform storage
+completion proceeds in Phase 7A.
 
 

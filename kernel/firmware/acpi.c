@@ -134,7 +134,7 @@ bool acpi_discover(uint64_t physical, acpi_map map, void *context, struct acpi_p
         (length-36)/stride > 256) { return false; }
     struct acpi_platform result = {0}; result.used_xsdt = xsdt;
     result.rsdp_address = physical; result.root_address = root;
-    uint64_t seen[256]; unsigned int count = 0;
+    uint64_t seen[256]; unsigned int count = 0; bool found_fadt=false;
     for (size_t at = 36; at < length; at += stride) {
         uint64_t child = xsdt ? u64(p+at) : u32(p+at);
         if (child == root || child == physical) { return false; }
@@ -144,6 +144,15 @@ bool acpi_discover(uint64_t physical, acpi_map map, void *context, struct acpi_p
         if (!t) { return false; }
         if (signature(t,"APIC",4) && !acpi_parse_madt(t,child_length,&result)) { return false; }
         if (signature(t,"MCFG",4) && !acpi_parse_mcfg(t,child_length,&result)) { return false; }
+        if (signature(t,"SSDT",4)) {
+            if (result.ssdt_count==16) { return false; }
+            result.ssdt_addresses[result.ssdt_count++]=child;
+        }
+        if (signature(t,"FACP",4)) {
+            if (child_length<44 || found_fadt) { return false; } found_fadt=true;
+            result.dsdt_address=u32(t+40);
+            if (child_length>=148 && u64(t+140)) { result.dsdt_address=u64(t+140); }
+        }
     }
     *out = result; return true;
 }

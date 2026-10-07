@@ -109,3 +109,41 @@ segment-zero mechanism-1 fallback), bounded bridge/multifunction enumeration,
 BAR mappings, defensive conventional capabilities and opaque PCI IRQ handles.
 xHCI consumes PCI services and retains USB events/rings. See pci.md,
 pci-ecam.md and pci-interrupts.md. Modern PCI INTx routing remains unimplemented.
+
+## Phase 6B.3 PCI INTx routing
+
+Boot discovers FADT-linked DSDT and root-linked SSDTs, checks and copies bounded
+AML, and caches root bridges and PCI routing tables before unmapping firmware.
+The evaluator is restricted to PCI routing values and a safe private `_PIC`
+store; it has no hardware operation-region or link-programming facility.
+PCI IRQ setup still tries MSI-X and MSI first, then resolves Interrupt Pin
+through ACPI and bridge ancestry to IOAPIC. Drivers use the same generic handle.
+Shared level GSIs have bounded claimed dispatch, one LAPIC EOI per sequence,
+owner-specific gating and safe last-owner quarantine. PIC/PIT/PS2 remain intact.
+See [AML subset](acpi-aml.md), [PCI routing](pci-routing.md) and
+[Phase 6B.3 evidence](phase6b3-report.md). No full AML interpreter, ACPI power
+management, SMP, IOMMU, interrupt remapping or unrelated device subsystem is added.
+
+## Phase 6B.4 USB topology
+
+Each xHCI controller owns protocol-aware root records and eight reusable device
+objects. Parent/port ownership, bounded route strings and inherited TT ancestry
+link hubs to keyboard children. Command and EP0 operations are serialized in boot
+or the single deferred USB worker. ISRs consume events and keyboard reports; a hub
+bitmap remains disarmed until deferred port work clears it. A separate sleeping
+kernel worker scans topology every 250ms, leaving the TTY keyboard worker independent.
+PIT wakes that worker through `usb_topology_tick`; no hub request runs in timer/USB IRQ.
+The worker stack and static DMA pools are included in PMM accounting. Confirmed
+Disable Slot permits object reuse; uncertain retirement quarantines object and DMA.
+USB mouse remains deferred until desktop/windowing; no unrelated Phase 6 subsystem
+is introduced.
+
+Phase 7A storage uses generic PCI discovery and interrupt allocation, NVMe admin
+and one I/O queue pair per controller, a generic block registry and validated GPT
+partition children. Reads sleep until interrupt completion or a timer timeout;
+internal contiguous DMA bounce buffers avoid publishing caller page layouts.
+DMA ownership remains with each controller until RDY clears and its IRQ handle
+is released. Uncertain ownership quarantines memory. The dedicated storage boot
+checks exact PMM recovery including retained architecture page tables. The normal
+userspace root remains the read-only initramfs. See storage.md, block.md, nvme.md
+and gpt.md; writes, AHCI and desktop work are outside this phase.

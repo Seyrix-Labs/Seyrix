@@ -3,10 +3,18 @@
 #include <seyrix/xhci.h>
 #include <seyrix/irq.h>
 #include <seyrix/usb.h>
+#include <seyrix/usb_storage.h>
 #include <seyrix/pci_mapping.h>
 #define XHCI_DEVICES 8u
 #define XHCI_DMA_PAGES 128u
 struct xhci_controller;
+struct xhci_root_port {
+    uint32_t capability;
+    uint8_t major, minor, slot_type, speed_id;
+    uint8_t speeds[16];
+    bool connected, enabled, resetting, attempted;
+    volatile bool changed;
+};
 struct xhci_device {
     struct xhci_controller *controller;
     unsigned int slot, port, speed, speed_id, dci;
@@ -16,14 +24,27 @@ struct xhci_device {
     struct xhci_ring control, interrupt;
     struct hid_keyboard keyboard;
     struct usb_keyboard_interface interface;
+    struct usb_storage_interface storage_interface;
+    struct usb_bot bot;
+    struct block_device *block;
+    struct xhci_ring bulk_out;
+    bool storage, storage_retired;
     uint64_t report_trb;
     bool active;
+    bool occupied, hub, quarantined, multi_tt, hub_pending, suppressed, report_pending, retiring;
+    struct xhci_device *parent;
+    unsigned int parent_port, depth, tt_slot, tt_port;
+    uint32_t route;
+    uint64_t dma[6];
+    struct usb_hub_descriptor hub_descriptor;
+    uint16_t hub_attempted;
 };
 struct xhci_request {
     uint64_t expected, data, setup;
     unsigned int slot, endpoint;
     volatile unsigned int code, result_slot, remaining;
     volatile bool done;
+    bool stop_command;
 };
 struct xhci_controller {
     struct pci_device pci;
@@ -45,6 +66,11 @@ struct xhci_controller {
     struct xhci_request request;
     struct xhci_device devices[XHCI_DEVICES];
     uint8_t port_major[256];
+    struct xhci_root_port root_ports[256];
+    bool servicing, topology_ready, dma64;
+    bool storage_busy;
+    uint64_t topology_owner;
+    uint64_t next_poll;
     uint64_t interrupts, reports, unexpected, errors;
 };
 uint32_t xhci_read(struct xhci_controller *c, uint32_t offset);
@@ -57,8 +83,11 @@ bool xhci_wait(struct xhci_controller *c, uint32_t offset, uint32_t mask, uint32
 void xhci_doorbell(struct xhci_controller *c, unsigned int slot, unsigned int endpoint);
 bool xhci_command(struct xhci_controller *c, uint64_t parameter, uint32_t control, unsigned int *slot);
 bool xhci_request_wait(struct xhci_controller *c);
+void xhci_delay(unsigned int ticks);
 void xhci_ports(struct xhci_controller *c);
+void xhci_topology_service(struct xhci_controller *c);
 void xhci_report_event(struct xhci_controller *c, const struct xhci_trb *event);
+bool xhci_retire_event(struct xhci_controller *c, const struct xhci_trb *event);
 bool xhci_irq_probe(struct xhci_controller *c);
 bool xhci_irq_setup(struct xhci_controller *c, unsigned int index, irq_handler handler);
 bool xhci_irq_enable(struct xhci_controller *c);

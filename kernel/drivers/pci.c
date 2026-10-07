@@ -2,6 +2,7 @@
 #include <seyrix/sync.h>
 #include <seyrix/panic.h>
 #include <seyrix/log.h>
+#include <seyrix/pci_routing.h>
 void pci_command(struct pci_device d, uint16_t command)
 {
     /* Upper half is status/W1C: never echo it in a command write. */
@@ -56,16 +57,26 @@ static bool scan_bus(uint16_t segment, uint8_t bus, bool seen[256], pci_visit vi
 void pci_enumerate(pci_visit visit, void *context)
 {
     if (!visit) { return; }
-    bool seen[ACPI_MAX_ECAM+1][256]={{0}};
-    uint16_t segments[ACPI_MAX_ECAM+1]={0}; unsigned int segment_count=1;
+    bool seen[ACPI_MAX_ECAM+ACPI_MAX_ROOTS+1][256]={{0}};
+    uint16_t segments[ACPI_MAX_ECAM+ACPI_MAX_ROOTS+1]={0}; unsigned int segment_count=1;
     if (!scan_bus(0,0,seen[0],visit,context)) { return; }
+    const struct acpi_pci_root *roots; unsigned int root_count=acpi_pci_roots(&roots);
+    for (unsigned int i=0;i<root_count;++i) {
+#if SEYRIX_PCI_LEGACY
+        if (roots[i].segment) { continue; }
+#endif
+        unsigned int index=0;
+        while (index<segment_count && segments[index]!=roots[i].segment) { ++index; }
+        if (index==segment_count) { segments[segment_count++]=roots[i].segment; }
+        if (!scan_bus(roots[i].segment,roots[i].first_bus,seen[index],visit,context)) { return; }
+    }
 #if !SEYRIX_PCI_LEGACY
     const struct acpi_platform *p=acpi_get_platform();
     if (p) { for (unsigned int i=0;i<p->ecam_count;++i) {
         unsigned int index=0;
         while (index<segment_count && segments[index]!=p->ecam[i].segment) { ++index; }
         if (index==segment_count) {
-            if (segment_count==ACPI_MAX_ECAM+1) { return; }
+            if (segment_count==ACPI_MAX_ECAM+ACPI_MAX_ROOTS+1) { return; }
             segments[segment_count++]=p->ecam[i].segment;
         }
         /* An MCFG allocation explicitly permits access across its bus range. */

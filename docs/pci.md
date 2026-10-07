@@ -17,8 +17,9 @@ Enumeration begins at segment-zero bus zero, follows configured PCI bridges usin
 a bounded 256-bus queue and visited set, and scans firmware-declared MCFG bus
 ranges. It does not scan all 256 legacy buses indiscriminately. Function zero's
 multifunction flag controls functions 1-7, and vendor ID FFFF marks absence.
-Segments remain distinct. The legacy fallback does not infer additional root
-buses from ACPI AML; those require a later host-bridge discovery facility.
+Segments remain distinct. Phase6B.3 also starts enumeration at validated ACPI
+root bus numbers, including segment-zero roots without MCFG. Nonzero segments
+still require ECAM configuration access.
 
 BAR metadata distinguishes I/O, 32-bit MMIO, 64-bit MMIO and prefetchability.
 `pci_get_bar`/`pci_mmio_bar` size assigned BARs with IF disabled and decoding/mastering
@@ -39,4 +40,5 @@ disjoint capabilities is legal; a backward cycle is rejected. Known MSI layouts
 are bounded through mask/pending fields. Extended PCIe capabilities are deferred.
 
 Interrupt programming belongs to [generic PCI IRQ services](pci-interrupts.md),
-not device drivers. Modern ACPI PCI INTx routing is explicitly outside Phase6B.2.
+not device drivers. Phase6B.3 adds [ACPI PCI INTx routing](pci-routing.md), bounded
+AML root/link discovery, bridge swizzling and shared IOAPIC level routes.

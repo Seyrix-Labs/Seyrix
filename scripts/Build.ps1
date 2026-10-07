@@ -1,11 +1,17 @@
-param([switch]$PanicTest, [switch]$Regression, [switch]$UsbPoll, [switch]$Phase6B1, [switch]$Phase6B2, [switch]$PciLegacy, [switch]$PciIrqDeliveryTest,
+param([ValidateRange(0,8)][int]$ConsoleVisibility=0, [ValidateRange(0,24)][int]$StartupCheckpoint=0, [ValidateRange(0,20)][int]$DescriptorCheckpoint=0, [switch]$EarlyFramebufferDiagnostic, [ValidateRange(0,11)][int]$BootCheckpoint=11, [switch]$NvmeDiagnostic, [switch]$DisableNvme, [switch]$PanicTest, [switch]$Regression, [switch]$UsbPoll, [switch]$Phase6B1, [switch]$Phase6B2, [switch]$Phase7A, [switch]$PciLegacy, [switch]$PciIrqDeliveryTest,
     [ValidateSet('None','Bar','Reset','Cnr','Capability','CommandError','CompletionTimeout')]
     [string]$UsbFault='None',
+    [ValidateSet('Default','MSI','INTx')][string]$NvmeIrq='Default',
+    [ValidateSet('Default','MSI','INTx')][string]$AhciIrq='Default',
+    [switch]$Phase7C1,
     [ValidateSet('Normal', 'Divide', 'InvalidOpcode', 'PageFault', 'Guard', 'MissingResponse', 'MalformedResponse', 'Memory', 'StackOverflow', 'WriteProtect', 'NoExecute', 'Timer', 'Unrouted')]
     [string]$Test = 'Normal')
 . "$PSScriptRoot/Common.ps1"
+if ($DescriptorCheckpoint -and (!$EarlyFramebufferDiagnostic -or $BootCheckpoint -ne 0)) { throw "DescriptorCheckpoint requires EarlyFramebufferDiagnostic and BootCheckpoint 0." }
+if ($StartupCheckpoint -and (!$EarlyFramebufferDiagnostic -or $BootCheckpoint -ne 0 -or $DescriptorCheckpoint -or !$DisableNvme -or $NvmeDiagnostic -or $Regression -or $Phase7A -or $Phase6B1 -or $Phase6B2 -or $PanicTest -or $Test -ne 'Normal')) { throw 'StartupCheckpoint requires EarlyFramebufferDiagnostic, BootCheckpoint 0, DisableNvme and the normal startup path.' }
 # A failed build must leave no usable stale deliverable.
-foreach ($name in @('seyrix-kernel.elf','libseyrix.o','hello.elf','abihello.elf','filetest.elf','sh.elf','ttytest.elf','ttyfault.elf','ttyprogress.elf','initramfs.sxr','seyrix.iso')) {
+if ($ConsoleVisibility -and ($EarlyFramebufferDiagnostic -or $StartupCheckpoint -or $DescriptorCheckpoint -or !$DisableNvme -or $NvmeDiagnostic -or $Regression -or $Phase7A -or $Phase6B1 -or $Phase6B2 -or $PanicTest -or $Test -ne 'Normal')) { throw 'ConsoleVisibility requires DisableNvme and ordinary startup without early fills, startup checkpoints or alternate test modes.' }
+foreach ($name in @('seyrix-kernel.elf','libseyrix.o','hello.elf','abihello.elf','filetest.elf','fatfiletest.elf','sh.elf','ttytest.elf','ttyfault.elf','ttyprogress.elf','initramfs.sxr','seyrix.iso')) {
     $outputPath = Join-Path $script:Build $name
     if (Test-Path -LiteralPath $outputPath) { Remove-Item -LiteralPath $outputPath -Force }
 }
@@ -20,12 +26,15 @@ $sources = @('kernel/arch/x86_64/boot.c', 'kernel/arch/x86_64/serial.c',
     'kernel/interrupts/exceptions.c', 'kernel/interrupts/irq.c', 'kernel/interrupts/irq_test.c',
     'kernel/arch/x86_64/irq_state.c', 'kernel/arch/x86_64/pic.c', 'kernel/arch/x86_64/pit.c', 'kernel/arch/x86_64/context.S', 'kernel/scheduler/scheduler.c', 'kernel/process/process.c', 'kernel/arch/x86_64/user.S')
 $sources += @('kernel/arch/x86_64/syscall.c', 'kernel/arch/x86_64/syscall.S', 'kernel/syscall/syscall.c', 'kernel/memory/usercopy.c', 'kernel/process/elf.c')
-$sources += @('kernel/fs/vfs.c', 'kernel/fs/initramfs.c', 'kernel/fs/fs_test.c', 'kernel/process/fd.c', 'kernel/syscall/file_syscalls.c')
+$sources += @('kernel/fs/vfs.c', 'kernel/fs/fat32.c', 'kernel/fs/io.c', 'kernel/fs/initramfs.c', 'kernel/fs/fs_test.c', 'kernel/process/fd.c', 'kernel/syscall/file_syscalls.c')
 $testMode = @('Normal', 'Divide', 'InvalidOpcode', 'PageFault', 'Guard', 'MissingResponse', 'MalformedResponse', 'Memory', 'StackOverflow', 'WriteProtect', 'NoExecute', 'Timer', 'Unrouted').IndexOf($Test)
 $sources += @('kernel/drivers/framebuffer.c','kernel/drivers/tty.c','kernel/drivers/keyboard.c','kernel/drivers/ps2_keyboard.c','kernel/syscall/tty_syscalls.c','kernel/syscall/process_syscalls.c')
 $sources += @('kernel/arch/x86_64/lapic.c','kernel/arch/x86_64/pci.c','kernel/drivers/pci.c','kernel/drivers/pci_irq.c','kernel/drivers/pci_mapping.c','kernel/drivers/phase6b2_test.c','kernel/drivers/usb/usb.c','kernel/drivers/usb/xhci_irq.c','kernel/drivers/usb/xhci.c','kernel/drivers/usb/xhci_ring.c','kernel/drivers/usb/xhci_device.c','kernel/drivers/usb/hid_keyboard.c')
-$sources += @('kernel/firmware/acpi.c','kernel/firmware/acpi_boot.c')
+$sources += @('kernel/firmware/acpi.c','kernel/firmware/acpi_boot.c','kernel/firmware/acpi_routing.c','kernel/drivers/pci_routing.c')
 $sources += @('kernel/arch/x86_64/ioapic.c','kernel/arch/x86_64/physical.c','kernel/interrupts/ioapic_model.c','kernel/interrupts/phase6b1_test.c')
+$sources += @('kernel/memory/dma.c','kernel/drivers/block.c','kernel/drivers/gpt.c','kernel/drivers/nvme_model.c','kernel/drivers/nvme.c','kernel/drivers/storage_test.c')
+$sources += @('kernel/drivers/ahci_model.c','kernel/drivers/ahci.c','kernel/drivers/storage.c')
+$sources += @('kernel/drivers/usb/usb_storage.c')
 if ($PanicTest -and $Test -ne 'Normal') { throw 'PanicTest cannot be combined with another test mode.' }
 $flags = @('--target=x86_64-unknown-none-elf', '-ffreestanding', '-fno-stack-protector',
     '-fno-pic', '-fno-pie', '-mno-red-zone', '-mcmodel=kernel', '-mgeneral-regs-only',
@@ -37,6 +46,11 @@ foreach ($source in $sources) {
     if ($source.EndsWith('.c')) { $arguments += @('-std=c17', '-Wall', '-Wextra', '-Werror', '-Wpedantic') }
     if ($PanicTest) { $arguments += '-DSEYRIX_TEST_PANIC=1' }
     $arguments += "-DSEYRIX_TEST_MODE=$testMode"
+    $arguments += "-DSEYRIX_EARLY_FB=$([int]$EarlyFramebufferDiagnostic.IsPresent)"
+    $arguments += "-DSEYRIX_BOOT_STOP=$BootCheckpoint"
+    $arguments += "-DSEYRIX_DESCRIPTOR_STOP=$DescriptorCheckpoint"
+    $arguments += "-DSEYRIX_STARTUP_STOP=$StartupCheckpoint"
+    $arguments += "-DSEYRIX_CONSOLE_VISIBILITY=$ConsoleVisibility"
     $usbFaultMode = @('None','Bar','Reset','Cnr','Capability','CommandError','CompletionTimeout').IndexOf($UsbFault)
     $arguments += "-DSEYRIX_USB_FAULT=$usbFaultMode"
     $arguments += "-DSEYRIX_USB_POLL=$([int]$UsbPoll.IsPresent)"
@@ -44,6 +58,12 @@ foreach ($source in $sources) {
     $arguments += "-DSEYRIX_PCI_LEGACY=$([int]$PciLegacy.IsPresent)"
     $arguments += "-DSEYRIX_PHASE6B2=$([int]$Phase6B2.IsPresent)"
     $arguments += "-DSEYRIX_PHASE6B1=$([int]$Phase6B1.IsPresent)"
+    $arguments += "-DSEYRIX_PHASE7A=$([int]$Phase7A.IsPresent)"
+    $arguments += "-DSEYRIX_PHASE7C1=$([int]$Phase7C1.IsPresent)"
+    $arguments += "-DSEYRIX_NVME_DIAGNOSTIC=$([int]$NvmeDiagnostic.IsPresent)"
+    $arguments += "-DSEYRIX_NVME_DISABLE=$([int]$DisableNvme.IsPresent)"
+    $arguments += "-DSEYRIX_NVME_IRQ=$(@{Default=7;MSI=2;INTx=1}[$NvmeIrq])"
+    $arguments += "-DSEYRIX_AHCI_IRQ=$(@{Default=7;MSI=2;INTx=1}[$AhciIrq])"
     if ($Regression -or $Test -ne 'Normal' -or $PanicTest) { $arguments += '-DSEYRIX_REGRESSION=1' }
     Invoke-Tool $tools.Clang ($arguments + @('-c', "$script:Root/$source", '-o', $object))
     $objects += $object
@@ -63,7 +83,7 @@ foreach ($source in @('userland/libc/string.c','userland/libc/syscalls.c','userl
 Invoke-Tool $tools.Lld (@('-r','-m','elf_x86_64','-o',"$script:Build/libseyrix.o") + $library)
 $crt = "$script:Build/userland_crt_start.o"
 Invoke-Tool $tools.Clang @('--target=x86_64-unknown-none-elf','-c',"$script:Root/userland/crt/start.S",'-o',$crt)
-foreach ($app in @('hello','filetest','sh','abihello','ttytest','ttyfault','ttyprogress')) {
+foreach ($app in @('hello','filetest','fatfiletest','sh','abihello','ttytest','ttyfault','ttyprogress')) {
     $object = "$script:Build/userland_apps_${app}_main.o"
     Invoke-Tool $tools.Clang ($userFlags + @('-c', "$script:Root/userland/apps/$app/main.c", '-o', $object))
     $inputs = @($crt,$object,"$script:Build/libseyrix.o")
@@ -71,8 +91,3 @@ foreach ($app in @('hello','filetest','sh','abihello','ttytest','ttyfault','ttyp
     Invoke-Tool $tools.Lld (@('-m','elf_x86_64','-static','--no-undefined','--fatal-warnings','-z','max-page-size=0x1000','-z','noexecstack','-T',"$script:Root/userland/linker.ld",'-o',"$script:Build/$app.elf") + $inputs)
 }
 & "$PSScriptRoot/New-Initramfs.ps1"
-
-
-
-
-

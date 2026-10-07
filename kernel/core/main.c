@@ -20,6 +20,9 @@
 #include <seyrix/acpi.h>
 #include <seyrix/pci.h>
 #include <seyrix/ioapic.h>
+#include <seyrix/nvme.h>
+#include <seyrix/dma.h>
+#include <seyrix/ahci.h>
 
 static _Noreturn void phase1_on_stack(void)
 {
@@ -59,6 +62,7 @@ static _Noreturn void phase1_on_stack(void)
     log_text("Interrupt controller initialized.\n");
     irq_init(controller);
     log_text("IRQ subsystem initialized.\n");
+    framebuffer_probe_stage(10);
 #if SEYRIX_PHASE6B2
     phase6b2_self_test();
     for (;;) { arch_idle_wait(); }
@@ -85,30 +89,83 @@ static _Noreturn void phase1_on_stack(void)
     phase2_live_test();
 #endif
     log_text("Phase 2 complete.\n");
+    framebuffer_probe_stage(11);
 #ifdef SEYRIX_REGRESSION
     process_basic_test();
 #endif
+    framebuffer_startup_checkpoint(1);
     arch_syscall_init();
+    framebuffer_startup_checkpoint(2);
+    framebuffer_startup_checkpoint(3);
     scheduler_init();
-#ifndef SEYRIX_REGRESSION
+    framebuffer_startup_checkpoint(4);
+#if SEYRIX_PHASE7A || SEYRIX_PHASE7C1
     scheduler_enable_preemption();
+    uint64_t storage_before=pmm_free_count(), storage_tables=vmm_table_allocations();
+    nvme_init();
+#if SEYRIX_PHASE7C1
+    ahci_init();
+#endif
+    storage_self_test();
+    ahci_shutdown();
+    nvme_shutdown();
+    uint64_t retained=vmm_table_allocations()-storage_tables;
+    log_hex("Phase7A PMM baseline: ",storage_before); log_hex("Phase7A PMM final: ",pmm_free_count());
+    log_hex("Phase7A retained architecture tables: ",retained);
+    log_hex("Phase7A DMA final: ",dma_live_pages()); log_hex("Phase7A DMA quarantine final: ",dma_quarantined_pages());
+    struct pci_irq_accounting storage_irqs; pci_interrupt_accounting(&storage_irqs);
+    log_hex("Phase7A IRQ handles final: ",storage_irqs.live);
+    log_hex("Phase7A processes final: ",process_live_count()); log_hex("Phase7A file handles final: ",vfs_open_count());
+    log_hex("Phase7A threads final: ",thread_live_count());
+    for (unsigned int i=0;i<BLOCK_LIMIT;++i) { if (block_at(i)) { kernel_panic("Storage registry recovery"); } }
+    if (pmm_free_count()+retained!=storage_before || dma_live_pages() || dma_quarantined_pages() || storage_irqs.live || process_live_count() || vfs_open_count() || thread_live_count()!=2) { kernel_panic("Storage ownership accounting"); }
+    log_hex("Phase7A invariants failed: ",0);
+    log_text("PASS: Phase7A storage complete.\n");
+#if SEYRIX_PHASE7C1
+    log_text("PASS: Phase7C1 storage complete.\n");
+#endif
+    for (;;) { arch_idle_wait(); }
+#endif
+#ifndef SEYRIX_REGRESSION
+    framebuffer_startup_checkpoint(5);
+    scheduler_enable_preemption();
+    nvme_init();
+    framebuffer_startup_checkpoint(6);
+    ahci_init();
     if (!initramfs_mount(boot_initramfs.address,(size_t)boot_initramfs.size)) { kernel_panic("Initramfs mount"); }
-    tty_init(); keyboard_init();
+    framebuffer_startup_checkpoint(7);
+    framebuffer_startup_checkpoint(8);
+    tty_init();
+    framebuffer_startup_checkpoint(12);
+    keyboard_init();
+    framebuffer_startup_checkpoint(13);
     bool ps2_present = ps2_keyboard_init();
+    framebuffer_startup_checkpoint(14);
     if (ps2_present) { log_text("TTY and IRQ1 keyboard initialized.\n"); }
     else { log_text("PS/2 keyboard unavailable; attempting USB.\n"); }
     log_hex("Phase6A PMM before USB: ",pmm_free_count());
+    framebuffer_startup_checkpoint(15);
     bool usb_present = usb_init();
+    framebuffer_startup_checkpoint(16);
     log_hex("Phase6A PMM after USB: ",pmm_free_count());
     /* Retain USB stages/failure details on physical framebuffer until shell
      * output scrolls them. Legacy-only welcome layout stays unchanged. */
-    if (!usb_present) { tty_clear(); }
+    framebuffer_startup_checkpoint(17);
+    if (!usb_present) {
+#if !SEYRIX_NVME_DIAGNOSTIC
+        tty_clear();
+#endif
+    }
+    framebuffer_startup_checkpoint(18);
     if (!usb_present && !ps2_present) { tty_write("USB: no xHCI controller; keyboard unavailable.\n",45); }
     uint64_t interactive_baseline = pmm_free_count();
+    framebuffer_startup_checkpoint(19);
     struct process *shell = process_create(); struct file *file = 0; uint64_t entry;
     if (!shell || vfs_open("/bin/sh",&file) || !elf_load_file(shell,file,&entry)) { kernel_panic("Shell ELF load"); }
     vfs_close(file);
+    framebuffer_startup_checkpoint(20);
     shell->parent_pid = UINT64_MAX;
+    framebuffer_startup_checkpoint(21);
     if (!thread_create_user(shell,entry)) { kernel_panic("Shell thread"); }
     irq_state wait_flags = arch_irq_save();
     while (!shell->terminated) { shell->waiter = thread_current_id(); thread_block_locked(); }
@@ -196,15 +253,19 @@ _Noreturn void kernel_main(void)
 #endif
     log_text("Seyrix Kernel\nArchitecture: x86_64\nKernel initialization started.\n");
     arch_gdt_init();
+    arch_diagnostic_idt_init();
     log_text("GDT initialized.\n");
     arch_tss_init();
     log_text("TSS initialized.\n");
     arch_idt_init();
     log_text("IDT initialized.\nException handlers installed.\n");
+    framebuffer_probe_stage(4);
     boot_memory_init();
     log_text("Memory map validated.\n");
+    framebuffer_probe_stage(5);
     pmm_init();
     log_text("Physical memory manager initialized.\n");
+    framebuffer_probe_stage(6);
     vmm_init();
     log_text("Paging initialized.\n");
     acpi_init(boot_rsdp);

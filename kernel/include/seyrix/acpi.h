@@ -10,6 +10,8 @@ struct acpi_ioapic { uint32_t address, gsi_base; uint8_t id; };
 struct acpi_override { uint32_t gsi; bool present, active_low, level; };
 struct acpi_ecam { uint64_t base; uint16_t segment; uint8_t first_bus, last_bus; };
 struct acpi_platform {
+    uint64_t dsdt_address, ssdt_addresses[16];
+    unsigned int ssdt_count;
     uint64_t rsdp_address, root_address;
     uint64_t lapic_address;
     bool pic_present, has_madt, has_mcfg, used_xsdt;

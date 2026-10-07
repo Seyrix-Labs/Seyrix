@@ -135,7 +135,15 @@ try {
     if ($counts['PMM baseline'] -ne $counts['PMM final'] -or $counts['open handles final'] -or $counts['shell status'] -or $counts['keyboard IRQs'] -lt 100 -or $counts['timer ticks'] -lt 100) { throw 'Interactive counts failed.' }
     if ($s -notmatch 'Phase5C exhausted children: ([0-9]+)') { throw 'Missing process exhaustion measurement.' }
     $children=[int]$Matches[1]
-    if ($counts['stdin blocks'] -lt 20 -or $counts['stdin blocked ticks'] -lt 100 -or $counts['process slots final'] -or $counts['thread slots final'] -ne 3 -or $counts['processes created'] -ne $counts['processes reaped'] -or $counts['processes created'] -ne $counts['processes terminated'] -or $counts['user faults'] -ne 1 -or $counts['invariant failures'] -or $counts['user IRQs while stdin blocked'] -lt 1) { throw 'Scheduler/process recovery failed.' }
+    $expectedThreads=if ($XhciMsi) {4} else {3}
+    if ($counts['stdin blocks'] -lt 20 -or $counts['stdin blocked ticks'] -lt 100 -or $counts['process slots final'] -or $counts['thread slots final'] -ne $expectedThreads -or $counts['processes created'] -ne $counts['processes reaped'] -or $counts['processes created'] -ne $counts['processes terminated'] -or $counts['user faults'] -ne 1 -or $counts['invariant failures'] -or $counts['user IRQs while stdin blocked'] -lt 1) { throw 'Scheduler/process recovery failed.' }
+    if ($XhciMsi) {
+        $resident=0L
+        foreach ($m in [regex]::Matches($s,'Phase6A resident (?:DMA pages|MMIO page-table pages|USB worker pages): 0x([0-9a-f]+)')) { $resident += [Convert]::ToInt64($m.Groups[1].Value,16) }
+        if ($s -notmatch 'Phase6A PMM before USB: 0x([0-9a-f]+)') { throw 'Missing xHCI pre-allocation accounting.' }
+        $before=[Convert]::ToInt64($Matches[1],16)
+        if ($s -notmatch 'Phase6A PMM after USB: 0x([0-9a-f]+)' -or $before-[Convert]::ToInt64($Matches[1],16) -ne $resident) { throw 'Unaccounted USB worker/controller pages.' }
+    }
     if ([regex]::Matches($s,'Hello from Seyrix userspace').Count -ne (52+$children)) { throw 'Repeated hello execution count failed.' }
     Write-Host "PASS: keyboard-driven Ring3 shell session at $MemoryMiB MiB with exact PMM recovery."
 } finally {

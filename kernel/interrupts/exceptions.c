@@ -2,6 +2,7 @@
 #include <seyrix/arch.h>
 #include <seyrix/cpu.h>
 #include <seyrix/log.h>
+#include <seyrix/framebuffer.h>
 #include <stddef.h>
 
 _Static_assert(offsetof(struct exception_frame, vector) == 120, "Assembly register frame");
@@ -24,10 +25,12 @@ _Noreturn void exception_dispatch(const struct exception_frame *f)
     arch_disable_interrupts();
     if ((f->cs & 3) == 3 && f->vector != 2 && f->vector != 8 && f->vector != 18) { process_fault(f); }
     if (handling != 0) {
+        framebuffer_probe_failure((uint32_t)f->vector | UINT32_C(0x80000000),true);
         (void)arch_serial_write("Nested exception; halting.\n");
         arch_halt();
     }
     handling = 1;
+    framebuffer_probe_failure((uint32_t)f->vector,true);
     log_text("SEYRIX EXCEPTION: ");
     log_text(f->vector < 32 ? names[f->vector] : "Unexpected interrupt");
     log_text("\n");

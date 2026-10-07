@@ -15,5 +15,13 @@ bool ioapic_request(uint32_t gsi, bool low, bool level, const void *owner, irq_h
 bool ioapic_request_isa(unsigned int irq, const void *owner, irq_handler handler, void *context, unsigned int *vector);
 bool ioapic_set_mask(uint32_t gsi, const void *owner, bool masked);
 bool ioapic_release(uint32_t gsi, const void *owner);
+typedef bool (*irq_claim_handler)(void *context);
+struct ioapic_shared_stats { uint64_t total, claimed, unclaimed, eois; unsigned int handlers, enabled; bool storm_masked; };
+/* Sharing is explicit and level-only. Each owner starts disabled. Dispatcher
+ * invokes enabled owners and generic IRQ dispatch sends one LAPIC EOI after all. */
+bool ioapic_request_shared(uint32_t gsi, bool low, bool level, const void *owner, irq_claim_handler handler, void *context, unsigned int *vector);
+bool ioapic_shared_mask(uint32_t gsi, const void *owner, bool masked);
+bool ioapic_shared_release(uint32_t gsi, const void *owner);
+bool ioapic_shared_accounting(uint32_t gsi, struct ioapic_shared_stats *out);
 void phase6b1_self_test(void);
 #endif

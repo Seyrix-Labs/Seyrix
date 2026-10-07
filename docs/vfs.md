@@ -1,5 +1,12 @@
 # Phase 5B VFS
 
+Phase7B extends this original interface with explicit FAT32 root mounting,
+unmount, a retained `/initramfs` namespace, per-handle FAT32 metadata, and
+normalization of repeated separators, trailing separators, `.` and `..`.
+The permanent-root and strict caller-path rules below describe Phase5B;
+archive validation retains those strict rules. See the current
+[Phase7B report](phase7b-report.md) for path and mount lifecycle semantics.
+
 `kernel/fs/vfs.c` has no Limine or archive dependency. A filesystem supplies
 lookup and read-at operations through `struct filesystem`. A vnode describes
 a stable regular file or directory, its size and its driver. A `struct file`

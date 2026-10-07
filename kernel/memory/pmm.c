@@ -111,6 +111,22 @@ bool pmm_free_page(uint64_t physical)
     return true;
 }
 
+uint64_t pmm_alloc_pages_below(unsigned int pages, uint64_t limit)
+{
+    uint64_t end=limit/PAGE_SIZE, run=0;
+    if (!pages || pages>free_frames) { return 0; }
+    if (end>frame_count) { end=frame_count; }
+    for (uint64_t frame=1;frame<end;++frame) {
+        if (bit_get(eligible,frame) && !bit_get(allocated,frame)) { ++run; } else { run=0; }
+        if (run==pages) {
+            uint64_t first=frame+1-pages;
+            for (uint64_t i=first;i<=frame;++i) { bit_set(allocated,i,true); }
+            free_frames-=pages; return first*PAGE_SIZE;
+        }
+    }
+    return 0;
+}
+
 uint64_t pmm_free_count(void)
 {
     return free_frames;

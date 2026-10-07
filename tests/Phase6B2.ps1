@@ -40,6 +40,16 @@ foreach ($legacy in @($false,$true)) {
                         @{status='UNSUPPORTED';layer='Limine';ramMiB=64} | ConvertTo-Json | Set-Content "$directory/$tag-unsupported.json"
                         Write-Host "UNSUPPORTED: $tag pre-kernel Limine failure; not a Seyrix pass."; break
                     }
+                    # Firmware serial output can end mid-message. Wait only for
+                    # a prefix of the known pre-kernel failure, within this boot's
+                    # deadline; never classify a partial panic as unsupported.
+                    if ($uefi -and $ram -eq 64 -and $text -notlike '*Seyrix Kernel*' -and
+                        $text -match '(PANIC:[^\r\n]*)$' -and
+                        'PANIC: High memory allocator: Out of memory'.StartsWith($Matches[1].TrimEnd()) -and
+                        !$qemu.HasExited -and [DateTime]::UtcNow -lt $until) {
+                        Start-Sleep -Milliseconds 100
+                        continue
+                    }
                     if ($text -match 'PANIC|SEYRIX EXCEPTION') { throw $text }
                     if (($text -like '*PASS: Phase6B2 complete runtime tests.*')) {
                         $values=@{status='PASS';backend=$(if ($legacy) {'legacy'} else {'ecam'});firmware=$(if ($uefi) {'UEFI'} else {'BIOS'});ramMiB=$ram}

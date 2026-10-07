@@ -142,7 +142,7 @@ limine.conf            byte-for-byte copy of tools/limine.conf
 ```
 
 Firmware discovers `/EFI/BOOT/BOOTX64.EFI` through the standard removable-media
-path; no manually registered NVRAM entry is required. Pinned Limine v10.0.0
+path; no manually registered NVRAM entry is required. Pinned Limine v10.8.5
 finds `/limine.conf` on the boot partition; its existing
 `path: boot():/boot/seyrix-kernel.elf` selects the ELF on that same partition.
 The generator validates the pinned checkout using the existing commit check

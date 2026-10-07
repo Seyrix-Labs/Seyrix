@@ -5,6 +5,9 @@
 #include <seyrix/vmm.h>
 #include <seyrix/boot.h>
 #include <seyrix/pmm.h>
+#include <seyrix/pci_routing.h>
+#include <seyrix/ioapic.h>
+#include <seyrix/log.h>
 #define IRQ_HANDLES 32u
 #define TABLE_VA UINT64_C(0xffffffffad000000)
 struct pci_irq {
@@ -12,6 +15,12 @@ struct pci_irq {
     struct pci_mmio_range excluded[8];
     unsigned int excluded_count;
     unsigned int vector;
+    unsigned int ioapic_chip, ioapic_entry;
+    struct pci_intx_route route;
+    irq_handler handler;
+    void *context;
+    bool ioapic;
+    bool shared;
     struct pci_mapping table_mapping;
     enum pci_irq_mode mode;
     uint8_t msi, msix;
@@ -83,12 +92,20 @@ static bool disable(struct pci_irq *h)
     bool command=pci_config_read16(h->pci,4,&value);
     if (command) { command=pci_config_write16(h->pci,4,(uint16_t)(value|(1u<<10))); }
     ok=command && pci_config_read16(h->pci,4,&value) && (value & (1u<<10)) && ok;
-    if (h->owned) { ok=irq_set_mask(h->vector,h,true) && ok; }
+    if (h->owned) { ok=(h->ioapic ? (h->shared ? ioapic_shared_mask(h->route.gsi,h,true) : ioapic_set_mask(h->route.gsi,h,true)) : irq_set_mask(h->vector,h,true)) && ok; }
     h->enabled=false; h->failed=!ok; return ok;
 }
 static bool same(struct pci_device a,struct pci_device b)
 {
     return a.segment==b.segment && a.bus==b.bus && a.device==b.device && a.function==b.function;
+}
+static bool intx_claim(void *context)
+{
+    struct pci_irq *h=context; uint16_t status;
+    /* PCI Status.Interrupt Status describes this function's asserted INTx.
+     * Reading status has no W1C side effects. Never invoke inactive owners. */
+    if (!h->enabled || !pci_config_read16(h->pci,6,&status) || !(status & 8)) { return false; }
+    h->handler(h->context); return true;
 }
 bool pci_request_interrupt_ex(struct pci_device d,irq_handler handler,void *context,
                            unsigned int allowed,const struct pci_mmio_range *excluded,unsigned int count,struct pci_irq **out)
@@ -100,6 +117,7 @@ bool pci_request_interrupt_ex(struct pci_device d,irq_handler handler,void *cont
     *out=0; irq_state flags=arch_irq_save();
     for (unsigned int i=0;i<used;++i) { if (handles[i].active && same(handles[i].pci,d)) { arch_irq_restore(flags); return false; } }
     struct pci_irq *h=&handles[used]; *h=(struct pci_irq){.pci=d};
+    h->handler=handler; h->context=context;
     h->excluded_count=count;
     for (unsigned int i=0;i<count;++i) { h->excluded[i]=excluded[i]; }
     uint64_t before=pmm_free_count();
@@ -148,9 +166,20 @@ bool pci_request_interrupt_ex(struct pci_device d,irq_handler handler,void *cont
         }
     }
     if (!h->mode && !h->quarantined) {
-        unmap(h); uint32_t routing=pci_read(d,0x3c); unsigned int line=routing&255;
-        bool possible=(allowed&PCI_IRQ_INTX) && ((routing>>8)&255) && line>=3 && line<=15 && line!=8 && line!=13 && irq_is_masked(line);
-        if (possible && irq_register(line,h,handler,context)) { h->mode=PCI_IRQ_INTX; h->vector=line; h->owned=true; }
+        unmap(h); uint8_t pin;
+        bool possible=(allowed&PCI_IRQ_INTX) && pci_config_read8(d,0x3d,&pin) && pin>=1 && pin<=4 && pci_resolve_intx(d,pin,&h->route);
+        h->shared=possible && h->route.level && h->route.shared;
+        bool routed=possible && ioapic_init() && (h->shared ? ioapic_request_shared(h->route.gsi,h->route.low,h->route.level,h,intx_claim,h,&h->vector) : ioapic_request(h->route.gsi,h->route.low,h->route.level,h,handler,context,&h->vector));
+        if (routed) {
+            unsigned int chips; const struct ioapic_info *info=ioapic_get_info(&chips);
+            (void)ioapic_find_gsi(info,chips,h->route.gsi,&h->ioapic_chip,&h->ioapic_entry);
+            h->mode=PCI_IRQ_INTX; h->owned=true; h->ioapic=true;
+            log_hex("PCI INTx segment: ",d.segment); log_hex("PCI INTx bus: ",d.bus); log_hex("PCI INTx device/function: ",d.device*8u+d.function);
+            log_hex("PCI INTx pin: ",pin); log_text("PCI INTx ACPI root: "); log_text(acpi_routing_path(h->route.root)); log_text("\nPCI INTx _PRT scope: "); log_text(acpi_routing_path(h->route.scope));
+            log_text("\nPCI INTx source: "); log_text(h->route.source==UINT16_MAX ? "direct GSI" : acpi_routing_path(h->route.source)); log_text("\n");
+            log_hex("PCI INTx GSI: ",h->route.gsi); log_hex("PCI INTx vector: ",h->vector);
+            log_hex("PCI INTx level: ",h->route.level); log_hex("PCI INTx active low: ",h->route.low); log_text("PCI INTx IOAPIC routed\n");
+        }
     }
     h->mapping_pages=before-pmm_free_count(); architecture_frames+=h->mapping_pages;
     if (h->mode) { h->active=true; ++used; *out=h; }
@@ -164,7 +193,7 @@ bool pci_interrupt_disable(struct pci_irq *h)
 bool pci_interrupt_enable(struct pci_irq *h)
 {
     if (!valid(h) || h->enabled || h->failed || irq_in_dispatch()) { return false; }
-    irq_state flags=arch_irq_save(); bool ok=irq_set_mask(h->vector,h,false);
+    irq_state flags=arch_irq_save(); bool ok=h->ioapic ? (h->shared ? ioapic_shared_mask(h->route.gsi,h,false) : ioapic_set_mask(h->route.gsi,h,false)) : irq_set_mask(h->vector,h,false);
     if (ok && h->mode==PCI_IRQ_MSIX) {
         h->table[3]&=~1u; __asm__ volatile("sfence":::"memory"); (void)h->table[3];
         control(h,h->msix,0x4000,0); ok=(pci_read(h->pci,h->msix)&(3u<<30))==(1u<<31);
@@ -175,7 +204,11 @@ bool pci_interrupt_enable(struct pci_irq *h)
             ok=pci_config_read32(h->pci,offset,&mask) && pci_config_write32(h->pci,offset,mask & ~1u);
         }
         control(h,h->msi,0,1); ok=ok && (pci_read(h->pci,h->msi)&(1u<<16));
-    } else if (ok) { pci_command(h->pci,(uint16_t)(pci_read(h->pci,4)&~(1u<<10))); }
+    } else if (ok) {
+        uint16_t command;
+        ok=pci_config_read16(h->pci,4,&command) && pci_config_write16(h->pci,4,(uint16_t)(command & ~(1u<<10))) &&
+            pci_config_read16(h->pci,4,&command) && !(command & (1u<<10));
+    }
     if (ok) { h->enabled=true; h->published=true; } else { disable(h); }
     arch_irq_restore(flags); return ok;
 }
@@ -184,8 +217,12 @@ bool pci_release_interrupt(struct pci_irq *h)
     if (!valid(h) || irq_in_dispatch()) { return false; }
     irq_state flags=arch_irq_save();
     if (!disable(h)) { arch_irq_restore(flags); return false; }
-    bool ok=h->mode!=PCI_IRQ_INTX && irq_release_vector(h->vector,h);
-    if (!ok) { ok=irq_remove(h->vector,h); h->quarantined=ok && h->mode!=PCI_IRQ_INTX; }
+    bool ok=h->ioapic ? (h->shared ? ioapic_shared_release(h->route.gsi,h) : ioapic_release(h->route.gsi,h)) : h->mode!=PCI_IRQ_INTX && irq_release_vector(h->vector,h);
+    if (!ok && !h->ioapic) { ok=irq_remove(h->vector,h); h->quarantined=ok && h->mode!=PCI_IRQ_INTX; }
+    if (ok && h->ioapic) {
+        struct ioapic_shared_stats remaining;
+        h->quarantined=h->published && (!h->shared || !ioapic_shared_accounting(h->route.gsi,&remaining));
+    }
     if (ok) { unmap(h); h->active=false; h->owned=false; }
     arch_irq_restore(flags); return ok;
 }
@@ -217,6 +254,27 @@ bool pci_interrupt_quiesce(struct pci_device d)
     bool ok=pci_probe_capabilities(d,&temporary.msi,&temporary.msix);
     if (ok) { ok=disable(&temporary); }
     arch_irq_restore(flags); return ok;
+}
+bool pci_interrupt_route(const struct pci_irq *h,struct pci_irq_route_info *out)
+{
+    if (!valid(h) || !out) { return false; }
+    *out=(struct pci_irq_route_info){.device=h->pci,.vector=h->vector,.ioapic=h->ioapic};
+    if (!h->ioapic) { return true; }
+    out->gsi=h->route.gsi; out->source_index=h->route.source_index; out->pin=h->route.pin;
+    out->acpi_root=h->route.root; out->acpi_scope=h->route.scope; out->acpi_source=h->route.source;
+    out->low=h->route.low; out->level=h->route.level; out->shared=h->shared;
+    out->ioapic_chip=h->ioapic_chip; out->ioapic_entry=h->ioapic_entry; return true;
+}
+void pci_interrupt_diagnostics(const struct pci_irq *h)
+{
+    if (!valid(h) || !h->ioapic) { return; }
+    struct pci_irq_route_info route;
+    if (pci_interrupt_route(h,&route)) { log_hex("Phase6B3 IOAPIC chip: ",route.ioapic_chip); log_hex("Phase6B3 IOAPIC entry: ",route.ioapic_entry); }
+    struct ioapic_shared_stats s;
+    if (h->shared && ioapic_shared_accounting(h->route.gsi,&s)) {
+        log_hex("Phase6B3 INTx total: ",s.total); log_hex("Phase6B3 INTx claimed: ",s.claimed); log_hex("Phase6B3 INTx unclaimed: ",s.unclaimed);
+        log_hex("Phase6B3 INTx EOI: ",s.eois); log_hex("Phase6B3 INTx handlers: ",s.handlers); log_hex("Phase6B3 INTx storm masked: ",s.storm_masked);
+    }
 }
 
 

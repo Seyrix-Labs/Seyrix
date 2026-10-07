@@ -24,6 +24,9 @@ void vmm_space_destroy(uint64_t space);
 void vmm_activate(uint64_t space);
 uint64_t vmm_kernel_root(void);
 uint64_t vmm_active_root(void);
+/* Cumulative successful page-table allocations; use deltas only when no
+ * temporary address spaces are being created/destroyed in the interval. */
+uint64_t vmm_table_allocations(void);
 #define USER_MIN UINT64_C(0x400000)
 #define USER_END UINT64_C(0x80000000)
 #define KERNEL_STACK_GUARD UINT64_C(0xffffffff90000000)

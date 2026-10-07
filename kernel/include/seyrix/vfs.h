@@ -13,7 +13,14 @@ struct filesystem {
     int (*readdir)(const struct vnode *, uint64_t, struct seyrix_dirent *);
 };
 struct vnode { const struct filesystem *fs; const void *data; uint64_t size; bool directory; };
-struct file { const struct vnode *node; uint64_t offset; bool used; };
+struct file { const struct vnode *node; uint64_t offset; bool used; struct vnode owned; };
+struct block_device;
+int vfs_normalize(const char *, char out[VFS_PATH_MAX]);
+int vfs_register(const char *, const struct filesystem *);
+int vfs_mount_block(const char *device, const char *path);
+int vfs_unmount(void);
+const struct filesystem *vfs_root(void);
+int64_t vfs_io(int64_t (*operation)(void *), void *argument);
 int vfs_path(const char *path);
 int vfs_mount(const struct filesystem *fs);
 int vfs_open(const char *path, struct file **out);

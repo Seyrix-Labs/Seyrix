@@ -512,3 +512,66 @@ It programs an MSI-X table starting eight bytes before a 4 KiB boundary, verifie
 both table pages and the entry masks/data, and checks independent dispatch and
 rollback while a second owner remains live. These are model fixtures; runtime
 BAR page-crossing/NX checks and real USB MSI-X delivery are verified separately.
+
+## Phase 6B.3
+
+Run `tests/Phase6B3.ps1` for the Phase0-6B.2 chain followed by bounded routing,
+bridge ancestry/swizzling, assigned link and direct-GSI fixtures, production
+shared IOAPIC lifecycle tests, and live forced-INTx xHCI keyboard tests. Use
+`-RuntimeOnly` to omit the earlier-phase chain during focused iteration.
+Results and raw serial logs live in `build/verification/phase6b3`; host fixture
+results also use `build/verification/phase6b3-host.json`. Synthetic host results
+are distinguished from QEMU hardware command completions and keyboard sessions.
+The live checks compare claimed/total/LAPIC EOI counts, reject unclaimed storms,
+require zero polled completions, and preserve exact PMM/process/handle invariants.
+Firmware replacement fixtures are test-only DSDTs injected through a loopback TCG GDB stub at the `acpi_init` entry breakpoint. Signatures, checksums, original allocation size and physical readback are verified before resuming;
+production images contain no route overrides. The report records unsupported
+firmware forms and any earlier regression limitations separately from passes.
+
+## Phase 6B.4
+
+Run `tests/Phase6B4.ps1` for the complete Phase 0–6B.3 chain followed by the USB
+topology matrix; `-RuntimeOnly` explicitly selects focused coverage. Each USB VM
+uses `q35,i8042=off`. BIOS/UEFI runs cover direct, one/two hubs, low-bandwidth
+full-speed keyboard through hubs, two independent keyboards, root/hub-child
+unplug/replug, connect after boot and input on the second xHCI controller. All shell
+cases assert exact PMM recovery, zero dropped keys/errors/invariants and process/
+handle recovery. The measured topology worker is a fourth resident kernel thread.
+
+`UsbTopology.ps1` loads the production USB descriptor/route parser into a host DLL
+and tests composite interface selection, malformed boundaries, hub descriptors,
+missing/wrong endpoints and excessive routes. Hardware boundary doubles run the
+production `xhci_device.c` enumeration/retirement code to check root/hub reset
+timeouts, disappearing children, TT contexts, pending report suppression, forced stopped-event bounds, recursive
+detach, Stop/Disable uncertainty quarantine and the verified Stop-versus-halt race and fixed pool reuse. Kernel capability self-tests execute
+production Supported Protocol traversal with USB3-first groups, nonstandard USB2
+PSIV IDs, range/overlap/PSI failures. `UsbTopologyRejected.ps1` rejects a third
+external hub with no keyboard producer and a surviving shell. Existing
+`UsbNegative.ps1` covers controller reset/CNR/command/completion failures.
+
+Evidence is saved under `build/verification`; the wrapper writes a PASS JSON only
+when its selected scope finishes. Put redirected full-suite output outside `build`,
+which the Phase 0 chain cleans. Composite fixtures are host parser tests, not live
+QEMU composite devices. QEMU's hubs are full-speed; high-speed TT execution and new
+physical machine coverage remain pending. USB mouse remains deferred until
+desktop/windowing.
+
+## Phase 7A storage verification
+
+`tests/Phase7A.ps1` chains the existing Phase0-6B.4 regressions, production
+block/GPT/CAP/namespace/PRP native tests, production controller fault tests and
+production PMM/DMA native tests. It then runs BIOS/UEFI, 512/4096-byte and
+single/dual-controller combinations, with sparse multiple namespaces in dual
+cases. The wrapper restores a normal image in finally. RuntimeOnly reports
+focused scope explicitly.
+
+Guest fixtures are deterministic raw GPT images opened read-only by QEMU.
+Tests exercise PRP1/PRP2/128 KiB PRP lists, unaligned caller bounce, partition
+ends, boundary rejection and stress. Teardown asserts exact PMM recovery except
+measured retained page tables, zero DMA/quarantine, zero IRQ/file handles and
+processes, bootstrap/idle threads only, an empty registry and zero invariants
+failed. Native faults cover CAP/page/ready/fatal/Identify/namespace/CID/status,
+timeouts, queue wrap/full, IRQ failure and uncertain-DMA quarantine. GPT tests
+reject signatures, CRCs, bounds/overflow, overlaps and malformed UTF-16.
+Evidence is under build/verification/phase7a. Physical NVMe is untested;
+IRQ-mode feasibility and final regression status are in phase7a-report.md.

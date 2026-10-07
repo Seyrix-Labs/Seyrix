@@ -6,6 +6,7 @@
 #include <seyrix/panic.h>
 #include <seyrix/log.h>
 #include <seyrix/time.h>
+#include <seyrix/framebuffer.h>
 #define LIMIT 16u
 #define PAGES 16u
 #define BASE UINT64_C(0xffffffffb0000000)
@@ -68,7 +69,10 @@ static void schedule(enum thread_state state, bool timer)
 }
 static _Noreturn void trampoline(void)
 {
-    if (threads[current].process) { arch_user_enter(threads[current].user_rip, threads[current].user_rsp); }
+    if (threads[current].process) {
+        framebuffer_startup_checkpoint(23);
+        arch_user_enter(threads[current].user_rip, threads[current].user_rsp);
+    }
     arch_irq_enable();
     threads[current].entry(threads[current].argument);
     thread_exit();
@@ -304,6 +308,7 @@ uint64_t thread_create_user(struct process *p, uint64_t rip)
             }
         }
     }
+    if (id) { framebuffer_startup_checkpoint(22); }
     arch_irq_restore(flags); return id;
 }
 struct process *thread_current_process(void) { return threads[current].process; }

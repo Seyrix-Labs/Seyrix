@@ -1,7 +1,8 @@
 # Hardware compatibility procedure
 
-Phase6B is under development. A successful ACPI discovery message is not evidence
-of working IOAPIC, ECAM, USB hubs or physical keyboard input.
+Phase 6A physical boot, USB keyboard and xHCI message interrupts were validated by
+the project owner. Phase 6B.4 adds generic bounded hubs and keyboard hotplug; its
+QEMU results do not substitute for new physical topology validation.
 
 Use the same image on each machine. Record its SHA-256, build options and source
 state, then capture serial output when available and framebuffer diagnostics.
@@ -36,6 +37,15 @@ LAPIC, IOAPIC, MSI/MSI-X, xHCI, USB enumeration, hub, HID, TTY. Preserve logs be
 changing code. Investigate standards-compliant behavior first. A quirk requires
 documented evidence, an isolated mechanism and its own regression coverage.
 
-No new physical results are available in this development session. The AMD B550
-machine mentioned in prior reports is one pending validation target. Additional
+No new physical results are available in this development session. The previously validated AMD B550
+machine is a regression target for the new hub/hotplug image. Additional
 Intel/AMD systems with different firmware/topology remain pending.
+
+For Phase 6B.4 capture capability revision, CAPLENGTH/context size, HCSPARAMS1/2/3,
+HCCPARAMS1/2, protocol owner/range, PSIV and decoded USB speed. Record root physical
+port, route string, depth, keyboard VID:PID and selected interface. Test direct,
+one hub, nested hub, unplug/replug during pending interrupt IN, two keyboards,
+and each controller. High-speed hub plus low/full-speed keyboard is necessary to
+validate TT scheduling physically. Multi-TT hubs currently use single-TT alternate
+zero. Use a correctly sized descriptor for eight-port hubs. No motherboard-specific
+quirks are enabled. USB mouse remains deferred until desktop/windowing.

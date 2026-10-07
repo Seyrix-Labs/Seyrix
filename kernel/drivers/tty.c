@@ -20,14 +20,26 @@ bool tty_ready(void) { return initialized; }
 void tty_write(const char *data, size_t size)
 {
     irq_state flags = arch_irq_save();
+#if SEYRIX_CONSOLE_VISIBILITY >= 3
+    if (thread_current_process()) { framebuffer_visibility_write(true,data,size); }
+#endif
     for (size_t i = 0; i < size; ++i) { framebuffer_console_put(data[i]); }
+#if SEYRIX_CONSOLE_VISIBILITY >= 3
+    if (thread_current_process()) { framebuffer_visibility_write(false,data,size); }
+#endif
     /* Independent diagnostic mirror, never the display dependency. */
     char staging[2] = {0,0};
     for (size_t i = 0; i < size; ++i) { staging[0] = data[i]; log_text(staging); }
     arch_irq_restore(flags);
 }
 void tty_clear(void) { framebuffer_console_clear(); }
-void tty_init(void) { framebuffer_console_clear(); initialized = true; }
+void tty_init(void)
+{
+#if !SEYRIX_NVME_DIAGNOSTIC
+    framebuffer_console_clear();
+#endif
+    initialized = true;
+}
 void tty_key(char c)
 {
     irq_state flags = arch_irq_save();
@@ -51,6 +63,10 @@ int64_t tty_read(uint64_t destination, size_t size)
     if (!size) { return 0; }
     if (reader && reader != thread_current_id()) { return -SEYRIX_ERR_INVAL; }
     while (!available) {
+        /* The normal boot's first reader is /bin/sh, after welcome + prompt.
+         * This executes inside the real Ring3 read syscall, not at enqueue. */
+        framebuffer_startup_checkpoint(24);
+        framebuffer_visibility_ready();
         reader = thread_current_id();
         reader_pid = thread_current_process()->pid;
         uint64_t before = kernel_ticks(); ++blocks;

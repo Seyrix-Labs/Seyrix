@@ -4,6 +4,7 @@
 void arch_gdt_init(void);
 void arch_tss_init(void);
 void arch_idt_init(void);
+void arch_diagnostic_idt_init(void);
 void arch_set_exception_stacks(uint64_t df, uint64_t nmi, uint64_t mc, uint64_t rsp0);
 _Noreturn void arch_enter_stack(uint64_t top, void (*continuation)(void));
 struct exception_frame {

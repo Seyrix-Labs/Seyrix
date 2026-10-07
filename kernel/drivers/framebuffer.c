@@ -7,6 +7,9 @@
 #include <seyrix/log.h>
 #include <seyrix/vmm.h>
 #include <seyrix/fb_layout.h>
+#include <seyrix/arch.h>
+#include <seyrix/panic.h>
+#include <seyrix/sync.h>
 
 static struct limine_framebuffer screen;
 static uint64_t physical, length, map_start, map_end;
@@ -14,6 +17,19 @@ static bool owned_mapping;
 static uint64_t selected_index;
 static void checkpoint(char stage, uint8_t r, uint8_t g, uint8_t b);
 static volatile uint8_t *pixels;
+#if SEYRIX_CONSOLE_VISIBILITY >= 6
+/* RAM-only evidence; never rendered over the console or serial dependent. */
+struct visibility_evidence {
+    uint64_t magic, writes, chars, stores, foreground, mismatches, clears, scrolls;
+    uint64_t ready, later_ticks, clears_at_ready, stores_at_ready;
+    uint64_t baseline[24], before[16][24], after[16][24], prompt[24], final[24];
+    uint64_t lengths[16];
+    char characters[256];
+    uint64_t write_stores[16], write_foreground[16];
+};
+volatile struct visibility_evidence framebuffer_visibility_evidence;
+static void visibility_snapshot(volatile uint64_t *out);
+#endif
 
 static bool covered(uint64_t base, uint64_t size, uint64_t type)
 {
@@ -152,6 +168,9 @@ void framebuffer_owned(void)
     if (!owned_mapping) { return; }
     pixels = (volatile uint8_t *)(boot_info.hhdm + physical);
     checkpoint('D', 0, 128, 0);
+#if SEYRIX_CONSOLE_VISIBILITY >= 6
+    visibility_snapshot(framebuffer_visibility_evidence.baseline);
+#endif
 }
 /* Original 5x7 bitmap glyphs; only the boot message alphabet is needed. */
 static const struct glyph { char character; uint8_t rows[7]; } font[] = {
@@ -208,7 +227,16 @@ static void pixel(uint64_t x, uint64_t y, uint32_t color)
 {
     if (!pixels || x >= screen.width || y >= screen.height) { return; }
     volatile uint8_t *p = pixels + y * screen.pitch + x * (screen.bpp / 8);
-    for (unsigned int i = 0; i < screen.bpp / 8; ++i) { p[i] = (uint8_t)(color >> (i * 8)); }
+    for (unsigned int i = 0; i < screen.bpp / 8; ++i) {
+        p[i] = (uint8_t)(color >> (i * 8));
+#if SEYRIX_CONSOLE_VISIBILITY >= 6
+        ++framebuffer_visibility_evidence.stores;
+        if (color) {
+            ++framebuffer_visibility_evidence.foreground;
+            if (p[i]!=(uint8_t)(color>>(i*8))) { ++framebuffer_visibility_evidence.mismatches; }
+        }
+#endif
+    }
 }
 
 static void text(const char *message, uint64_t x, uint64_t y, unsigned int scale, uint32_t color)
@@ -237,6 +265,10 @@ static void checkpoint(char stage, uint8_t r, uint8_t g, uint8_t b)
     char label[] = "FB CHECKPOINT A\n";
     label[14] = stage;
     log_text(label);
+#if SEYRIX_EARLY_FB
+    (void)r; (void)g; (void)b;
+    return; /* Do not overwrite the full-screen physical probe. */
+#endif
     uint32_t color = fb_pack(&screen, r, g, b);
     /* Large permanent bands preserve earlier checkpoints after rapid boot. */
     uint64_t band = screen.height / 5;
@@ -267,14 +299,24 @@ void framebuffer_boot_message(void)
 static uint64_t console_column, console_row;
 void framebuffer_console_clear(void)
 {
+#if SEYRIX_CONSOLE_VISIBILITY >= 6
+    ++framebuffer_visibility_evidence.clears;
+#endif
+    framebuffer_startup_checkpoint(9);
     console_column = 0; console_row = 0;
-    if (!owned_mapping) { return; }
+    framebuffer_startup_checkpoint(10);
+    if (!owned_mapping) { framebuffer_startup_checkpoint(11); return; }
     for (uint64_t y = 0; y < screen.height; ++y) {
         for (uint64_t x = 0; x < screen.width; ++x) { pixel(x,y,0); }
     }
+    framebuffer_startup_checkpoint(11);
 }
 void framebuffer_console_put(char c)
 {
+#if SEYRIX_CONSOLE_VISIBILITY >= 6
+    uint64_t at=framebuffer_visibility_evidence.chars++;
+    if (at<sizeof(framebuffer_visibility_evidence.characters)) { framebuffer_visibility_evidence.characters[at]=c; }
+#endif
     if (!owned_mapping || screen.width < 12 || screen.height < 16) { return; }
     uint64_t columns = screen.width / 12, rows = screen.height / 16;
     if (c == '\r') { console_column = 0; return; }
@@ -300,6 +342,9 @@ void framebuffer_console_put(char c)
         if (++console_column == columns) { console_column = 0; ++console_row; }
     }
     if (console_row == rows) {
+#if SEYRIX_CONSOLE_VISIBILITY >= 6
+        ++framebuffer_visibility_evidence.scrolls;
+#endif
         uint64_t bytes = (rows-1)*16*screen.pitch, skip = 16*screen.pitch;
         for (uint64_t i = 0; i < bytes; ++i) { pixels[i] = pixels[i+skip]; }
         for (uint64_t y = (rows-1)*16; y < rows*16; ++y) {
@@ -308,3 +353,259 @@ void framebuffer_console_put(char c)
         console_row = rows-1;
     }
 }
+
+#if SEYRIX_EARLY_FB
+static struct limine_framebuffer probe;
+static struct fb_layout probe_layout;
+static uint64_t probe_hhdm;
+static volatile uint8_t *probe_pixels;
+static bool probe_safe, probe_failing;
+static unsigned int probe_stage;
+static const uint8_t probe_colors[11][3] = {
+    {80,0,0}, {255,128,0}, {255,255,0}, {0,255,0}, {0,255,255},
+    {0,80,255}, {128,0,255}, {255,0,255}, {255,255,255}, {0,128,128}, {0,128,0}
+};
+static void probe_paint(uint8_t r,uint8_t g,uint8_t b,uint32_t code,bool failure)
+{
+    uint32_t color=fb_pack(&probe,r,g,b),white=fb_pack(&probe,255,255,255),black=0;
+    unsigned int bytes=probe.bpp/8;
+    for (uint64_t y=0;y<probe.height;++y) {
+        for (uint64_t x=0;x<probe.width;++x) {
+            uint32_t value=color;
+            /* Stage as eleven cells; failure code as 32 bits, MSB left. */
+            if ((failure || probe_stage>3) && y>=probe.height/8 && y<probe.height/8+probe.height/16) {
+                unsigned int cell=(unsigned int)(x*11/probe.width);
+                value=cell<probe_stage ? white : black;
+            }
+            if (failure && y>=probe.height/4 && y<probe.height/4+probe.height/16) {
+                unsigned int bit=31-(unsigned int)(x*32/probe.width);
+                value=(code&(UINT32_C(1)<<bit)) ? white : black;
+            }
+            uint64_t at=y*probe.pitch+x*bytes;
+            for (unsigned int i=0;i<bytes;++i) { probe_pixels[at+i]=(uint8_t)(value>>(8*i)); }
+        }
+    }
+    __asm__ volatile("sfence" : : : "memory");
+}
+void framebuffer_probe_stage(unsigned int stage)
+{
+    probe_stage=stage;
+    if (!probe_safe || stage<1 || stage>11) { return; }
+    const uint8_t *color=probe_colors[stage-1];
+    if (stage==SEYRIX_BOOT_STOP) { arch_disable_interrupts(); }
+    probe_paint(color[0],color[1],color[2],0,false);
+    if (stage==SEYRIX_BOOT_STOP) { arch_halt(); }
+    log_hex("PHYSICAL FB stage: ",stage);
+    /* Visibility delay independent of PIT/interrupts; fixed finite bound. */
+    for (unsigned int i=0;i<2000000;++i) { __asm__ volatile("pause"); }
+}
+void framebuffer_descriptor_checkpoint(unsigned int checkpoint)
+{
+#if SEYRIX_DESCRIPTOR_STOP
+    if (!probe_safe || checkpoint<1 || checkpoint>20) { return; }
+    probe_paint((uint8_t)(32+(checkpoint*53)%192),
+                (uint8_t)(32+(checkpoint*97)%192),
+                (uint8_t)(32+(checkpoint*137)%192),checkpoint,true);
+    if (checkpoint==SEYRIX_DESCRIPTOR_STOP) { arch_halt(); }
+#else
+    (void)checkpoint;
+#endif
+}
+
+#if SEYRIX_STARTUP_STOP
+void framebuffer_startup_checkpoint(unsigned int checkpoint)
+{
+    if (checkpoint!=SEYRIX_STARTUP_STOP) { return; }
+    arch_disable_interrupts();
+    /* Use the saved aperture, independent of mutable console state. Validate
+     * its active mapping even when called under a userspace CR3. No serial,
+     * allocation or console operation may occur between paint and halt. */
+    if (!probe_safe || !vmm_boot_range((uint64_t)probe_pixels,probe_layout.size,probe_hhdm,true)) { arch_halt(); }
+    uint32_t state=0;
+    if (owned_mapping) { state|=1; }
+    if (pixels==probe_pixels) { state|=2; }
+    if (screen.width==probe.width && screen.height==probe.height && screen.pitch==probe.pitch &&
+        screen.bpp==probe.bpp && screen.red_mask_size==probe.red_mask_size &&
+        screen.red_mask_shift==probe.red_mask_shift && screen.green_mask_size==probe.green_mask_size &&
+        screen.green_mask_shift==probe.green_mask_shift && screen.blue_mask_size==probe.blue_mask_size &&
+        screen.blue_mask_shift==probe.blue_mask_shift) { state|=4; }
+    if (physical==probe_layout.physical && length==probe_layout.size &&
+        map_start==probe_layout.start && map_end==probe_layout.end) { state|=8; }
+    if (screen.width>=12 && screen.height>=16 && console_column<screen.width/12 && console_row<screen.height/16) { state|=16; }
+    probe_paint((uint8_t)(32+(checkpoint*53)%192),
+                (uint8_t)(32+(checkpoint*97)%192),
+                (uint8_t)(32+(checkpoint*137)%192),checkpoint|(state<<8),true);
+    arch_halt();
+}
+#endif
+void framebuffer_probe_start(const struct limine_framebuffer_response *response,uint64_t hhdm,const struct limine_memmap_response *memory)
+{
+    probe_stage=1; /* Entry latched; no store until access has been validated. */
+    if (!response || !vmm_boot_range((uint64_t)response,sizeof(*response),hhdm,false) ||
+        response->revision>1 || !response->framebuffer_count || response->framebuffer_count>64 ||
+        !vmm_boot_range((uint64_t)response->framebuffers,response->framebuffer_count*sizeof(void *),hhdm,false)) { return; }
+    for (uint64_t i=0;i<response->framebuffer_count;++i) {
+        const struct limine_framebuffer *f=response->framebuffers[i];
+        if (!vmm_boot_range((uint64_t)f,offsetof(struct limine_framebuffer,mode_count),hhdm,false) ||
+            !fb_layout_validate(f,hhdm,&probe_layout) ||
+            !vmm_boot_range((uint64_t)f->address,probe_layout.size,hhdm,true) ||
+            !early_aperture(memory,hhdm,&probe_layout)) { continue; }
+        /* Only scalar prefix fields are copied; never retain EDID/mode pointers. */
+        probe.width=f->width; probe.height=f->height; probe.pitch=f->pitch; probe.bpp=f->bpp;
+        probe.red_mask_size=f->red_mask_size; probe.red_mask_shift=f->red_mask_shift;
+        probe.green_mask_size=f->green_mask_size; probe.green_mask_shift=f->green_mask_shift;
+        probe.blue_mask_size=f->blue_mask_size; probe.blue_mask_shift=f->blue_mask_shift;
+        probe_pixels=f->address; probe_hhdm=hhdm; probe_safe=true;
+        framebuffer_probe_stage(1);
+        framebuffer_probe_stage(2);
+        framebuffer_probe_stage(3);
+        return;
+    }
+}
+void framebuffer_probe_prepared(void)
+{
+    if (!probe_safe) { return; }
+    for (uint64_t p=probe_layout.start;p<probe_layout.end;p+=4096) {
+        struct page_mapping m;
+        if (!vmm_query_page(probe_hhdm+p,&m) || m.physical!=p || !m.writable || m.executable || m.user) {
+            kernel_panic("Physical probe replacement framebuffer mapping invalid");
+        }
+    }
+    framebuffer_probe_stage(7);
+}
+void framebuffer_probe_switching(void) { probe_safe=false; }
+void framebuffer_probe_switched(void)
+{
+    if (!probe_pixels) { return; }
+    /* Before any post-CR3 store, validate the active translation of every page. */
+    if (!vmm_boot_range((uint64_t)probe_pixels,probe_layout.size,probe_hhdm,true)) {
+        kernel_panic("Physical probe active framebuffer mapping invalid");
+    }
+    probe_safe=true;
+    framebuffer_probe_stage(8);
+    framebuffer_probe_stage(9);
+}
+void framebuffer_probe_failure(uint32_t code,bool exception)
+{
+    if (!probe_safe || probe_failing) { return; }
+    probe_failing=true; probe_safe=false;
+    /* A fault during this walk cannot recurse into another framebuffer store. */
+    if (!vmm_boot_range((uint64_t)probe_pixels,probe_layout.size,probe_hhdm,true)) { return; }
+    probe_paint(255,exception ? 0 : 64,exception ? 0 : 192,code,true);
+}
+#else
+void framebuffer_probe_start(const struct limine_framebuffer_response *r,uint64_t h,const struct limine_memmap_response *m) { (void)r; (void)h; (void)m; }
+void framebuffer_probe_stage(unsigned int stage) { (void)stage; }
+void framebuffer_descriptor_checkpoint(unsigned int checkpoint) { (void)checkpoint; }
+void framebuffer_probe_prepared(void) { }
+void framebuffer_probe_switching(void) { }
+void framebuffer_probe_switched(void) { }
+void framebuffer_probe_failure(uint32_t code,bool exception) { (void)code; (void)exception; }
+#endif
+
+#if SEYRIX_CONSOLE_VISIBILITY
+#if SEYRIX_CONSOLE_VISIBILITY >= 3
+static unsigned int visibility_writes;
+#endif
+#if SEYRIX_CONSOLE_VISIBILITY >= 6
+static void visibility_snapshot(volatile uint64_t *out)
+{
+    out[0]=owned_mapping; out[1]=(uint64_t)pixels;
+    out[2]=screen.width; out[3]=screen.height; out[4]=screen.pitch; out[5]=screen.bpp;
+    out[6]=screen.red_mask_size; out[7]=screen.red_mask_shift;
+    out[8]=screen.green_mask_size; out[9]=screen.green_mask_shift;
+    out[10]=screen.blue_mask_size; out[11]=screen.blue_mask_shift;
+    out[12]=physical; out[13]=length; out[14]=map_start; out[15]=map_end;
+    out[16]=vmm_active_root(); out[17]=console_column; out[18]=console_row;
+    uint64_t good=0,total=0;
+    if (length && length<=UINT64_C(64)*1024*1024 && map_end>map_start && map_end-map_start<=UINT64_C(65)*1024*1024) {
+        for (uint64_t p=map_start;p<map_end;p+=4096) {
+            struct page_mapping m; ++total;
+            if (vmm_query_page(boot_info.hhdm+p,&m) && m.physical==p && m.writable && !m.user && !m.executable) { ++good; }
+        }
+    }
+    out[19]=good; out[20]=total;
+    out[21]=length && pixels && vmm_boot_range((uint64_t)pixels,length,boot_info.hhdm,true);
+    uint64_t hash=UINT64_C(14695981039346656037),nonzero=0;
+    /* Read-only whole aperture, bounded and only after safe mapping. */
+    if (out[21] && screen.height && screen.pitch && screen.pitch<=length/screen.height) {
+        for (uint64_t i=0;i<length;++i) { uint8_t b=pixels[i]; hash=(hash^b)*UINT64_C(1099511628211); nonzero+=b!=0; }
+    }
+    out[22]=hash; out[23]=nonzero;
+}
+#endif
+#if SEYRIX_CONSOLE_VISIBILITY >= 3
+void framebuffer_visibility_write(bool before,const char *data,uint64_t size)
+{
+    (void)data;
+#if SEYRIX_CONSOLE_VISIBILITY >= 6
+    framebuffer_visibility_evidence.magic=UINT64_C(0x5345585649533031);
+    if (before && !visibility_writes) { framebuffer_visibility_evidence.chars=0; }
+    if (visibility_writes<16) {
+        if (before) {
+            framebuffer_visibility_evidence.lengths[visibility_writes]=size;
+            framebuffer_visibility_evidence.write_stores[visibility_writes]=framebuffer_visibility_evidence.stores;
+            framebuffer_visibility_evidence.write_foreground[visibility_writes]=framebuffer_visibility_evidence.foreground;
+            visibility_snapshot(framebuffer_visibility_evidence.before[visibility_writes]);
+        } else {
+            framebuffer_visibility_evidence.write_stores[visibility_writes]=framebuffer_visibility_evidence.stores-framebuffer_visibility_evidence.write_stores[visibility_writes];
+            framebuffer_visibility_evidence.write_foreground[visibility_writes]=framebuffer_visibility_evidence.foreground-framebuffer_visibility_evidence.write_foreground[visibility_writes];
+            visibility_snapshot(framebuffer_visibility_evidence.after[visibility_writes]);
+        }
+    }
+#else
+    (void)size;
+#endif
+    if (!before) {
+        ++visibility_writes;
+#if SEYRIX_CONSOLE_VISIBILITY >= 6
+        framebuffer_visibility_evidence.writes=visibility_writes;
+#endif
+#if SEYRIX_CONSOLE_VISIBILITY >= 3 && SEYRIX_CONSOLE_VISIBILITY <= 5
+        if (visibility_writes==SEYRIX_CONSOLE_VISIBILITY-2) { arch_halt(); }
+#endif
+    }
+}
+#endif
+void framebuffer_visibility_ready(void)
+{
+#if SEYRIX_CONSOLE_VISIBILITY >= 6
+    if (framebuffer_visibility_evidence.ready) { return; }
+#endif
+#if SEYRIX_CONSOLE_VISIBILITY == 8
+    irq_state visibility_flags=arch_irq_save();
+#else
+    arch_disable_interrupts();
+#endif
+#if SEYRIX_CONSOLE_VISIBILITY >= 6
+    visibility_snapshot(framebuffer_visibility_evidence.prompt);
+    framebuffer_visibility_evidence.clears_at_ready=framebuffer_visibility_evidence.clears;
+    framebuffer_visibility_evidence.stores_at_ready=framebuffer_visibility_evidence.stores;
+    framebuffer_visibility_evidence.ready=1;
+#endif
+#if SEYRIX_CONSOLE_VISIBILITY == 2 || SEYRIX_CONSOLE_VISIBILITY == 7
+    const char marker[]="[VIS]";
+    for (unsigned int i=0;i<sizeof(marker)-1;++i) { framebuffer_console_put(marker[i]); }
+#endif
+#if SEYRIX_CONSOLE_VISIBILITY == 8
+    /* Preserve the actual IF=0 syscall environment; the scheduler's idle
+     * thread enables interrupts after the ordinary locked stdin wait. */
+    arch_irq_restore(visibility_flags);
+    return;
+#else
+#if SEYRIX_CONSOLE_VISIBILITY >= 6
+    visibility_snapshot(framebuffer_visibility_evidence.final);
+#endif
+    arch_halt();
+#endif
+}
+#if SEYRIX_CONSOLE_VISIBILITY == 8
+void framebuffer_visibility_tick(void)
+{
+    if (framebuffer_visibility_evidence.ready && ++framebuffer_visibility_evidence.later_ticks==100) {
+        visibility_snapshot(framebuffer_visibility_evidence.final);
+        arch_halt();
+    }
+}
+#endif
+#endif

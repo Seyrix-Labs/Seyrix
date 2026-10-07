@@ -1,7 +1,7 @@
 # Generic PCI interrupt ownership
 
 `pci_request_interrupt(device, handler, context, allowed, &handle)` centrally
-prefers MSI-X, then MSI, then the existing exclusive PIC INTx fallback. Mode bits
+prefers MSI-X, then MSI, then ACPI-resolved IOAPIC INTx. Mode bits
 allow tests to constrain the choice. A request returns a masked opaque handle;
 `pci_interrupt_enable` follows publication of the driver's rings and device state.
 `pci_interrupt_disable` masks the device before software dispatch.
@@ -38,12 +38,21 @@ and permanently resident architecture page-table frames. Config mappings and
 BAR mappings have separate counters. Capability snapshots use bounded stack
 storage and require no mappings or heap allocations.
 
-Legacy INTx remains limited to an assigned pin/line 3-15 (excluding 8 and 13)
-that is currently masked and available for exclusive PIC registration. Firmware
-Interrupt Line is only the existing platform hint; this is not a general route
-proof. **ACPI _PRT, AML, PCI link devices and IOAPIC-backed PCI INTx routing were
-not implemented.** They belong to Phase6B.3.
+Modern INTx reads only Interrupt Pin to obtain INTA..INTD identity. ACPI root,
+bridge swizzling and cached `_PRT`/assigned `_CRS` resolve its GSI. The IRQ handle
+records PCI association, pin, ACPI root/scope/source/index, GSI, level/polarity,
+sharing and IOAPIC backing. `pci_interrupt_route` exposes chip/entry/vector
+metadata. Invalid or unavailable firmware routes reject INTx; Interrupt Line
+is never authoritative. See [routing](pci-routing.md) and [AML](acpi-aml.md).
 
+Shareable level routes use an IOAPIC group with up to eight owners. A generic
+adapter reads each function's PCI Status.Interrupt Status bit and invokes that
+owner's existing callback only when its INTx is asserted. This supplies claimed
+semantics without making drivers know their route. Modern PCI functions must
+implement Interrupt Status correctly. MSI/MSI-X remain exclusive. Edge or
+nonshareable link routes use exclusive IOAPIC ownership. One member's disable
+or removal does not mask another enabled owner; the last owner masks and
+releases/quarantines the route. Generic dispatch EOIs once after every group.
 Focused tests inject generic dispatch frames to distinguish ownership and late
 vector handling, and use test-only configuration shadows for malformed layouts
 and function-mask enable failure. Production builds contain no shadow backend.

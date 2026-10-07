@@ -13,3 +13,9 @@ int64_t readdir(int64_t fd,struct seyrix_dirent *e) { return call(SEYRIX_SYS_REA
 int64_t spawn(const char *p) { return call(SEYRIX_SYS_SPAWN,(uint64_t)p,0,0); }
 int64_t wait(int64_t pid) { return call(SEYRIX_SYS_WAIT,(uint64_t)pid,0,0); }
 int64_t clear(void) { return call(SEYRIX_SYS_TTY_CLEAR,0,0,0); }
+int64_t storage_info(void) { return call(SEYRIX_SYS_STORAGE_INFO,0,0,0); }
+int64_t mount(const char *d,const char *p) { return call(SEYRIX_SYS_MOUNT,(uint64_t)d,(uint64_t)p,0); }
+int64_t unmount(void) { return call(SEYRIX_SYS_MOUNT,0,0,0); }
+int64_t storage_readtest(void) { return call(SEYRIX_SYS_STORAGE_INFO,1,0,0); }
+
+int64_t storage_ahci(void) { return call(SEYRIX_SYS_STORAGE_INFO,2,0,0); }

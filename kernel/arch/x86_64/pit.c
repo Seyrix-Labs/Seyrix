@@ -4,6 +4,10 @@
 #include <seyrix/time.h>
 #include <seyrix/panic.h>
 #include <seyrix/log.h>
+#include <seyrix/usb.h>
+#include <seyrix/nvme.h>
+#include <seyrix/ahci.h>
+#include <seyrix/framebuffer.h>
 #include "io.h"
 /* 1193182 Hz nominal PC PIT; divisor 11932 gives approximately 100 Hz.
  * Fixed divisor avoids drift from treating each tick as exactly 10 ms. */
@@ -17,6 +21,10 @@ static void timer_interrupt(void *context)
     (void)context;
     if (ticks != UINT64_MAX) { ++ticks; }
     scheduler_tick();
+    usb_topology_tick();
+    nvme_tick();
+    ahci_tick();
+    framebuffer_visibility_tick();
 }
 bool timer_init(void)
 {

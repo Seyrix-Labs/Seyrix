@@ -1,0 +1,514 @@
+#include <seyrix/ahci.h>
+#include <seyrix/pci_mapping.h>
+#include <seyrix/dma.h>
+#include <seyrix/sync.h>
+#include <seyrix/scheduler.h>
+#include <seyrix/time.h>
+#include <seyrix/log.h>
+#include <seyrix/memory.h>
+#include <seyrix/gpt.h>
+#include <seyrix/tty.h>
+#define AHCI_MMIO UINT64_C(0xffffffffae400000)
+#define AE (1u<<31)
+#define PORT_ERRORS ((1u<<30)|(1u<<29)|(1u<<28)|(1u<<27)|(1u<<26)|(1u<<24)|(1u<<4))
+#define PORT_IRQS (PORT_ERRORS|0x0bu|(1u<<6)|(1u<<22))
+#ifndef SEYRIX_AHCI_IRQ
+#define SEYRIX_AHCI_IRQ PCI_IRQ_DEFAULT
+#endif
+struct hba;
+/* Frozen initialization evidence. Reporting must never access MMIO or DMA. */
+struct port_snapshot { uint32_t ssts,sig,tfd,cmd; };
+struct port_diagnostic {
+    struct port_snapshot initial,final;
+    uint32_t post_reset_ssts;
+    char published_name[BLOCK_NAME];
+    bool post_reset_sampled,link_lost,recovery;
+    bool sampled,presence,reset_attempted,reset_succeeded,identify_submitted,identifying,parsed;
+    enum block_result identify_result;
+    uint32_t identify_irq,identify_tfd,identify_bytes;
+    uint8_t identify_fis_status,identify_fis_error;
+    const char *reason;
+};
+struct sata_port {
+    struct hba *hba; unsigned int number;
+    struct dma_region list,fis,table,bounce;
+    struct ata_identity identity; struct block_device *block;
+    struct port_diagnostic diagnostic;
+    bool owned,running,failed,busy,outstanding,done;
+    uint64_t waiter,deadline,commands,interrupts;
+    uint32_t expected; enum block_result result;
+};
+struct hba {
+    struct pci_device pci; struct pci_bar bar; struct pci_mapping mapping; struct pci_irq *irq;
+    struct ahci_caps caps; struct sata_port port[AHCI_PORTS];
+    unsigned int index; uint32_t version; const char *init_stage;
+    bool used,valid,owned,enabled,failed,cleaned,stopping;
+};
+static struct hba hbas[AHCI_CONTROLLERS];
+static bool initialized;
+static unsigned int next_disk;
+#ifndef AHCI_MMIO_READ
+#define AHCI_MMIO_READ(base,offset) (*(volatile uint32_t *)((base)+(offset)))
+#define AHCI_MMIO_WRITE(base,offset,value) (*(volatile uint32_t *)((base)+(offset))=(value))
+#endif
+static uint32_t rd(struct hba *h,unsigned int offset) { return AHCI_MMIO_READ(h->mapping.pointer,offset); }
+static void wr(struct hba *h,unsigned int offset,uint32_t value) { AHCI_MMIO_WRITE(h->mapping.pointer,offset,value); }
+static unsigned int offset(struct sata_port *p,unsigned int reg) { return 0x100+0x80*p->number+reg; }
+static uint32_t prd(struct sata_port *p,unsigned int reg) { return rd(p->hba,offset(p,reg)); }
+static void pwr(struct sata_port *p,unsigned int reg,uint32_t value) { wr(p->hba,offset(p,reg),value); }
+static struct port_snapshot snapshot(struct sata_port *p)
+{
+    return (struct port_snapshot){prd(p,0x28),prd(p,0x24),prd(p,0x20),prd(p,0x18)};
+}
+static bool reject(struct sata_port *p,const char *reason)
+{
+    p->diagnostic.reason=reason; return false;
+}
+/* Transition polling only. Submitted commands are completed exclusively by IRQ.
+ * Both delivered-time and iteration bounds protect firmware/controller waits. */
+static bool wait_reg(struct hba *h,unsigned int reg,uint32_t mask,uint32_t value,unsigned int ticks)
+{
+    uint64_t deadline=kernel_ticks()+ticks;
+    for (unsigned int n=0;n<1000000;++n) {
+        uint32_t current=rd(h,reg);
+        if (current==UINT32_MAX) { return false; }
+        if ((current&mask)==value) { return true; }
+        if (kernel_ticks()>=deadline) { return false; } thread_yield();
+    }
+    return false;
+}
+static bool stop(struct sata_port *p)
+{
+    uint32_t cmd=prd(p,0x18); if (cmd==UINT32_MAX) { return false; }
+    pwr(p,0x14,0); pwr(p,0x18,cmd&~1u);
+    if (!wait_reg(p->hba,offset(p,0x18),1u<<15,0,100)) { return false; }
+    pwr(p,0x18,prd(p,0x18)&~(1u<<4));
+    if (!wait_reg(p->hba,offset(p,0x18),1u<<14,0,100)) { return false; }
+    p->running=false; return true;
+}
+static void port_fail(struct sata_port *p,enum block_result result,const char *reason)
+{
+    if (!p->failed) { log_text("AHCI port failed: "); log_text(reason); log_text("\n"); }
+    if (p->diagnostic.identifying) { p->diagnostic.reason=reason; p->diagnostic.identify_tfd=prd(p,0x20); }
+    p->failed=true; p->result=result;
+    /* Never free or rewrite in-flight DMA here. Cleanup later proves CR/FR=0. */
+    pwr(p,0x14,0);
+    if (p->waiter) { (void)thread_wake(p->waiter); }
+}
+static void hba_fail(struct hba *h,const char *reason)
+{
+    h->failed=true; wr(h,4,AE);
+    for (unsigned int i=0;i<32;++i) { if (h->port[i].owned) { port_fail(&h->port[i],BLOCK_IO,reason); } }
+}
+static void interrupt(void *context)
+{
+    struct hba *h=context;
+    uint32_t pending=rd(h,8);
+    if (pending==UINT32_MAX || rd(h,4)==UINT32_MAX) { hba_fail(h,"controller MMIO unavailable"); return; }
+    pending&=h->caps.ports;
+    for (unsigned int i=0;i<32;++i) {
+        if (!(pending&(1u<<i))) { continue; }
+        struct sata_port *p=&h->port[i]; uint32_t status=prd(p,0x10);
+        if (p->owned && !p->failed) {
+            ++p->interrupts;
+            if (p->diagnostic.identifying) {
+                volatile uint8_t *fis=p->fis.address;
+                p->diagnostic.identify_irq=status; p->diagnostic.identify_tfd=prd(p,0x20);
+                p->diagnostic.identify_bytes=((volatile struct ahci_header *)p->list.address)->transferred;
+                p->diagnostic.identify_fis_status=fis[0x42]; p->diagnostic.identify_fis_error=fis[0x43];
+            }
+            uint32_t task=prd(p,0x20),link=prd(p,0x28);
+            if (status==UINT32_MAX || (status&PORT_ERRORS) || (task&0x21) || (link&0xf)!=3 || ((link>>8)&0xf)!=1) {
+                port_fail(p,BLOCK_IO,"interrupt task-file/link/HBA error");
+            } else if (p->outstanding && (status&3) && !(prd(p,0x38)&1) && !(task&0x88)) {
+                __asm__ volatile("lfence" : : : "memory");
+                volatile uint8_t *fis=p->fis.address;
+                volatile struct ahci_header *header=p->list.address;
+                if ((fis[0x40]==0x34 && (fis[0x42]&0x21)) ||
+                    (fis[0x20]==0x5f && (fis[0x22]&0x21)) || header->transferred!=p->expected) {
+                    port_fail(p,BLOCK_IO,"error FIS or short DMA transfer");
+                } else {
+                    p->result=BLOCK_OK; p->outstanding=false; p->done=true;
+                    if (p->waiter) { (void)thread_wake(p->waiter); }
+                }
+            }
+        }
+        pwr(p,0x10,status); /* W1C port before global status; INTx deasserts. */
+        wr(h,8,1u<<i);
+    }
+}
+void ahci_tick(void)
+{
+    for (unsigned int i=0;i<AHCI_CONTROLLERS;++i) {
+        struct hba *h=&hbas[i]; if (!h->enabled || h->failed || h->cleaned) { continue; }
+        if (rd(h,4)==UINT32_MAX || !(rd(h,4)&AE)) { hba_fail(h,"controller lost AHCI enable"); continue; }
+        for (unsigned int j=0;j<32;++j) {
+            struct sata_port *p=&h->port[j];
+            if (p->outstanding && !p->failed && kernel_ticks()>=p->deadline) { port_fail(p,BLOCK_TIMEOUT,"completion timeout; DMA retained"); }
+        }
+    }
+}
+static enum block_result submit(struct sata_port *p,uint8_t opcode,uint64_t lba,uint32_t count,size_t bytes)
+{
+    if (!arch_irq_enabled() || irq_in_dispatch()) {
+        if (opcode==0xec) { p->diagnostic.reason="IDENTIFY not submitted: interrupts disabled or inside IRQ dispatch"; }
+        return BLOCK_INVALID;
+    }
+    irq_state f=arch_irq_save();
+    if (p->failed || p->hba->failed || p->hba->stopping || !p->running) {
+        if (opcode==0xec) { p->diagnostic.reason=p->failed ? "IDENTIFY not submitted: port failed" : p->hba->failed ? "IDENTIFY not submitted: controller failed" : p->hba->stopping ? "IDENTIFY not submitted: controller stopping" : "IDENTIFY not submitted: port not running"; }
+        arch_irq_restore(f); return BLOCK_IO;
+    }
+    if (p->outstanding || prd(p,0x38) || prd(p,0x34)) {
+        if (opcode==0xec) { p->diagnostic.reason="IDENTIFY not submitted: outstanding command, PxCI or PxSACT busy"; }
+        arch_irq_restore(f); return BLOCK_BUSY;
+    }
+    /* IDENTIFY follows COMRESET's diagnostic FIS, whose DF/error fields do not
+     * describe a submitted command. Reads require a clean previous status. */
+    if (prd(p,0x20)&(opcode==0xec ? 0x88u : 0xa9u)) { log_hex("AHCI task-file before submission: ",prd(p,0x20)); port_fail(p,BLOCK_IO,"task-file not ready before submission"); arch_irq_restore(f); return BLOCK_IO; }
+    if (!ahci_build(p->list.address,p->table.address,p->table.physical,p->bounce.physical,bytes,p->hba->caps.address64,opcode,lba,count)) {
+        if (opcode==0xec) { p->diagnostic.reason="IDENTIFY not submitted: command table/PRDT validation failed"; }
+        arch_irq_restore(f); return BLOCK_INVALID;
+    }
+    memset(p->fis.address,0,256);
+    pwr(p,0x10,UINT32_MAX); wr(p->hba,8,1u<<p->number);
+    p->done=false; p->outstanding=true; p->expected=(uint32_t)bytes; p->result=BLOCK_IO;
+    p->waiter=thread_current_id(); p->deadline=kernel_ticks()+500; ++p->commands;
+    if (opcode==0xec) { p->diagnostic.identify_submitted=true; }
+    __asm__ volatile("sfence" : : : "memory"); pwr(p,0x38,1);
+    while (!p->done && !p->failed && !p->hba->failed) { thread_block_locked(); }
+    p->waiter=0; enum block_result result=p->result;
+    arch_irq_restore(f); return result;
+}
+static enum block_result read_blocks(void *context,uint64_t lba,uint32_t count,void *buffer,size_t bytes)
+{
+    struct sata_port *p=context;
+    if (!buffer || !count || count>AHCI_TRANSFER/p->identity.sector_size || bytes!=(size_t)count*p->identity.sector_size ||
+        !arch_irq_enabled() || irq_in_dispatch()) { return BLOCK_INVALID; }
+    if (lba>=p->identity.blocks || count>p->identity.blocks-lba) { return BLOCK_RANGE; }
+    irq_state f=arch_irq_save();
+    if (p->busy || p->failed || p->hba->failed || p->hba->stopping) { arch_irq_restore(f); return p->failed || p->hba->failed || p->hba->stopping ? BLOCK_IO : BLOCK_BUSY; }
+    p->busy=true; arch_irq_restore(f);
+    enum block_result result=submit(p,0x25,lba,count,bytes);
+    if (result==BLOCK_OK) { memcpy(buffer,p->bounce.address,bytes); }
+    f=arch_irq_save(); p->busy=false; arch_irq_restore(f); return result;
+}
+static bool allocate(struct sata_port *p,struct dma_region *r,unsigned int pages)
+{
+    return dma_alloc_pages_below(r,pages,p->hba->caps.address64 ? UINT64_MAX : UINT64_C(0x100000000));
+}
+static void unpublish(struct sata_port *p)
+{
+    if (!p->block) { return; }
+    irq_state f=arch_irq_save();
+    for (unsigned int i=BLOCK_LIMIT;i>0;--i) { struct block_device *d=block_at(i-1); if (d && d->parent==p->block) { (void)block_unregister(d); } }
+    (void)block_unregister(p->block); p->block=0; arch_irq_restore(f);
+}
+static void cleanup(struct hba *h)
+{
+    if (h->cleaned) { return; }
+    /* Must run in the control thread with no live readers or mount references. */
+    h->stopping=true; h->enabled=false; bool quiet=true;
+    if (h->owned) {
+        wr(h,4,AE);
+        for (unsigned int i=0;i<32;++i) { if (h->caps.ports&(1u<<i)) { quiet=stop(&h->port[i]) && quiet; } }
+    }
+    if (h->irq && (!pci_interrupt_disable(h->irq) || !pci_release_interrupt(h->irq))) { quiet=false; }
+    else { h->irq=0; }
+    pci_command(h->pci,(uint16_t)((pci_read(h->pci,4)|0x400u)&~4u));
+    for (unsigned int i=0;i<32;++i) {
+        struct sata_port *p=&h->port[i]; unpublish(p);
+        struct dma_region *regions[]={&p->list,&p->fis,&p->table,&p->bounce};
+        for (unsigned int j=0;j<4;++j) {
+            if (!regions[j]->physical) { continue; }
+            if (quiet) { (void)dma_release(regions[j]); } else { dma_quarantine(regions[j]); }
+        }
+    }
+    if (quiet && h->mapping.active) { (void)pci_unmap_bar(&h->mapping); }
+    h->failed=true; h->cleaned=true;
+    log_text(quiet ? "AHCI resources: quiesced and released.\n" : "AHCI resources: uncertain DMA quarantined.\n");
+}
+static uint16_t identity_word(const uint8_t *id,unsigned int n)
+{
+    return (uint16_t)(id[n*2]|((uint16_t)id[n*2+1]<<8));
+}
+static const char *identity_rejection(const uint8_t *id)
+{
+    uint16_t config=identity_word(id,0);
+    if (!config || config==0xffff || (config&0x8004)) { return "IDENTIFY rejected: invalid, incomplete or non-ATA configuration word"; }
+    if ((identity_word(id,49)&0x300)!=0x300) { return "IDENTIFY rejected: DMA or LBA addressing unsupported"; }
+    if ((identity_word(id,83)&0xc400)!=0x4400 || !(identity_word(id,86)&0x400)) { return "IDENTIFY rejected: LBA48 unsupported, disabled or invalid support word"; }
+    if (id[510]==0xa5) {
+        unsigned int sum=0; for (unsigned int i=0;i<512;++i) { sum+=id[i]; }
+        if (sum&255) { return "IDENTIFY rejected: invalid integrity checksum"; }
+    }
+    uint64_t blocks=0; for (unsigned int i=0;i<4;++i) { blocks|=(uint64_t)identity_word(id,100+i)<<(i*16); }
+    if (!blocks) { return "IDENTIFY rejected: zero LBA48 capacity"; }
+    if (blocks>UINT64_C(0x1000000000000)) { return "IDENTIFY rejected: capacity exceeds 48-bit address space"; }
+    return "IDENTIFY rejected: unsupported logical sector geometry (requires 512 or 4096 bytes)";
+}
+static bool setup_port(struct sata_port *p)
+{
+    struct hba *h=p->hba;
+    if (!stop(p)) { return reject(p,"port engine stop timeout or MMIO unavailable"); }
+    if (!allocate(p,&p->list,1)) { return reject(p,"command-list DMA allocation failed"); }
+    if (!allocate(p,&p->fis,1)) { return reject(p,"received-FIS DMA allocation failed"); }
+    if (!allocate(p,&p->table,1)) { return reject(p,"command-table DMA allocation failed"); }
+    p->owned=true;
+    pwr(p,0,p->list.physical); pwr(p,4,(uint32_t)(p->list.physical>>32));
+    pwr(p,8,p->fis.physical); pwr(p,12,(uint32_t)(p->fis.physical>>32));
+    pwr(p,0x30,UINT32_MAX); pwr(p,0x10,UINT32_MAX);
+    /* Disable ALPM; request active link, spin-up and power-on. FRE before ST. */
+    pwr(p,0x18,(prd(p,0x18)&~((15u<<28)|(1u<<26)|(1u<<27)))|(1u<<28)|0x16);
+    /* COMRESET refreshes the initial signature/task-file; no ATA write command. */
+    p->diagnostic.reset_attempted=true;
+    uint32_t control=prd(p,0x2c)&~0xfu; pwr(p,0x2c,(control&~0xf00u)|0x300u|1u);
+    /* Flush the posted assertion before measuring its hold time. At the
+     * fixed ~100 Hz timer rate, two boundaries guarantee a full period
+     * (>1 ms) even when assertion occurs immediately before a tick. */
+    if ((prd(p,0x2c)&15)!=1) { return reject(p,"COMRESET assertion not accepted or MMIO unavailable"); }
+    uint64_t until=kernel_ticks()+2;
+    unsigned int n=0; while (kernel_ticks()<until && n++<1000000) { thread_yield(); }
+    if (kernel_ticks()<until) { return reject(p,"COMRESET assertion timer did not advance"); }
+    pwr(p,0x2c,(control&~0xf00u)|0x300u);
+    if (!wait_reg(h,offset(p,0x28),0xf0f,0x103,500)) { return reject(p,"COMRESET failed: link did not reach DET=3/IPM=1"); }
+    p->diagnostic.reset_succeeded=true;
+    if (!wait_reg(h,offset(p,0x20),0x88,0,500)) { return reject(p,"task file BSY/DRQ did not clear after COMRESET"); }
+    if (!ahci_sata_present(prd(p,0x28),prd(p,0x24))) { log_text("AHCI skipped unsupported SATA signature.\n"); return reject(p,"unsupported device signature (requires ATA SATA)"); }
+    if (!allocate(p,&p->bounce,AHCI_TRANSFER/4096)) { return reject(p,"bounce-buffer DMA allocation failed"); }
+    pwr(p,0x30,UINT32_MAX); pwr(p,0x10,UINT32_MAX); wr(h,8,1u<<p->number);
+    pwr(p,0x14,PORT_IRQS); pwr(p,0x18,prd(p,0x18)|1u); p->running=true;
+    p->diagnostic.identifying=true;
+    p->diagnostic.identify_result=submit(p,0xec,0,0,512);
+    p->diagnostic.identifying=false;
+    if (p->diagnostic.identify_result!=BLOCK_OK) {
+        if (!p->diagnostic.reason) { p->diagnostic.reason="IDENTIFY not submitted: command slot/context/controller unavailable"; }
+        return false;
+    }
+    const uint8_t *id=p->bounce.address;
+    if (!ata_identify_parse(id,&p->identity)) {
+        return reject(p,identity_rejection(id));
+    }
+    p->diagnostic.parsed=true; p->diagnostic.reason="identified; block publication pending";
+    return true;
+}
+static bool initialize(struct hba *h)
+{
+    h->init_stage="PCI interrupt quiesce or ABAR layout validation failed";
+    /* Quiesce inherited messages and DMA before generic BAR size probing. */
+    pci_command(h->pci,(uint16_t)((pci_read(h->pci,4)|0x400u)&~4u));
+    if (!pci_interrupt_quiesce(h->pci) || (h->pci.header_type&127)!=0 ||
+        !pci_get_bar(h->pci,5,&h->bar) || h->bar.io || h->bar.wide || h->bar.prefetchable ||
+        !h->bar.base || (h->bar.base&0x3ff) || h->bar.size<0x180) { return false; }
+    pci_command(h->pci,(uint16_t)((pci_read(h->pci,4)|0x402u)&~4u));
+    h->init_stage="ABAR MMIO mapping failed";
+    if (!pci_map_bar(h->pci,5,0,h->bar.size<0x1100 ? h->bar.size : 0x1100,AHCI_MMIO+h->index*0x10000,&h->mapping)) { return false; }
+    /* GHC is accessible while AE is clear. Select AHCI before reading the
+     * remaining register interface, without resetting before BIOS handoff. */
+    h->init_stage="AHCI enable failed or inherited HBA reset active";
+    uint32_t ghc=rd(h,4);
+    if (ghc==UINT32_MAX || (ghc&1)) { return false; }
+    wr(h,4,AE);
+    if (!(rd(h,4)&AE)) { return false; }
+    h->init_stage="AHCI capability/version/implemented-port register validation failed";
+    h->version=rd(h,0x10);
+    if (!ahci_validate(rd(h,0),h->version,rd(h,0x0c),h->bar.size,&h->caps)) { return false; } h->valid=true;
+    for (unsigned int i=0;i<32;++i) {
+        struct sata_port *p=&h->port[i]; p->hba=h; p->number=i;
+        if (h->caps.ports&(1u<<i)) {
+            p->diagnostic.initial=snapshot(p); p->diagnostic.final=p->diagnostic.initial;
+            p->diagnostic.sampled=true;
+            unsigned int det=p->diagnostic.initial.ssts&15;
+            p->diagnostic.presence=det==1 || det==3;
+            p->diagnostic.reason="not probed: controller initialization stopped before port discovery";
+        }
+    }
+    h->init_stage="BIOS/OS handoff failed or timed out";
+    if (h->version>=0x10200 && (rd(h,0x24)&1)) {
+        uint32_t bohc=rd(h,0x28); if (bohc==UINT32_MAX) { return false; }
+        wr(h,0x28,(bohc&~(1u<<3))|2u);
+        if (!wait_reg(h,0x28,0x11,0,2500)) { log_text("AHCI BIOS handoff timeout.\n"); return false; }
+    }
+    h->init_stage="AHCI enable failed after BIOS handoff";
+    h->owned=true; wr(h,4,AE);
+    if (!(rd(h,4)&AE)) { return false; }
+    /* Reset inherited command ownership once, before allocating our DMA. */
+    h->init_stage="HBA reset timed out or MMIO unavailable";
+    wr(h,4,AE|1u);
+    if (!wait_reg(h,4,1,0,100)) { log_text("AHCI HBA reset timeout.\n"); return false; }
+    wr(h,4,AE);
+    h->init_stage="capability/port layout changed after HBA reset";
+    struct ahci_caps after;
+    if (!ahci_validate(rd(h,0),rd(h,0x10),rd(h,0x0c),h->bar.size,&after) ||
+        after.ports!=h->caps.ports || after.address64!=h->caps.address64 || !(rd(h,4)&AE)) { return false; }
+    if (rd(h,0)&(1u<<7)) { wr(h,0x14,0); } /* Disable command completion coalescing. */
+    h->init_stage="implemented port engine failed to stop before IRQ setup";
+    for (unsigned int i=0;i<32;++i) { if (h->caps.ports&(1u<<i)) { if (!stop(&h->port[i])) { return false; } pwr(&h->port[i],0x10,UINT32_MAX); } }
+    wr(h,8,UINT32_MAX);
+    struct pci_mmio_range excluded={h->bar.base,h->bar.size};
+    h->init_stage="interrupt allocation or enable failed";
+    if (!pci_request_interrupt_ex(h->pci,interrupt,h,SEYRIX_AHCI_IRQ,&excluded,1,&h->irq) || !pci_interrupt_enable(h->irq)) { return false; }
+    h->init_stage="controller failed during port initialization";
+    pci_command(h->pci,(uint16_t)(pci_read(h->pci,4)|6u));
+    wr(h,4,AE|2u); h->enabled=true;
+    log_text("AHCI IRQ: "); enum pci_irq_mode mode=pci_interrupt_mode(h->irq);
+    log_text(mode==PCI_IRQ_MSIX ? "MSI-X\n" : mode==PCI_IRQ_MSI ? "MSI\n" : "INTx\n");
+    for (unsigned int i=0;i<32;++i) {
+        if (!(h->caps.ports&(1u<<i))) { continue; }
+        struct sata_port *p=&h->port[i]; uint32_t link=prd(p,0x28);
+        p->diagnostic.post_reset_ssts=link; p->diagnostic.post_reset_sampled=true;
+        /* HBA reset can drop a firmware-established PHY. DET=3 before reset
+         * is credible device evidence, even though DET=0 now. Recover only
+         * these lost links; genuinely empty ports retain the cheap skip. */
+        p->diagnostic.link_lost=(p->diagnostic.initial.ssts&15)==3 && link!=UINT32_MAX && (link&15)==0;
+        p->diagnostic.recovery=p->diagnostic.link_lost;
+        if ((link&15)!=3 && (link&15)!=1 && !p->diagnostic.recovery) {
+            p->diagnostic.final=snapshot(p);
+            p->diagnostic.reason=link==UINT32_MAX ? "port MMIO unavailable" :
+                (link&15)==0 ? "skipped: no device/link detected (DET=0); COMRESET not attempted" :
+                (link&15)==4 ? "skipped: PHY offline (DET=4); COMRESET not attempted" :
+                "skipped: unsupported initial DET state; COMRESET not attempted";
+            log_text("AHCI absent port.\n"); continue;
+        }
+        if (!setup_port(p)) {
+            /* A failed port stays isolated. Retain its regions for HBA cleanup;
+             * other attached SATA disks can still be registered and read. */
+            p->diagnostic.final=snapshot(p);
+            port_fail(p,BLOCK_IO,"port initialization rejected"); (void)stop(p); continue;
+        }
+        char name[BLOCK_NAME]={'s','a','t','a',0}; unsigned int n=next_disk++,at=4,k=0; char digits[10];
+        do { digits[k++]=(char)('0'+n%10); n/=10; } while (n); while (k) { name[at++]=digits[--k]; } name[at]=0;
+        irq_state f=arch_irq_save(); p->block=block_register(name,p->identity.sector_size,p->identity.blocks,read_blocks,p); arch_irq_restore(f);
+        if (!p->block) { p->diagnostic.reason="identified but generic block registration failed"; p->diagnostic.final=snapshot(p); return false; }
+        memcpy(p->diagnostic.published_name,name,sizeof(name));
+        p->diagnostic.reason="published read-only SATA block device"; p->diagnostic.final=snapshot(p);
+        log_text("AHCI SATA device: "); log_text(name); log_text("\n  model: "); log_text(p->identity.model);
+        log_text("\n  serial: "); log_text(p->identity.serial); log_text("\n");
+        log_hex("  blocks: ",p->identity.blocks); log_hex("  block size: ",p->identity.sector_size);
+    }
+    return !h->failed;
+}
+static bool visit(struct pci_device d,uint32_t code,void *context)
+{
+    (void)context; if (code!=0x010601) { return true; }
+    unsigned int i; for (i=0;i<AHCI_CONTROLLERS && hbas[i].used;++i) { }
+    if (i==AHCI_CONTROLLERS) { log_text("AHCI controller limit reached.\n"); return true; }
+    struct hba *h=&hbas[i]; h->pci=d; h->used=true; h->index=i;
+    log_text("AHCI controller detected.\n");
+    if (!initialize(h)) { log_text("AHCI controller initialization rejected.\n"); cleanup(h); }
+    return true;
+}
+void ahci_init(void)
+{
+    if (initialized) { return; } initialized=true; pci_enumerate(visit,0);
+    static struct gpt_table table;
+    for (unsigned int i=0;i<AHCI_CONTROLLERS;++i) {
+        struct hba *h=&hbas[i]; if (!h->enabled || h->failed) { continue; }
+        for (unsigned int j=0;j<32;++j) {
+            struct sata_port *p=&h->port[j]; if (!p->block) { continue; }
+            enum gpt_result r=gpt_scan(p->block,&table);
+            if (r==GPT_OK) { r=gpt_publish(p->block,&table); }
+            log_text("AHCI GPT "); log_text(p->block->name);
+            log_text(r==GPT_OK ? ": OK\n" : r==GPT_NONE ? ": no GPT\n" : ": rejected\n");
+        }
+    }
+}
+void ahci_shutdown(void)
+{
+    for (unsigned int i=0;i<AHCI_CONTROLLERS;++i) {
+        struct hba *h=&hbas[i]; if (!h->used || h->cleaned) { continue; }
+        bool busy=false;
+        irq_state f=arch_irq_save();
+        for (unsigned int j=0;j<32;++j) {
+            struct sata_port *p=&h->port[j]; busy|=p->busy || p->waiter!=0;
+            for (unsigned int k=0;k<BLOCK_LIMIT;++k) { struct block_device *d=block_at(k); if (p->block && d && (d==p->block || d->parent==p->block) && d->references) { busy=true; } }
+        }
+        if (!busy) { h->stopping=true; }
+        arch_irq_restore(f);
+        if (busy) { log_text("AHCI shutdown deferred: active reader or mounted device.\n"); continue; }
+        cleanup(h);
+    }
+}
+static void report_text(const char *s) { size_t n=0; while (s[n]) { ++n; } tty_write(s,n); }
+static void report_number(uint64_t n) { char d[20]; unsigned int k=0; do { d[k++]=(char)('0'+n%10); n/=10; } while (n); while (k) { tty_write(&d[--k],1); } }
+void ahci_report(void)
+{
+    irq_state f=arch_irq_save(); unsigned int count=0;
+    for (unsigned int i=0;i<AHCI_CONTROLLERS;++i) { count+=hbas[i].used; }
+    report_text("AHCI controllers: "); report_number(count); report_text("\n");
+    for (unsigned int i=0;i<AHCI_CONTROLLERS;++i) {
+        struct hba *h=&hbas[i]; if (!h->used) { continue; }
+        report_text("AHCI controller "); report_number(i); report_text(h->failed ? " FAILED\n" : " READY\n");
+        for (unsigned int j=0;j<32;++j) {
+            struct sata_port *p=&h->port[j]; if (!p->block) { continue; }
+            report_text("  SATA "); report_text(p->block->name); report_text(" port "); report_number(j);
+            report_text(" model "); report_text(p->identity.model); report_text(p->failed ? " FAILED\n" : " READ-ONLY\n");
+        }
+    }
+    arch_irq_restore(f);
+}
+
+static void report_hex(uint32_t value)
+{
+    char text[10]={'0','x'}; const char digits[]="0123456789abcdef";
+    for (unsigned int i=0;i<8;++i) { text[9-i]=digits[value&15]; value>>=4; } tty_write(text,sizeof(text));
+}
+static const char *signature_class(uint32_t sig)
+{
+    switch (sig) {
+    case 0x00000101: return "ATA SATA";
+    case 0xeb140101: return "ATAPI (unsupported)";
+    case 0xc33c0101: return "enclosure management (unsupported)";
+    case 0x96690101: return "port multiplier (unsupported)";
+    case 0: return "none/unknown";
+    case UINT32_MAX: return "unavailable/unknown";
+    default: return "unknown (unsupported)";
+    }
+}
+static void report_snapshot(const char *label,const struct port_snapshot *s)
+{
+    report_text(label); report_text(" PxSSTS="); report_hex(s->ssts);
+    report_text(" DET="); report_number(s->ssts&15); report_text(" IPM="); report_number((s->ssts>>8)&15);
+    report_text(" PxSIG="); report_hex(s->sig); report_text(" PxTFD="); report_hex(s->tfd);
+    report_text(" PxCMD="); report_hex(s->cmd); report_text("\n");
+}
+void ahci_diagnostic_report(void)
+{
+    report_text("AHCI physical diagnostics: cached initialization state only\n");
+    for (unsigned int i=0;i<AHCI_CONTROLLERS;++i) {
+        const struct hba *h=&hbas[i]; if (!h->used) { continue; }
+        report_text("AHCI controller "); report_number(i); report_text(" implemented ports="); report_hex(h->caps.ports); report_text("\n");
+        if (!h->valid) { report_text("  Port register layout not validated; no safe port snapshots available.\n"); }
+        for (unsigned int j=0;j<AHCI_PORTS;++j) {
+            if (!(h->caps.ports&(1u<<j))) { continue; }
+            const struct sata_port *p=&h->port[j]; const struct port_diagnostic *d=&p->diagnostic;
+            report_text("  Port "); report_number(j); report_text("\n");
+            report_snapshot("    Initial",&d->initial);
+            if (d->post_reset_sampled) {
+                report_text("    Post-reset PxSSTS="); report_hex(d->post_reset_ssts);
+                report_text(" DET="); report_number(d->post_reset_ssts&15); report_text(" IPM="); report_number((d->post_reset_ssts>>8)&15); report_text("\n");
+                report_text("    Post-reset link lost: "); report_text(d->link_lost ? "YES" : "NO");
+                report_text("; recovery from pre-reset presence: "); report_text(d->recovery ? "YES\n" : "NO\n");
+            }
+            report_snapshot("    Final",&d->final);
+            report_text("    Initial device presence: "); report_text(d->presence ? "YES" : "NO");
+            report_text("; final active link: "); report_text((d->final.ssts&0xf0f)==0x103 ? "YES\n" : "NO\n");
+            report_text("    COMRESET: "); report_text(!d->reset_attempted ? "NOT ATTEMPTED\n" : d->reset_succeeded ? "SUCCEEDED (active link)\n" : "FAILED\n");
+            report_text("    Signature: "); report_text(signature_class(d->final.sig)); report_text("\n");
+            report_text("    IDENTIFY submitted: "); report_text(d->identify_submitted ? "YES" : "NO");
+            report_text("; completion: "); report_text(!d->identify_submitted ? "NOT SUBMITTED" : d->identify_result==BLOCK_OK ? "OK (BLOCK_OK)" : d->identify_result==BLOCK_TIMEOUT ? "TIMEOUT" : "ERROR");
+            report_text("; PxIS="); report_hex(d->identify_irq); report_text(" PxTFD="); report_hex(d->identify_tfd);
+            report_text(" FIS status="); report_hex(d->identify_fis_status); report_text(" FIS error="); report_hex(d->identify_fis_error);
+            report_text(" bytes="); report_number(d->identify_bytes); report_text("\n");
+            if (d->parsed) {
+                report_text("    Model: "); report_text(p->identity.model); report_text("; capacity sectors="); report_number(p->identity.blocks);
+                report_text("; logical sector bytes="); report_number(p->identity.sector_size); report_text("\n");
+            }
+            if (d->published_name[0]) { report_text("    Published device: "); report_text(d->published_name); report_text("\n"); }
+            report_text("    Reason: ");
+            if (d->reason && !memcmp(d->reason,"not probed:",11)) { report_text(h->init_stage ? h->init_stage : "controller initialization incomplete"); report_text("; "); }
+            report_text(d->reason ? d->reason : "initialization evidence unavailable"); report_text("\n");
+        }
+    }
+    report_text("AHCI cached diagnostics complete.\n");
+}

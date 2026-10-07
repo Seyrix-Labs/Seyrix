@@ -57,6 +57,16 @@ bool pci_release_interrupt(struct pci_irq *handle);
 unsigned int pci_interrupt_vector(const struct pci_irq *handle);
 enum pci_irq_mode pci_interrupt_mode(const struct pci_irq *handle);
 uint64_t pci_interrupt_mapping_pages(const struct pci_irq *handle);
+struct pci_irq_route_info {
+    struct pci_device device;
+    uint32_t gsi, source_index;
+    unsigned int vector, ioapic_chip, ioapic_entry;
+    uint16_t acpi_root, acpi_scope, acpi_source;
+    uint8_t pin;
+    bool low, level, shared, ioapic;
+};
+bool pci_interrupt_route(const struct pci_irq *handle, struct pci_irq_route_info *out);
+void pci_interrupt_diagnostics(const struct pci_irq *handle);
 #endif
 
 

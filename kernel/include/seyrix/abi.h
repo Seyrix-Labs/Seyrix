@@ -17,6 +17,10 @@
 #define SEYRIX_SYS_READDIR 10u
 #define SEYRIX_SYS_SPAWN 11u
 #define SEYRIX_SYS_WAIT 12u
+#define SEYRIX_SYS_STORAGE_INFO 13u
+#define SEYRIX_SYS_MOUNT 14u
+#define SEYRIX_ERR_IO 5
+#define SEYRIX_ERR_BUSY 16
 #define SEYRIX_ERR_CHILD 10
 #define SEYRIX_ERR_NOEXEC 8
 struct seyrix_dirent { uint64_t size; uint32_t type; uint32_t reserved; char name[128]; };

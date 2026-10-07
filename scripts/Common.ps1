@@ -2,7 +2,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $script:Root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $script:Build = Join-Path $script:Root 'build'
-$script:LimineCommit = '648e33afd153bdbf780ba123e45997428796395d'
+$script:LimineCommit = '7a9013f305de0bea1f6310e76e7baba30499fef0'
 
 function Invoke-Tool {
     param([string]$Executable, [string[]]$Arguments)
@@ -46,7 +46,7 @@ function Assert-Limine {
     }
     $commit = & $git -C $directory rev-parse HEAD
     if ($LASTEXITCODE -ne 0 -or $commit -ne $script:LimineCommit) {
-        throw 'Limine revision differs from the Phase 0 pin. Use a clean checkout from Fetch-Limine.ps1.'
+        throw 'Limine revision differs from the pinned boot dependency. Use a clean checkout from Fetch-Limine.ps1.'
     }
     $status = & $git -C $directory status --porcelain --untracked-files=no
     if ($LASTEXITCODE -ne 0 -or $status) { throw 'Limine checkout has modified tracked files.' }

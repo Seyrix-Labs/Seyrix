@@ -1,8 +1,85 @@
 #include <seyrix/vfs.h>
 #include <seyrix/abi.h>
 #include <seyrix/panic.h>
+#include <seyrix/fat32.h>
 static const struct filesystem *root;
+static const struct filesystem *bootstrap;
+static bool mounting;
+static unsigned int lookups;
 static struct file files[VFS_FILES];
+static struct { const char *name; const struct filesystem *fs; } drivers[4];
+static bool same(const char *a,const char *b) { while (*a && *a==*b) { ++a; ++b; } return *a==*b; }
+int vfs_register(const char *name,const struct filesystem *fs)
+{
+    if (!name || !*name || !fs || !fs->lookup || !fs->read || !fs->readdir) { return -SEYRIX_ERR_INVAL; }
+    for (unsigned int i=0;i<4;++i) { if (drivers[i].fs && same(name,drivers[i].name)) { return drivers[i].fs==fs ? 0 : -SEYRIX_ERR_BUSY; } }
+    for (unsigned int i=0;i<4;++i) { if (!drivers[i].fs) { drivers[i].name=name; drivers[i].fs=fs; return 0; } }
+    return -SEYRIX_ERR_NOMEM;
+}
+const struct filesystem *vfs_root(void) { return root; }
+int vfs_normalize(const char *p,char out[VFS_PATH_MAX])
+{
+    if (!p || *p!='/') { return -SEYRIX_ERR_INVAL; }
+    unsigned int length=0;
+    while (length<VFS_PATH_MAX && p[length]) { ++length; }
+    if (length==VFS_PATH_MAX) { return -SEYRIX_ERR_NAMETOOLONG; }
+    unsigned int used=1,floor=1; out[0]='/'; out[1]=0;
+    for (unsigned int i=1;i<length;) {
+        if (p[i]=='/') { ++i; continue; }
+        unsigned int start=i;
+        while (i<length && p[i]!='/') {
+            unsigned char c=(unsigned char)p[i++];
+            if (c<32 || c>126 || c=='\\' || c==':') { return -SEYRIX_ERR_INVAL; }
+        }
+        unsigned int n=i-start;
+        if (n==1 && p[start]=='.') { continue; }
+        if (n==2 && p[start]=='.' && p[start+1]=='.') {
+            while (used>floor && out[used-1]!='/') { --used; }
+            if (used>floor) { --used; } out[used]=0; continue;
+        }
+        if (used>1) { out[used++]='/'; }
+        if (n>=VFS_PATH_MAX-used) { return -SEYRIX_ERR_NAMETOOLONG; }
+        for (unsigned int j=0;j<n;++j) { out[used++]=p[start+j]; } out[used]=0;
+        if (same(out,"/initramfs")) { floor=used; }
+    }
+    return 0;
+}
+static int resolve(const char *path,const struct vnode **node)
+{
+    char canonical[VFS_PATH_MAX]; int r=vfs_normalize(path,canonical);
+    if (r) { return r; }
+    /* An explicit immutable namespace keeps boot programs reachable. */
+    const char prefix[]="/initramfs"; unsigned int i=0;
+    while (prefix[i] && canonical[i]==prefix[i]) { ++i; }
+    if (!prefix[i] && (!canonical[i] || canonical[i]=='/')) {
+        if (!bootstrap) { return -SEYRIX_ERR_NOENT; }
+        ++lookups; r=bootstrap->lookup(canonical[i] ? canonical+i : "/",node); --lookups; return r;
+    }
+    if (!root) { return -SEYRIX_ERR_INVAL; }
+    ++lookups; r=root->lookup(canonical,node); --lookups; return r;
+}
+int vfs_mount_block(const char *device,const char *path)
+{
+    if (!device || !*device) { return -SEYRIX_ERR_INVAL; }
+    char canonical[VFS_PATH_MAX]; int r=vfs_normalize(path,canonical);
+    if (r) { return r; }
+    if (!same(canonical,"/")) { return -SEYRIX_ERR_INVAL; }
+    if (mounting || lookups || vfs_open_count() || root!=bootstrap) { return -SEYRIX_ERR_BUSY; }
+    struct block_device *d=0;
+    for (unsigned int i=0;i<BLOCK_LIMIT;++i) { struct block_device *b=block_at(i); if (b && same(device,b->name)) { d=b; break; } }
+    if (!d) { return -SEYRIX_ERR_NOENT; }
+    mounting=true;
+    const struct filesystem *fs=0; r=fat32_prepare(d,&fs); mounting=false;
+    if (r) { return r; }
+    r=vfs_register("fat32",fs); if (r) { fat32_release(); return r; }
+    root=fs; return 0;
+}
+int vfs_unmount(void)
+{
+    if (mounting || lookups || vfs_open_count()) { return -SEYRIX_ERR_BUSY; }
+    if (root==bootstrap) { return -SEYRIX_ERR_INVAL; }
+    root=bootstrap; fat32_release(); return 0;
+}
 int vfs_path(const char *p)
 {
     if (!p || p[0] != '/') { return -SEYRIX_ERR_INVAL; }
@@ -22,19 +99,20 @@ int vfs_path(const char *p)
 int vfs_mount(const struct filesystem *fs)
 {
     if (root || !fs || !fs->lookup || !fs->read) { return -SEYRIX_ERR_INVAL; }
-    root = fs; return 0;
+    int r=vfs_register("initramfs",fs); if (r) { return r; }
+    root = fs; bootstrap=fs; return 0;
 }
 int vfs_open(const char *path, struct file **out)
 {
-    int error = vfs_path(path);
+    int error = 0;
     if (error) { return error; }
     if (!root || !out) { return -SEYRIX_ERR_INVAL; }
     const struct vnode *node = 0;
-    error = root->lookup(path, &node);
+    error = resolve(path, &node);
     if (error) { return error; }
     if (node->directory) { return -SEYRIX_ERR_ISDIR; }
     for (unsigned int i = 0; i < VFS_FILES; ++i) {
-        if (!files[i].used) { files[i] = (struct file){node, 0, true}; *out = &files[i]; return 0; }
+        if (!files[i].used) { files[i] = (struct file){.offset=0,.used=true,.owned=*node}; files[i].node=node->fs==bootstrap ? node : &files[i].owned; *out = &files[i]; return 0; }
     }
     return -SEYRIX_ERR_MFILE;
 }
@@ -74,14 +152,14 @@ unsigned int vfs_open_count(void)
 }
 int vfs_opendir(const char *path, struct file **out)
 {
-    int error = vfs_path(path); const struct vnode *node = 0;
+    int error = 0; const struct vnode *node = 0;
     if (error) { return error; }
     if (!root || !out) { return -SEYRIX_ERR_INVAL; }
-    error = root->lookup(path, &node);
+    error = resolve(path, &node);
     if (error) { return error; }
     if (!node->directory) { return -SEYRIX_ERR_NOTDIR; }
     for (unsigned int i = 0; i < VFS_FILES; ++i) {
-        if (!files[i].used) { files[i] = (struct file){node,0,true}; *out = &files[i]; return 0; }
+        if (!files[i].used) { files[i] = (struct file){.used=true,.owned=*node}; files[i].node=node->fs==bootstrap ? node : &files[i].owned; *out = &files[i]; return 0; }
     }
     return -SEYRIX_ERR_MFILE;
 }

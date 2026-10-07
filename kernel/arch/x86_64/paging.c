@@ -27,12 +27,15 @@ static uint64_t *table_pointer(uint64_t physical)
     return (uint64_t *)(boot_info.hhdm + physical);
 }
 
+static uint64_t table_allocations;
+uint64_t vmm_table_allocations(void) { return table_allocations; }
 static uint64_t new_table(void)
 {
     uint64_t physical = pmm_alloc_page();
     if (physical == 0) {
         return 0;
     }
+    ++table_allocations;
     uint64_t *table = table_pointer(physical);
     for (unsigned int i = 0; i < 512; ++i) {
         table[i] = 0;
@@ -275,12 +278,15 @@ void vmm_init(void)
         kernel_panic("Boot stack absent from owned page tables");
     }
     framebuffer_map();
+    framebuffer_probe_prepared();
     /* A CR3 reload does not flush global translations. Drop inherited PGE
      * before switching; Seyrix does not create global entries in Phase 1. */
     cr4 &= ~(UINT64_C(1) << 7);
     __asm__ volatile ("mov %0, %%cr4" : : "r"(cr4) : "memory");
+    framebuffer_probe_switching();
     __asm__ volatile ("mov %0, %%cr3" : : "r"(root) : "memory");
     active = true;
+    framebuffer_probe_switched();
     framebuffer_owned();
     uint64_t cr0;
     __asm__ volatile ("mov %%cr0, %0" : "=r"(cr0));

@@ -11,6 +11,26 @@
 #include <seyrix/log.h>
 #include <stddef.h>
 #include <seyrix/tty.h>
+#include <seyrix/nvme.h>
+#include <seyrix/storage.h>
+#include <seyrix/ahci.h>
+#include <seyrix/vfs.h>
+static void sys_mount(struct syscall_frame *f,struct process *p)
+{
+    if (!p->stdio) { f->rax=(uint64_t)-(int64_t)SEYRIX_ERR_BADF; return; }
+    if (!f->rdi) { f->rax=(uint64_t)(int64_t)vfs_unmount(); return; }
+    char device[BLOCK_NAME],path[VFS_PATH_MAX];
+    for (unsigned int field=0;field<2;++field) {
+        char *dst=field ? path : device; unsigned int limit=field ? sizeof(path) : sizeof(device);
+        uint64_t address=field ? f->rsi : f->rdi; bool ended=false;
+        for (unsigned int i=0;i<limit;++i) {
+            if (address>UINT64_MAX-i || !usercopy_from(dst+i,address+i,1)) { f->rax=(uint64_t)-(int64_t)SEYRIX_ERR_FAULT; return; }
+            if (!dst[i]) { ended=true; break; }
+        }
+        if (!ended) { f->rax=(uint64_t)-(int64_t)SEYRIX_ERR_NAMETOOLONG; return; }
+    }
+    f->rax=(uint64_t)(int64_t)vfs_mount_block(device,path);
+}
 static uint64_t calls;
 static const uint32_t syscall_table_version = SEYRIX_ABI_VERSION;
 static bool canonical_user(uint64_t p) { return p >= USER_MIN && p < USER_END && p <= UINT64_C(0x00007fffffffffff); }
@@ -30,6 +50,39 @@ static void sys_write_debug(struct syscall_frame *f, struct process *p)
     (void)p;
 }
 static void sys_getpid(struct syscall_frame *f, struct process *p) { f->rax = p->pid; }
+static bool storage_test_busy,storage_test_done,storage_test_pass;
+static uint64_t storage_test_waiter;
+static void storage_test_worker(void *argument)
+{
+    (void)argument;
+    bool passed=storage_readtest();
+    (void)arch_irq_save();
+    storage_test_pass=passed; storage_test_done=true;
+    (void)thread_wake(storage_test_waiter);
+    /* Publish completion and terminate atomically before the waiter reaps. */
+    thread_exit();
+}
+static void sys_storage_info(struct syscall_frame *f, struct process *p)
+{
+    if (!p->stdio) { f->rax=(uint64_t)-(int64_t)SEYRIX_ERR_BADF; return; }
+    if (!f->rdi) { storage_report(); f->rax=0; return; }
+    if (f->rdi==2) { ahci_diagnostic_report(); f->rax=0; return; }
+    if (f->rdi!=1) { f->rax=(uint64_t)-(int64_t)SEYRIX_ERR_INVAL; return; }
+    if (storage_test_busy) {
+        const char message[]="READ TEST FAIL: another read test is running\n";
+        tty_write(message,sizeof(message)-1); f->rax=(uint64_t)-(int64_t)SEYRIX_ERR_INVAL; return;
+    }
+    storage_test_busy=true; storage_test_done=false; storage_test_waiter=thread_current_id();
+    if (!thread_create(storage_test_worker,0)) {
+        storage_test_busy=false;
+        const char message[]="READ TEST FAIL: worker thread allocation failed\n";
+        tty_write(message,sizeof(message)-1);
+        f->rax=(uint64_t)-(int64_t)SEYRIX_ERR_INVAL; return;
+    }
+    while (!storage_test_done) { arch_syscall_block(); }
+    thread_reap(); storage_test_busy=false;
+    f->rax=storage_test_pass ? 0 : (uint64_t)-(int64_t)SEYRIX_ERR_INVAL;
+}
 int64_t file_syscall(struct syscall_frame *f, struct process *p);
 int64_t tty_syscall(struct syscall_frame *f, struct process *p);
 int64_t native_syscall(struct syscall_frame *f, struct process *p);
@@ -37,7 +90,7 @@ static void sys_tty(struct syscall_frame *f, struct process *p) { f->rax = (uint
 static void sys_native(struct syscall_frame *f, struct process *p) { f->rax = (uint64_t)native_syscall(f,p); }
 static void sys_file(struct syscall_frame *f, struct process *p) { f->rax = (uint64_t)file_syscall(f, p); }
 static const struct { uint32_t version; size_t count; const syscall_handler *entries; } syscall_table = {
-    SEYRIX_ABI_VERSION, 13, (const syscall_handler[]){sys_exit, sys_write_debug, sys_getpid, sys_file, sys_file, sys_file, sys_file, sys_tty, sys_tty, sys_native, sys_native, sys_native, sys_native}
+    SEYRIX_ABI_VERSION, 15, (const syscall_handler[]){sys_exit, sys_write_debug, sys_getpid, sys_file, sys_file, sys_file, sys_file, sys_tty, sys_tty, sys_native, sys_native, sys_native, sys_native, sys_storage_info,sys_mount}
 };
 void syscall_dispatch(struct syscall_frame *f)
 {

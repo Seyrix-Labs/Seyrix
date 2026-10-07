@@ -2,7 +2,7 @@
 $bytes = [IO.File]::ReadAllBytes("$script:Build/initramfs.sxr")
 if ($bytes.Length -lt 8 -or [BitConverter]::ToUInt32($bytes,0) -ne 0x31525853) { throw 'Invalid SXR1 header.' }
 $count = [BitConverter]::ToUInt32($bytes,4)
-if ($count -ne 12 -or $bytes.Length -lt 8 + 152 * $count) { throw 'Invalid archive record count/range.' }
+if ($count -ne 13 -or $bytes.Length -lt 8 + 152 * $count) { throw 'Invalid archive record count/range.' }
 $next = [uint64](8 + 152 * $count)
 $seen = @{}
 for ($i = 0; $i -lt $count; ++$i) {
@@ -23,7 +23,7 @@ for ($i = 0; $i -lt $count; ++$i) {
     $next += $size
 }
 if ($next -ne $bytes.Length) { throw 'Unexpected trailing archive bytes.' }
-foreach ($app in @('hello','filetest','sh','abihello','ttytest','ttyfault','ttyprogress')) {
+foreach ($app in @('hello','filetest','fatfiletest','sh','abihello','ttytest','ttyfault','ttyprogress')) {
     $record = $seen["/bin/$app"]
     $elf = [IO.File]::ReadAllBytes("$script:Build/$app.elf")
     if (!$record -or $record.Type -ne 0 -or $record.Size -ne $elf.Length) { throw "Missing executable $app" }

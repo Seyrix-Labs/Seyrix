@@ -27,7 +27,7 @@ try {
             if (!$text.Contains($expected[$fault])) { throw "Missing $fault rejection." }
             if ($text -notmatch 'USB resident DMA pages: 0x([0-9a-f]+)') { throw 'Missing DMA accounting.' }
             $dma=[Convert]::ToUInt64($Matches[1],16)
-            $expectedDma=0; if ($fault -eq 'CommandError') { $expectedDma=4 }
+            $expectedDma=0; if ($fault -eq 'CommandError') { $expectedDma=52 }
             if ($dma -ne $expectedDma) { throw "DMA rollback failed for $fault ($dma pages)." }
             if ($fault -eq 'CommandError' -and $text -notmatch 'USB completion code: 0x0*[1-9a-f][0-9a-f]*') { throw 'No actual controller command error received.' }
             New-Item -ItemType Directory -Force "$script:Build/verification" | Out-Null

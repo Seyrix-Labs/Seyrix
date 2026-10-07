@@ -6,6 +6,7 @@
 #include <seyrix/panic.h>
 #include <seyrix/framebuffer.h>
 #include <seyrix/arch.h>
+#include <seyrix/pci_routing.h>
 #define FIRMWARE_VA UINT64_C(0xffffffffa9000000)
 #define FIRMWARE_PAGES 16384u
 #define FIRMWARE_VIEWS 520u
@@ -87,6 +88,21 @@ void acpi_init(uint64_t rsdp)
     uint64_t before = pmm_free_count();
     if (!rsdp) { text("ACPI: RSDP unavailable; legacy backends retained.\n"); return; }
     valid = acpi_discover(rsdp,map_table,0,&platform);
+    acpi_routing_reset();
+    pci_routing_reset();
+    bool routing=valid && platform.dsdt_address;
+    for (unsigned int i=0;routing && i<=platform.ssdt_count;++i) {
+        uint64_t address=i ? platform.ssdt_addresses[i-1] : platform.dsdt_address;
+        const uint8_t *h=map_table(address,36,0);
+        uint32_t length=h ? (uint32_t)(h[4]|(uint32_t)h[5]<<8|(uint32_t)h[6]<<16|(uint32_t)h[7]<<24) : 0;
+        const uint8_t *t=length>=36 && length<=ACPI_MAX_TABLE_SIZE ? map_table(address,length,0) : 0;
+        uint8_t sum=0;
+        if (t) { for (unsigned int j=0;j<length;++j) { sum=(uint8_t)(sum+t[j]); } }
+        routing=t && !sum && t[0]==(i ? 'S' : 'D') && t[1]=='S' && t[2]=='D' && t[3]=='T' && acpi_routing_load(t+36,length-36);
+    }
+    routing=routing && acpi_routing_finish();
+    if (!routing) { acpi_routing_reset(); }
+    text(routing ? "ACPI PCI routing: namespace cached\n" : "ACPI PCI routing: unsupported or absent; INTx rejected\n");
     for (unsigned int i = 0; i < mapped_pages; ++i) {
         if (!vmm_unmap_page(FIRMWARE_VA+(uint64_t)i*4096)) { kernel_panic("ACPI mapping release"); }
     }

@@ -21,10 +21,10 @@ int main(void)
     check(open_path("/missing") == -SEYRIX_ERR_NOENT);
     check(open_path("") == -SEYRIX_ERR_INVAL);
     check(open_path("etc/seyrix-release") == -SEYRIX_ERR_INVAL);
-    check(open_path("/etc//seyrix-release") == -SEYRIX_ERR_INVAL);
-    check(open_path("/etc/../bin/hello") == -SEYRIX_ERR_INVAL);
-    check(open_path("/etc/./seyrix-release") == -SEYRIX_ERR_INVAL);
-    check(open_path("/etc/") == -SEYRIX_ERR_INVAL);
+    check(call(SEYRIX_SYS_CLOSE, (uint64_t)open_path("/etc//seyrix-release"), 0, 0) == 0);
+    check(call(SEYRIX_SYS_CLOSE, (uint64_t)open_path("/etc/../bin/hello"), 0, 0) == 0);
+    check(call(SEYRIX_SYS_CLOSE, (uint64_t)open_path("/etc/./seyrix-release"), 0, 0) == 0);
+    check(open_path("/etc/") == -SEYRIX_ERR_ISDIR);
     check(open_path("/etc/seyrix-release/child") == -SEYRIX_ERR_NOTDIR);
     long_path[0] = '/'; for (unsigned int i = 1; i < sizeof(long_path); ++i) { long_path[i] = 'a'; }
     check(open_path(long_path) == -SEYRIX_ERR_NAMETOOLONG);

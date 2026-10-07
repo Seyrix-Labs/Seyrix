@@ -121,3 +121,21 @@ __declspec(dllexport) int validate_pci(void)
     CHECK(pci_interrupt_vector(a)==0x52 && pci_release_interrupt(a) && !mapped_pages);
     return 0;
 }
+
+/* Phase6B2 host suite never requests INTx. Firmware and IOAPIC are unavailable
+ * in this isolated message-IRQ fixture; modern routing is tested separately. */
+#include <seyrix/pci_routing.h>
+#include <seyrix/ioapic.h>
+bool pci_resolve_intx(struct pci_device d,uint8_t p,struct pci_intx_route *r) { (void)d; (void)p; (void)r; return false; }
+const char *acpi_routing_path(uint16_t n) { (void)n; return "?"; }
+bool ioapic_init(void) { return false; }
+bool ioapic_request(uint32_t g,bool l,bool t,const void *o,irq_handler h,void *c,unsigned int *v) { (void)g;(void)l;(void)t;(void)o;(void)h;(void)c;(void)v;return false; }
+bool ioapic_request_shared(uint32_t g,bool l,bool t,const void *o,irq_claim_handler h,void *c,unsigned int *v) { (void)g;(void)l;(void)t;(void)o;(void)h;(void)c;(void)v;return false; }
+bool ioapic_shared_mask(uint32_t g,const void *o,bool m) { (void)g;(void)o;(void)m;return false; }
+bool ioapic_set_mask(uint32_t g,const void *o,bool m) { (void)g;(void)o;(void)m;return false; }
+bool ioapic_shared_release(uint32_t g,const void *o) { (void)g;(void)o;return false; }
+bool ioapic_release(uint32_t g,const void *o) { (void)g;(void)o;return false; }
+bool ioapic_shared_accounting(uint32_t g,struct ioapic_shared_stats *s) { (void)g;(void)s;return false; }
+const struct ioapic_info *ioapic_get_info(unsigned int *n) { *n=0;return 0; }
+bool ioapic_find_gsi(const struct ioapic_info *i,unsigned int n,uint32_t g,unsigned int *c,unsigned int *e) { (void)i;(void)n;(void)g;(void)c;(void)e;return false; }
+unsigned int acpi_pci_roots(const struct acpi_pci_root **out) { if (out) { *out=0; } return 0; }

@@ -25,3 +25,12 @@ from worker context; normal reports are otherwise silent.
 Tests exercise invalid lengths, modifiers, simultaneous keys, error reports,
 one thousand repeated held reports, hardware transfer-ring wrap and real shell
 commands with the emulated PS/2 controller absent.
+
+Phase 6B.4 scans up to eight configurations and all bounded interface/endpoint
+records. Vendor, nonboot HID and other composite interfaces may precede the
+selected keyboard. Each device has independent endpoint ring, report buffer,
+previous-key array and active ownership. Detach clears producer eligibility before
+retiring the slot; pool reuse starts from a zeroed HID state. Multiple keyboards
+feed the same existing queue without sharing their held-key history. Tests remove
+each keyboard in turn and demonstrate input through the survivor. Mouse interfaces
+are not selected; USB mouse remains deferred until desktop/windowing.

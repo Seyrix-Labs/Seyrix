@@ -4,7 +4,7 @@ $entries = @(
     @{Path='/etc'; Type=1; Data=[byte[]]@()},
     @{Path='/test'; Type=1; Data=[byte[]]@()}
 )
-foreach ($app in @('hello','filetest','sh','abihello','ttytest','ttyfault','ttyprogress')) {
+foreach ($app in @('hello','filetest','fatfiletest','sh','abihello','ttytest','ttyfault','ttyprogress')) {
     $path = "$script:Build/$app.elf"
     if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing required executable: $path" }
     $entries += @{Path="/bin/$app"; Type=0; Data=[IO.File]::ReadAllBytes($path)}
@@ -28,5 +28,3 @@ try {
     [IO.File]::WriteAllBytes("$script:Build/initramfs.sxr", $stream.ToArray())
 } finally { $writer.Dispose(); $stream.Dispose() }
 Write-Host "Built initramfs with $($entries.Count) entries, $offset bytes."
-
-
