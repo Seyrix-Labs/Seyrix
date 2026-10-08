@@ -8,6 +8,7 @@ $dir="$script:Build/verification/phase7a"
 New-Item -ItemType Directory -Force $dir | Out-Null
 $image="$dir/disk-$Sector.img"
 Invoke-Tool $python @("$PSScriptRoot/storage_image.py",$image,'--sector',[string]$Sector)
+$hash=(Get-FileHash -LiteralPath $image -Algorithm SHA256).Hash
 $serial="$dir/$tag-serial.log"; $errorLog="$dir/$tag-qemu.log"
 if (Test-Path -LiteralPath $serial) { Remove-Item -LiteralPath $serial }
 $arguments=@('-machine q35','-accel tcg','-m 128M','-smp 1',('-cdrom "{0}"' -f $BootImage),'-boot d','-display none','-monitor none','-no-reboot','-no-shutdown',('-serial "file:{0}"' -f $serial),
@@ -37,3 +38,5 @@ try {
     if (!$text.Contains("Phase7A namespaces: 0x$hex") -or !$text.Contains("NVMe IRQ: $ExpectedIrq") -or !$text.Contains('NVMe resources: quiesced and released.') -or !$text.Contains('Phase7A invariants failed: 0x0000000000000000')) { throw "Storage matrix assertions: $text" }
     Write-Host "PASS: NVMe $tag namespaces=$expected GPT/PRP/partition stress."
 } finally { if (!$qemu.HasExited) { Stop-Process -Id $qemu.Id -Force }; $qemu.WaitForExit() }
+
+if ((Get-FileHash -LiteralPath $image -Algorithm SHA256).Hash -ne $hash) { throw "NVMe read fixture changed." }

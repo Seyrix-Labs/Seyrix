@@ -19,17 +19,20 @@ static enum usb_bulk_result bulk(void *ctx,bool in,void *buffer,size_t length,si
         return m->fault;
     }
     if (!m->stage) {
-        if (in || length!=31 || getle(p)!=0x43425355 || p[13] || p[14]>16 || p[14]<1 || p[12]!=(getle(p+8) ? 128 : 0)) { return USB_BULK_IO; }
+        if (in || length!=31 || getle(p)!=0x43425355 || p[13] || p[14]>16 || p[14]<1 || p[12]!=(getle(p+8) && p[15]!=0x2a && p[15]!=0x8a ? 128 : 0)) { return USB_BULK_IO; }
         m->tag=getle(p+4); m->bytes=getle(p+8); memcpy(m->cdb,p+15,16);
         m->stage=m->bytes ? 1 : 2; ++m->commands;
         if (!m->cdb[0]) { ++m->tur; }
         *actual=31; return USB_BULK_OK;
     }
-    if (!in) { return USB_BULK_IO; }
+    if (!in && !(m->stage==1 && (m->cdb[0]==0x2a || m->cdb[0]==0x8a))) { return USB_BULK_IO; }
     if (m->stage==1) {
         if (length!=m->bytes) { return USB_BULK_IO; }
-        memset(p,0,length);
+        if (in) { memset(p,0,length); }
         switch (m->cdb[0]) {
+        case 0x2a: case 0x8a: if (in) { return USB_BULK_IO; } break;
+        case 0x1a: p[0]=3; break;
+        case 0xa3: p[1]=3; p[3]=10; break;
         case 0x12: p[0]=m->unsupported ? 5 : 0; p[1]=128; p[4]=31; break;
         case 3: p[0]=m->malformed_sense ? 0 : 0x70; p[2]=m->absent || m->becoming_ready ? 2 : 6; p[7]=10; p[12]=m->absent ? 0x3a : m->becoming_ready ? 4 : 0x29; p[13]=m->becoming_ready ? 1 : 0; break;
         case 0x25: big(p,m->large ? UINT32_MAX : 32767,4); big(p+4,m->fourk ? 4096 : 512,4); break;
@@ -77,7 +80,7 @@ __declspec(dllexport) int validate_usb_storage(void)
     CHECK(!usb_read_cdb(cdb,&n,UINT64_MAX,1,UINT64_MAX));
     CHECK(!usb_read_cdb(cdb,&n,UINT64_MAX-1,2,UINT64_MAX));
     CHECK(!usb_read_cdb(cdb,&n,0,0,1)); CHECK(!usb_read_cdb(cdb,&n,0,2,1));
-    uint8_t prohibited[]={0x2a,0x8a,0x35,4,0x42,0x85,0xa1};
+    uint8_t prohibited[]={4,0x42,0x85,0xa1};
     for (unsigned int i=0;i<sizeof(prohibited);++i) { cdb[0]=prohibited[i]; CHECK(!usb_cbw(cbw,7,cdb,16,512)); }
     cdb[0]=0x28; CHECK(!usb_cbw(cbw,0,cdb,10,512));
     le(csw,0x53425355); le(csw+4,7);
@@ -134,5 +137,26 @@ __declspec(dllexport) int validate_usb_storage(void)
     }
     m=(struct mock){.wrong_tag=true,.reset_fails=true}; b=bot(&m); CHECK(usb_bot_command(&b,inquiry,6,data,36)==USB_SCSI_TRANSPORT && !b.online);
     m=(struct mock){0}; b=bot(&m); b.tag=UINT32_MAX; CHECK(usb_bot_command(&b,inquiry,6,data,36)==USB_SCSI_TRANSPORT && !m.calls);
+    return 0;
+}
+
+__declspec(dllexport) int validate_usb_writes(void)
+{
+    uint8_t data[512]; memset(data,0x79,512);
+    for (unsigned int opcode=0;opcode<3;++opcode) {
+        uint8_t c[16]={0}; unsigned int n=opcode==1 ? 16 : 10;
+        c[0]=opcode==2 ? 0x35 : opcode==1 ? 0x8a : 0x2a;
+        c[opcode==1 ? 13 : 8]=opcode==2 ? 0 : 1;
+        for (unsigned int stage=0;stage<3;++stage) { for (unsigned int f=0;f<=4;++f) {
+            struct mock m={.fault_stage=stage,.fault=(enum usb_bulk_result)f,.reset_fails=f==USB_BULK_IO}; struct usb_bot b=bot(&m); b.sector=512; b.blocks=8192;
+            enum usb_scsi_result r=usb_bot_command(&b,c,n,opcode==2 ? 0 : data,opcode==2 ? 0 : 512);
+            if (!f || (opcode==2 && stage==1)) { CHECK(r==USB_SCSI_OK); }
+            else { CHECK(r!=USB_SCSI_OK || f==USB_BULK_STALL); }
+            CHECK(m.commands<=1); /* No automatic write command replay. */
+            if (f==USB_BULK_TIMEOUT || f==USB_BULK_GONE) { if (m.injected) { CHECK(!b.online); } }
+        } }
+        struct mock m={.residue=true}; struct usb_bot b=bot(&m); b.sector=512; b.blocks=8192;
+        CHECK(usb_bot_command(&b,c,n,opcode==2 ? 0 : data,opcode==2 ? 0 : 512)!=USB_SCSI_OK && m.commands==1);
+    }
     return 0;
 }

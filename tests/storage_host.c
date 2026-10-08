@@ -94,3 +94,30 @@ __declspec(dllexport) int storage_gpt(const uint8_t *data,size_t bytes,unsigned 
     } else { CHECK(!table.count); }
     CHECK(block_unregister(d)); return 0;
 }
+
+static unsigned int write_calls,flush_calls;
+static enum block_result mock_write(void *c,uint64_t l,uint32_t n,const void *b,size_t z)
+{ (void)c; (void)n; (void)b; (void)z; observed=l; ++write_calls; return BLOCK_OK; }
+static enum block_result mock_flush(void *c) { (void)c; ++flush_calls; return BLOCK_OK; }
+__declspec(dllexport) int block_write_contract(void)
+{
+    uint8_t data[1025]; write_calls=flush_calls=0;
+    struct block_device *d=block_register("write-contract",512,8,read_disk,0); CHECK(d);
+    CHECK(block_write(d,0,1,data,512)==BLOCK_UNSUPPORTED && !write_calls);
+    CHECK(block_set_writable(d,mock_write,mock_flush));
+    struct block_device *p=block_partition(d,"write-contractp1",2,3); CHECK(p && p->writable && p->flushable);
+    CHECK(block_write(p,0,1,data+1,512)==BLOCK_OK && observed==2);
+    CHECK(block_write(p,2,1,data+1,512)==BLOCK_OK && observed==4);
+    CHECK(block_write(p,1,2,data+1,1024)==BLOCK_OK && observed==3);
+    CHECK(block_write(p,2,2,data,1024)==BLOCK_RANGE);
+    CHECK(block_write(p,UINT64_MAX,1,data,512)==BLOCK_RANGE);
+    CHECK(block_write(p,0,UINT32_MAX,data,SIZE_MAX)==BLOCK_INVALID);
+    CHECK(block_write(p,0,0,data,0)==BLOCK_INVALID);
+    CHECK(block_write(p,0,1,data,513)==BLOCK_INVALID && write_calls==3);
+    p->first=7; CHECK(block_write(p,1,1,data,512)==BLOCK_RANGE && write_calls==3); p->first=2;
+    CHECK(block_flush(p)==BLOCK_OK && flush_calls==1);
+    CHECK(block_retain(p)); block_offline(d);
+    CHECK(block_write(p,0,1,data,512)==BLOCK_OFFLINE && block_flush(p)==BLOCK_OFFLINE && write_calls==3 && flush_calls==1);
+    CHECK(!block_unregister(p)); block_release(p); CHECK(block_unregister(p) && block_unregister(d));
+    CHECK(block_write(d,0,1,data,512)==BLOCK_INVALID); return 0;
+}

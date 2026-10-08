@@ -199,7 +199,7 @@ static bool storage_reset(void *context)
     if (!ok) { d->bot.online=false; d->active=false; }
     return ok;
 }
-static enum block_result storage_read(void *context,uint64_t lba,uint32_t count,void *buffer,size_t length)
+static enum block_result storage_transfer(void *context,uint64_t lba,uint32_t count,void *buffer,size_t length,bool writing)
 {
     struct xhci_device *d=context; struct xhci_controller *c=d->controller;
     if (!buffer || !count || !d->bot.sector || count>SIZE_MAX/d->bot.sector || length!=(size_t)count*d->bot.sector) { return BLOCK_INVALID; }
@@ -208,28 +208,49 @@ static enum block_result storage_read(void *context,uint64_t lba,uint32_t count,
     irq_state flags=arch_irq_save();
     if (c->storage_busy || (c->servicing && c->topology_owner!=thread_current_id()+1)) { arch_irq_restore(flags); return BLOCK_BUSY; }
     c->storage_busy=true; arch_irq_restore(flags);
-    enum block_result result=BLOCK_OK;
+    enum block_result result=BLOCK_OK; bool submitted=false;
     uint8_t bounce[4096],cdb[16]; uint8_t *out=buffer;
     while (count) {
         if (!d->bot.online || !storage_connected(d)) { result=BLOCK_IO; break; }
         uint32_t chunk=count>4096/d->bot.sector ? 4096/d->bot.sector : count; unsigned int n;
         if (!usb_read_cdb(cdb,&n,lba,chunk,d->bot.blocks)) { result=BLOCK_RANGE; break; }
         size_t bytes=(size_t)chunk*d->bot.sector;
-        enum usb_scsi_result r=usb_bot_command(&d->bot,cdb,n,bounce,bytes);
+        if (writing) { cdb[0]=n==10 ? 0x2a : 0x8a; memcpy(bounce,out,bytes); }
+        submitted=true; enum usb_scsi_result r=usb_bot_command(&d->bot,cdb,n,bounce,bytes);
         if (r!=USB_SCSI_OK) {
             if (r==USB_SCSI_FAILED) {
                 uint8_t sense[18],request[6]={3,0,0,0,18,0};
                 if (usb_bot_command(&d->bot,request,6,sense,18)!=USB_SCSI_OK || !usb_sense_parse(sense,18,&d->bot.sense)) {
-                    d->bot.sense=(struct usb_sense){0xff,0,0}; d->bot.online=false;
+                    d->bot.sense=(struct usb_sense){0xff,0,0}; d->bot.online=false; if (d->block) { block_offline(d->block); }
                 }
                 /* A mounted removable medium must not silently change identity. */
                 if (d->bot.sense.key==6 || (d->bot.sense.key==2 && d->bot.sense.asc==0x3a)) { d->bot.online=false; d->active=false; }
             }
-            result=r==USB_SCSI_TIMEOUT ? BLOCK_TIMEOUT : BLOCK_IO; break;
+            result=writing ? BLOCK_WRITE_UNKNOWN : r==USB_SCSI_TIMEOUT ? BLOCK_TIMEOUT : BLOCK_IO;
+            if (writing) { d->bot.online=false; } break;
         }
-        memcpy(out,bounce,bytes); out+=bytes; lba+=chunk; count-=chunk;
+        if (!writing) { memcpy(out,bounce,bytes); } out+=bytes; lba+=chunk; count-=chunk;
     }
-    flags=arch_irq_save(); if (!d->bot.online) { d->active=false; } c->storage_busy=false; arch_irq_restore(flags); return result;
+    if (writing && submitted && result!=BLOCK_OK) { result=BLOCK_WRITE_UNKNOWN; d->bot.online=false; }
+    flags=arch_irq_save(); if (!d->bot.online) { d->active=false; if (d->block) { block_offline(d->block); } } c->storage_busy=false; arch_irq_restore(flags); return result;
+}
+static enum block_result storage_read(void *c,uint64_t l,uint32_t n,void *b,size_t z)
+{ return storage_transfer(c,l,n,b,z,false); }
+static enum block_result storage_write(void *c,uint64_t l,uint32_t n,const void *b,size_t z)
+{ return storage_transfer(c,l,n,(void *)b,z,true); }
+static enum block_result storage_flush(void *context)
+{
+    struct xhci_device *d=context; struct xhci_controller *c=d->controller;
+    if (!arch_irq_enabled() || irq_in_dispatch()) { return BLOCK_INVALID; }
+    irq_state f=arch_irq_save();
+    if (!usb_storage_online(d)) { arch_irq_restore(f); return BLOCK_OFFLINE; }
+    if (c->storage_busy || c->servicing) { arch_irq_restore(f); return BLOCK_BUSY; }
+    c->storage_busy=true; arch_irq_restore(f);
+    uint8_t command[10]={0x35};
+    enum usb_scsi_result r=usb_bot_command(&d->bot,command,10,0,0);
+    if (r!=USB_SCSI_OK) { d->bot.online=false; d->active=false; if (d->block) { block_offline(d->block); } }
+    f=arch_irq_save(); c->storage_busy=false; arch_irq_restore(f);
+    return r==USB_SCSI_OK ? BLOCK_OK : BLOCK_WRITE_UNKNOWN;
 }
 static unsigned int storage_number;
 static void storage_ready_delay(void *context) { (void)context; xhci_delay(50); }
@@ -254,12 +275,14 @@ static bool configure_storage(struct xhci_device *d)
     if (!usb_scsi_discover(&d->bot)) { d->active=false; return false; }
     char name[BLOCK_NAME]={'u','s','b'}; char digits[10]; unsigned int k=0,v=storage_number,n=3;
     do { digits[k++]=(char)('0'+v%10); v/=10; } while (v); while (k) { name[n++]=digits[--k]; } name[n]=0;
-    irq_state flags=arch_irq_save(); d->block=block_register(name,d->bot.sector,d->bot.blocks,storage_read,d); arch_irq_restore(flags);
+    irq_state flags=arch_irq_save(); d->block=block_register(name,d->bot.sector,d->bot.blocks,storage_read,d); if (d->block && d->bot.writable) { (void)block_set_writable(d->block,storage_write,d->bot.flushable ? storage_flush : 0); } arch_irq_restore(flags);
     if (!d->block) { d->active=false; return false; } ++storage_number;
-    log_text("USB storage: "); log_text(name); log_text(" read-only BOT LUN0\n");
+    log_text("USB storage: "); log_text(name); log_text(d->bot.writable ? " writable BOT LUN0\n" : " read-only BOT LUN0\n");
+#ifndef SEYRIX_PHYSICAL_WRITE
     static struct gpt_table table;
     enum gpt_result r=gpt_scan(d->block,&table); if (r==GPT_OK) { r=gpt_publish(d->block,&table); }
     log_text("USB GPT "); log_text(name); log_text(r==GPT_OK ? ": OK\n" : r==GPT_NONE ? ": no GPT\n" : ": rejected\n");
+#endif
     return true;
 }
 static bool enumerate_device(struct xhci_device *d)
@@ -369,7 +392,7 @@ static void detach(struct xhci_device *d)
     /* Invalidate producer before issuing Disable Slot. DMA is retained until
      * that command completes; on uncertainty retain object/slot/pages forever. */
     irq_state flags = arch_irq_save(); d->active = false; d->retiring = true; arch_irq_restore(flags);
-    d->bot.online=false;
+    d->bot.online=false; if (d->block) { block_offline(d->block); }
     for (unsigned int i = 0; i < XHCI_DEVICES; ++i) {
         if (c->devices[i].occupied && c->devices[i].parent == d) { detach(&c->devices[i]); }
     }

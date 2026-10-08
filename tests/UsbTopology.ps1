@@ -9,3 +9,5 @@ foreach ($source in @('kernel/drivers/usb/usb.c','kernel/drivers/usb/usb_storage
 Invoke-Tool $tools.Lld (@('-flavor','link','/dll','/noentry','/nodefaultlib',"/out:$script:Build/usb_host.dll")+$objects)
 $python=if ($env:SEYRIX_PYTHON) {$env:SEYRIX_PYTHON} else {Join-Path $env:USERPROFILE '.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe'}
 Invoke-Tool $python @("$PSScriptRoot/usb_host.py")
+
+Invoke-Tool $python @('-c',"import ctypes; n=ctypes.CDLL(r'$script:Build/usb_host.dll').validate_usb_writes(); assert not n, f'write fault assertion line {n}'; print('PASS: usb_host production write failure/no-retry/ownership cases.')")

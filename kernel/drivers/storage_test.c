@@ -21,12 +21,15 @@ void storage_self_test(void)
         struct block_device *d=block_at(i); if (!d) { continue; }
         if (!d->parent) {
             ++disks;
+            bool writable=d->writable,flushable=d->flushable;
+            d->writable=false; d->flushable=false;
             if (block_read(d,d->blocks,1,buffer,d->sector_size)!=BLOCK_RANGE ||
                 block_read(d,UINT64_MAX,1,buffer,d->sector_size)!=BLOCK_RANGE ||
                 block_read(d,0,0,buffer,0)!=BLOCK_INVALID ||
                 block_read(d,0,1,buffer,d->sector_size-1)!=BLOCK_INVALID ||
                 block_read(d,64,NVME_TRANSFER/d->sector_size+1,buffer,NVME_TRANSFER+d->sector_size)!=BLOCK_INVALID ||
                 block_write(d,64,1,buffer,d->sector_size)!=BLOCK_UNSUPPORTED || block_flush(d)!=BLOCK_UNSUPPORTED) { kernel_panic("Block negative contract"); }
+            d->writable=writable; d->flushable=flushable;
             check_pattern(d,64,1); check_pattern(d,64,8192/d->sector_size); check_pattern(d,64,NVME_TRANSFER/d->sector_size);
             static const char marker[]="Seyrix Phase 7A read-only NVMe fixture\n";
             if (block_read(d,500,1,buffer,d->sector_size)!=BLOCK_OK || memcmp(buffer,marker,sizeof(marker)-1)) { kernel_panic("Storage text marker"); }

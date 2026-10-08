@@ -53,7 +53,12 @@ static bool command_allowed(const uint8_t *c,unsigned int n,uint32_t bytes)
     case 3: return n==6 && bytes==18 && c[4]==18 && !c[1];
     case 0x25: return n==10 && bytes==8;
     case 0x9e: return n==16 && c[1]==0x10 && bytes==32 && be(c+10,4)==32;
+    case 0x1a: return n==6 && bytes==4 && c[4]==4 && c[2]==0x3f;
+    case 0xa3: return n==12 && c[1]==0x0c && c[2]==1 && c[3]==0x35 && bytes==4 && be(c+6,4)==4;
+    case 0x35: return n==10 && !bytes && !c[1];
+    case 0x2a:
     case 0x28: return n==10 && bytes && be(c+7,2);
+    case 0x8a:
     case 0x88: return n==16 && bytes && be(c+10,4);
     default: return false;
     }
@@ -62,7 +67,7 @@ bool usb_cbw(uint8_t out[31],uint32_t tag,const uint8_t *c,unsigned int n,uint32
 {
     if (!out || !tag || !command_allowed(c,n,bytes)) { return false; }
     memset(out,0,31); putle(out,UINT32_C(0x43425355)); putle(out+4,tag); putle(out+8,bytes);
-    out[12]=bytes ? 0x80 : 0; out[14]=(uint8_t)n; memcpy(out+15,c,n); return true;
+    out[12]=bytes && c[0]!=0x2a && c[0]!=0x8a ? 0x80 : 0; out[14]=(uint8_t)n; memcpy(out+15,c,n); return true;
 }
 enum usb_scsi_result usb_csw(const uint8_t *d,size_t n,uint32_t tag,uint32_t bytes,uint32_t actual)
 {
@@ -112,9 +117,9 @@ enum usb_scsi_result usb_bot_command(struct usb_bot *b,const uint8_t *c,unsigned
 {
     uint8_t cbw[31],csw[13]; size_t actual=0, received=0;
     if (!b || !b->online) { return USB_SCSI_GONE; }
-    if (c && n && ((c[0]==0x28 && n==10) || (c[0]==0x88 && n==16))) {
-        uint64_t count=be(c+(c[0]==0x28 ? 7 : 10),c[0]==0x28 ? 2 : 4);
-        uint64_t lba=be(c+2,c[0]==0x28 ? 4 : 8);
+    if (c && n && (((c[0]==0x28 || c[0]==0x2a) && n==10) || ((c[0]==0x88 || c[0]==0x8a) && n==16))) {
+        uint64_t count=be(c+(n==10 ? 7 : 10),n==10 ? 2 : 4);
+        uint64_t lba=be(c+2,n==10 ? 4 : 8);
         if (!b->sector || !count || count>UINT32_MAX/b->sector || length!=count*b->sector ||
             lba>=b->blocks || count>b->blocks-lba) { return USB_SCSI_TRANSPORT; }
     }
@@ -123,8 +128,9 @@ enum usb_scsi_result usb_bot_command(struct usb_bot *b,const uint8_t *c,unsigned
     enum usb_bulk_result r=b->bulk(b->context,false,cbw,31,&actual);
     if (r!=USB_BULK_OK || actual!=31) { return transport_error(b,r); }
     if (length) {
-        r=b->bulk(b->context,true,data,length,&received);
-        if (r==USB_BULK_STALL) { if (!b->clear(b->context,true)) { return transport_error(b,r); } }
+        bool input=c[0]!=0x2a && c[0]!=0x8a;
+        r=b->bulk(b->context,input,data,length,&received);
+        if (r==USB_BULK_STALL) { if (!b->clear(b->context,input)) { return transport_error(b,r); } }
         else if (r!=USB_BULK_OK) { return transport_error(b,r); }
         if (received>length) { return transport_error(b,USB_BULK_IO); }
     }
@@ -157,6 +163,18 @@ bool usb_scsi_discover(struct usb_bot *b)
         if (attempt<19 && b->delay) { b->delay(b->context); }
     }
     if (!ready) { return false; }
+    uint8_t mode[6]={0x1a,0,0x3f,0,4,0};
+    b->writable=scsi(b,mode,6,data,4)==USB_SCSI_OK && data[0]>=3 && !(data[2]&0x80);
+    uint8_t supported[12]={0xa3,0x0c,1,0x35,0,0,0,0,0,4,0,0};
+    b->flushable=scsi(b,supported,12,data,4)==USB_SCSI_OK && (data[1]&7)==3 && be(data+2,2)==10;
+    /* Older SBC devices may lack REPORT SUPPORTED OPERATION CODES. A
+     * successful non-data, non-IMMED synchronization proves support. This
+     * probe is never sent to a write-protected/unknown-protection device. */
+#ifndef SEYRIX_PHYSICAL_WRITE
+    if (b->writable && !b->flushable && b->online) {
+        uint8_t flush[10]={0x35}; b->flushable=scsi(b,flush,10,0,0)==USB_SCSI_OK;
+    }
+#endif
     uint8_t capacity[10]={0x25};
     if (scsi(b,capacity,10,data,8)!=USB_SCSI_OK) { return false; }
     if (be(data,4)==UINT32_MAX) {

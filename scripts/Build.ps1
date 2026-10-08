@@ -3,10 +3,33 @@ param([ValidateRange(0,8)][int]$ConsoleVisibility=0, [ValidateRange(0,24)][int]$
     [string]$UsbFault='None',
     [ValidateSet('Default','MSI','INTx')][string]$NvmeIrq='Default',
     [ValidateSet('Default','MSI','INTx')][string]$AhciIrq='Default',
-    [switch]$Phase7C1,
+    [switch]$Phase7C1, [switch]$Phase7C3, [switch]$Phase7D, [switch]$PhysicalStorageWriteTest, [switch]$PhysicalStorageIdentity, [switch]$PhysicalAuthorizationDiagnostic,
+    [string]$PhysicalStorageWriteTarget='', [string]$PhysicalStorageWriteConfirmation='',
+    [string]$PhysicalStorageWriteSerial='', [string]$PhysicalStorageWriteWwn='',
+    [string]$PhysicalStorageWriteController='', [ValidateRange(-1,31)][int]$PhysicalStorageWritePort=-1,
     [ValidateSet('Normal', 'Divide', 'InvalidOpcode', 'PageFault', 'Guard', 'MissingResponse', 'MalformedResponse', 'Memory', 'StackOverflow', 'WriteProtect', 'NoExecute', 'Timer', 'Unrouted')]
     [string]$Test = 'Normal')
 . "$PSScriptRoot/Common.ps1"
+if ($PhysicalAuthorizationDiagnostic) {
+    if ($PhysicalStorageWriteTest -or $PhysicalStorageIdentity -or $PhysicalStorageWriteConfirmation -or
+        $PhysicalStorageWriteTarget -or $PhysicalStorageWriteSerial -cne '7FEE070A0C0800285881' -or
+        $PhysicalStorageWriteWwn -cne 'absent' -or $PhysicalStorageWriteController -cne '0000:02:00.1' -or $PhysicalStorageWritePort -ne 4) {
+        throw 'Authorization diagnostic requires the exact real Patriot identity/topology and excludes destructive mode/confirmation.'
+    }
+    $PhysicalStorageIdentity = [switch]::new($true)
+}
+if ($PhysicalStorageIdentity -and ($PhysicalStorageWriteTest -or $EarlyFramebufferDiagnostic -or $StartupCheckpoint -or $DescriptorCheckpoint -or $ConsoleVisibility -or $NvmeDiagnostic -or $PanicTest -or $Phase6B1 -or $Phase6B2 -or $PciIrqDeliveryTest -or $UsbPoll -or $UsbFault -ne 'None' -or $Phase7D -or $Regression -or $Phase7A -or $Phase7C1 -or $Phase7C3 -or $Test -ne 'Normal' -or $BootCheckpoint -ne 0)) { throw 'PhysicalStorageIdentity requires an isolated normal-path build with BootCheckpoint 0; no writable/test modes.' }
+if ($PhysicalStorageWriteTest) {
+    if ($EarlyFramebufferDiagnostic -or $StartupCheckpoint -or $DescriptorCheckpoint -or $ConsoleVisibility -or $NvmeDiagnostic -or $PanicTest -or $Phase6B1 -or $Phase6B2 -or $PciIrqDeliveryTest -or $UsbPoll -or $UsbFault -ne 'None' -or $Phase7D -or $Regression -or $Phase7A -or $Phase7C1 -or $Phase7C3 -or $Test -ne 'Normal' -or ($PhysicalStorageWriteTarget -and $PhysicalStorageWriteTarget -notmatch '^sata[0-9]+$') -or $PhysicalStorageWriteConfirmation -cne 'PATRIOT BURST DESTRUCTIVE WRITE TEST') {
+        throw 'PhysicalStorageWriteTest requires exact build confirmation PATRIOT BURST DESTRUCTIVE WRITE TEST, in a dedicated normal-path build.'
+    }
+    if ($PhysicalStorageWriteSerial -and ($PhysicalStorageWriteSerial.Length -gt 20 -or $PhysicalStorageWriteSerial -notmatch '^[A-Za-z0-9 .:_/-]+$')) { throw 'Invalid exact ATA serial.' }
+    if ($PhysicalStorageWriteWwn -and $PhysicalStorageWriteWwn -cne 'absent' -and $PhysicalStorageWriteWwn -notmatch '^0x[0-9a-fA-F]{16}$') { throw 'WWN must be exact 0x plus 16 hex digits, or confirmed absent.' }
+    if ($PhysicalStorageWriteController -and $PhysicalStorageWriteController -cne 'unstable' -and $PhysicalStorageWriteController -notmatch '^[0-9a-fA-F]{4}:[0-9a-fA-F]{2}:[0-1][0-9a-fA-F]\.[0-7]$') { throw 'Controller must be PCI ssss:bb:dd.f or confirmed unstable.' }
+    if (($PhysicalStorageWriteController -and $PhysicalStorageWriteController -cne 'unstable') -and $PhysicalStorageWritePort -lt 0) { throw 'Stable controller requires exact AHCI port.' }
+    if (($PhysicalStorageWriteController -eq 'unstable' -or !$PhysicalStorageWriteController) -and $PhysicalStorageWritePort -ne -1) { throw 'AHCI port requires a stable controller.' }
+} elseif (!$PhysicalAuthorizationDiagnostic -and ($PhysicalStorageWriteTarget -or $PhysicalStorageWriteConfirmation -or $PhysicalStorageWriteSerial -or $PhysicalStorageWriteWwn -or $PhysicalStorageWriteController -or $PhysicalStorageWritePort -ne -1)) { throw 'Physical write target/confirmation require PhysicalStorageWriteTest.' }
+
 if ($DescriptorCheckpoint -and (!$EarlyFramebufferDiagnostic -or $BootCheckpoint -ne 0)) { throw "DescriptorCheckpoint requires EarlyFramebufferDiagnostic and BootCheckpoint 0." }
 if ($StartupCheckpoint -and (!$EarlyFramebufferDiagnostic -or $BootCheckpoint -ne 0 -or $DescriptorCheckpoint -or !$DisableNvme -or $NvmeDiagnostic -or $Regression -or $Phase7A -or $Phase6B1 -or $Phase6B2 -or $PanicTest -or $Test -ne 'Normal')) { throw 'StartupCheckpoint requires EarlyFramebufferDiagnostic, BootCheckpoint 0, DisableNvme and the normal startup path.' }
 # A failed build must leave no usable stale deliverable.
@@ -34,7 +57,10 @@ $sources += @('kernel/firmware/acpi.c','kernel/firmware/acpi_boot.c','kernel/fir
 $sources += @('kernel/arch/x86_64/ioapic.c','kernel/arch/x86_64/physical.c','kernel/interrupts/ioapic_model.c','kernel/interrupts/phase6b1_test.c')
 $sources += @('kernel/memory/dma.c','kernel/drivers/block.c','kernel/drivers/gpt.c','kernel/drivers/nvme_model.c','kernel/drivers/nvme.c','kernel/drivers/storage_test.c')
 $sources += @('kernel/drivers/ahci_model.c','kernel/drivers/ahci.c','kernel/drivers/storage.c')
-$sources += @('kernel/drivers/usb/usb_storage.c')
+$sources += @('kernel/drivers/usb/usb_storage.c','kernel/drivers/virtio_block_model.c','kernel/drivers/virtio_block.c')
+if ($PhysicalStorageIdentity) {
+    $sources = @($sources | Where-Object { $_ -notlike 'kernel/drivers/usb/*' -and $_ -notin @('kernel/drivers/nvme.c','kernel/drivers/nvme_model.c','kernel/drivers/virtio_block.c','kernel/drivers/virtio_block_model.c','kernel/drivers/storage_test.c') })
+}
 if ($PanicTest -and $Test -ne 'Normal') { throw 'PanicTest cannot be combined with another test mode.' }
 $flags = @('--target=x86_64-unknown-none-elf', '-ffreestanding', '-fno-stack-protector',
     '-fno-pic', '-fno-pie', '-mno-red-zone', '-mcmodel=kernel', '-mgeneral-regs-only',
@@ -46,6 +72,24 @@ foreach ($source in $sources) {
     if ($source.EndsWith('.c')) { $arguments += @('-std=c17', '-Wall', '-Wextra', '-Werror', '-Wpedantic') }
     if ($PanicTest) { $arguments += '-DSEYRIX_TEST_PANIC=1' }
     $arguments += "-DSEYRIX_TEST_MODE=$testMode"
+    if ($Phase7D) { $arguments += "-DSEYRIX_PHASE7D=1" }
+    if ($PhysicalStorageIdentity) { $arguments += '-DSEYRIX_STORAGE_IDENTITY=1' }
+    if ($PhysicalAuthorizationDiagnostic) { $arguments += '-DSEYRIX_AUTH_DIAGNOSTIC=1' }
+    if ($PhysicalStorageWriteTest -or $PhysicalAuthorizationDiagnostic) {
+        if ($PhysicalStorageWriteTest) { $arguments += '-DSEYRIX_PHYSICAL_WRITE=1' }
+        $arguments += ('-DSEYRIX_PHYSICAL_SERIAL="'+$PhysicalStorageWriteSerial+'"')
+        $pinned = [int][bool]($PhysicalStorageWriteSerial -and $PhysicalStorageWriteWwn -and $PhysicalStorageWriteController)
+        $arguments += "-DSEYRIX_PHYSICAL_PINNED=$pinned"
+        $hasWwn = [int][bool]($PhysicalStorageWriteWwn -and $PhysicalStorageWriteWwn -cne 'absent')
+        $arguments += "-DSEYRIX_PHYSICAL_WWN_PRESENT=$hasWwn"
+        $wwn = if ($hasWwn) {$PhysicalStorageWriteWwn} else {'0'}
+        $arguments += "-DSEYRIX_PHYSICAL_WWN=${wwn}ULL"
+        $stable = [int][bool]($PhysicalStorageWriteController -and $PhysicalStorageWriteController -cne 'unstable')
+        $arguments += "-DSEYRIX_PHYSICAL_PORT_STABLE=$stable"
+        $arguments += "-DSEYRIX_PHYSICAL_PORT=$PhysicalStorageWritePort"
+        $fields = if ($stable) {$PhysicalStorageWriteController -split '[:.]'} else {@('0','0','0','0')}
+        foreach ($i in 0..3) { $key=@('SEGMENT','BUS','DEVICE','FUNCTION')[$i]; $arguments += "-DSEYRIX_PHYSICAL_${key}=0x$($fields[$i])" }
+    }
     $arguments += "-DSEYRIX_EARLY_FB=$([int]$EarlyFramebufferDiagnostic.IsPresent)"
     $arguments += "-DSEYRIX_BOOT_STOP=$BootCheckpoint"
     $arguments += "-DSEYRIX_DESCRIPTOR_STOP=$DescriptorCheckpoint"
@@ -59,6 +103,7 @@ foreach ($source in $sources) {
     $arguments += "-DSEYRIX_PHASE6B2=$([int]$Phase6B2.IsPresent)"
     $arguments += "-DSEYRIX_PHASE6B1=$([int]$Phase6B1.IsPresent)"
     $arguments += "-DSEYRIX_PHASE7A=$([int]$Phase7A.IsPresent)"
+    $arguments += "-DSEYRIX_PHASE7C3=$([int]$Phase7C3.IsPresent)"
     $arguments += "-DSEYRIX_PHASE7C1=$([int]$Phase7C1.IsPresent)"
     $arguments += "-DSEYRIX_NVME_DIAGNOSTIC=$([int]$NvmeDiagnostic.IsPresent)"
     $arguments += "-DSEYRIX_NVME_DISABLE=$([int]$DisableNvme.IsPresent)"

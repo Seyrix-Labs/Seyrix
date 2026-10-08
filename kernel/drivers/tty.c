@@ -8,10 +8,16 @@
 #include <seyrix/time.h>
 #include <seyrix/process.h>
 #include <seyrix/syscall.h>
+#ifdef SEYRIX_PHYSICAL_WRITE
+#include <seyrix/keyboard.h>
+#endif
 static bool initialized, overflow;
 static char edit[256], complete[256];
 static size_t editing, available, consumed;
 static uint64_t reader, reader_pid, blocks, blocked_ticks;
+#ifdef SEYRIX_PHYSICAL_WRITE
+static bool confirmation_armed;
+#endif
 uint64_t tty_blocks(void) { return blocks; }
 uint64_t tty_block_ticks(void) { return blocked_ticks; }
 bool tty_waiting(void) { return reader != 0 && available == 0; }
@@ -43,6 +49,9 @@ void tty_init(void)
 void tty_key(char c)
 {
     irq_state flags = arch_irq_save();
+#ifdef SEYRIX_PHYSICAL_WRITE
+    if (!confirmation_armed) { arch_irq_restore(flags); return; }
+#endif
     if (available) { arch_irq_restore(flags); return; }
     if (c == '\b') {
         if (editing && !overflow) { --editing; tty_write("\b",1); }
@@ -58,6 +67,23 @@ void tty_key(char c)
     }
     arch_irq_restore(flags);
 }
+#ifdef SEYRIX_PHYSICAL_WRITE
+bool tty_physical_confirmation(void)
+{
+    static const char phrase[]="PATRIOT BURST DESTRUCTIVE WRITE TEST\n";
+    irq_state flags=arch_irq_save();
+    keyboard_discard_input();
+    editing=available=consumed=0; overflow=false;
+    static const char prompt[]="Type exactly: PATRIOT BURST DESTRUCTIVE WRITE TEST\n> ";
+    tty_write(prompt,sizeof(prompt)-1);
+    confirmation_armed=true; reader=thread_current_id();
+    while (!available) { thread_block_locked(); }
+    bool match=available==sizeof(phrase)-1;
+    for (size_t i=0;match && i<available;++i) { match=complete[i]==phrase[i]; }
+    confirmation_armed=false; reader=0; editing=available=consumed=0;
+    arch_irq_restore(flags); return match;
+}
+#endif
 int64_t tty_read(uint64_t destination, size_t size)
 {
     if (!size) { return 0; }

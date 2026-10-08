@@ -7,6 +7,7 @@
 #include <seyrix/usb.h>
 #include <seyrix/nvme.h>
 #include <seyrix/ahci.h>
+#include <seyrix/virtio_block.h>
 #include <seyrix/framebuffer.h>
 #include "io.h"
 /* 1193182 Hz nominal PC PIT; divisor 11932 gives approximately 100 Hz.
@@ -21,9 +22,14 @@ static void timer_interrupt(void *context)
     (void)context;
     if (ticks != UINT64_MAX) { ++ticks; }
     scheduler_tick();
+#ifndef SEYRIX_STORAGE_IDENTITY
     usb_topology_tick();
     nvme_tick();
+#endif
     ahci_tick();
+#ifndef SEYRIX_STORAGE_IDENTITY
+    virtio_block_tick();
+#endif
     framebuffer_visibility_tick();
 }
 bool timer_init(void)

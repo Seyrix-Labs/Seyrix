@@ -16,11 +16,17 @@ keeps a retained tree offline until its references are released.
 length. It rejects overflow, a mismatch and any range beyond the device. It
 returns one explicit result, never a silently shortened transfer. Device
 callbacks may sleep; no user pointers or IRQ callers are accepted by NVMe or AHCI.
-Writes and flush return unsupported after argument validation. No write command
-is sent to hardware.
+Writes and flush use explicitly published callbacks. Unsupported capabilities
+fail without driver submission. Write success means accepted data; only a real
+supported flush supplies the device durability guarantee. Submitted write/flush
+failures may return `BLOCK_WRITE_UNKNOWN`; callers must never replay them
+automatically. Retained offline devices return `BLOCK_OFFLINE`. FAT32 remains
+read-only. See [Phase 7D](phase7d-writable-block-report.md) for backend semantics
+and the isolated disposable/physical test policies.
 
 Partition devices share their parent's geometry, carry a first LBA and translate
-through the parent's validated read API. Both child and parent range checks apply.
+through the parent's validated read/write API. Flush reaches the parent cache.
+Both child and parent range checks apply.
 A parent cannot unregister while registered children exist. Child publication is
 rolled back on failure. VFS mounts retain block devices until unmount. There is
 no block cache or asynchronous block API.

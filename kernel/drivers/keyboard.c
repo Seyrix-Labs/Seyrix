@@ -34,7 +34,10 @@ static void worker(void *arg)
         while (!used) { thread_block_locked(); }
         char c = queue[head]; head = (head + 1) % CAPACITY; --used;
         arch_irq_restore(flags);
-        tty_key(c); usb_input_notice();
+        tty_key(c);
+#ifndef SEYRIX_STORAGE_IDENTITY
+        usb_input_notice();
+#endif
     }
 }
 void keyboard_init(void)
@@ -53,3 +56,6 @@ void keyboard_init(void)
     arch_irq_restore(flags);
 }
 unsigned int keyboard_dropped(void) { return dropped; }
+#ifdef SEYRIX_PHYSICAL_WRITE
+void keyboard_discard_input(void) { irq_state f=arch_irq_save(); head=tail=used=0; arch_irq_restore(f); }
+#endif

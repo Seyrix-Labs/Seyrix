@@ -95,6 +95,9 @@ static enum gpt_result scan(struct block_device *d,struct gpt_table *out)
 }
 enum gpt_result gpt_scan(struct block_device *d,struct gpt_table *out)
 {
+#ifdef SEYRIX_PHYSICAL_WRITE
+    (void)d; (void)out; return GPT_NONE;
+#endif
     irq_state f=arch_irq_save(); if (scanning) { arch_irq_restore(f); return GPT_LIMIT; } scanning=true; arch_irq_restore(f);
     enum gpt_result r=scan(d,out); if (r!=GPT_OK && out) { *out=(struct gpt_table){0}; }
     f=arch_irq_save(); scanning=false; arch_irq_restore(f); return r;

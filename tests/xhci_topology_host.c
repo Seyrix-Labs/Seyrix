@@ -292,7 +292,7 @@ __declspec(dllexport) int validate_xhci_storage(void)
         if (mode==0) {
             CHECK(block_retain(partition)); unsigned int old_slot=d->slot;
             detach(d); CHECK(d->occupied && d->storage_retired && !d->slot && !fixture.dcbaa[old_slot] && block_get(root->id)==root);
-            before=bulk_calls; CHECK(block_read(partition,0,1,read+1,512)==BLOCK_IO && bulk_calls==before);
+            before=bulk_calls; CHECK(block_read(partition,0,1,read+1,512)==BLOCK_OFFLINE && bulk_calls==before);
             block_release(partition); detach(d); CHECK(!d->occupied && !block_at(0));
         } else if (mode==1) {
             CHECK(block_retain(root)); detach(d); CHECK(d->occupied); block_release(root); detach(d); CHECK(!d->occupied && !block_at(0));

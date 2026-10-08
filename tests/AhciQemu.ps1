@@ -128,7 +128,7 @@ try {
     }
     $diagnostics=Get-Content $serial -Raw
     if (!$diagnostics.Contains('Port 5') -or !$diagnostics.Contains('COMRESET: NOT ATTEMPTED')) { throw 'Missing implemented absent-port diagnostics.' }
-    if (!$NoDisk -and (!$diagnostics.Contains('IDENTIFY submitted: YES; completion: OK') -or !$diagnostics.Contains('published read-only SATA block device'))) { throw 'Missing successful cached IDENTIFY evidence.' }
+    if (!$NoDisk -and (!$diagnostics.Contains('IDENTIFY submitted: YES; completion: OK') -or !$diagnostics.Contains('published SATA block device'))) { throw 'Missing successful cached IDENTIFY evidence.' }
     if ($NoDisk -or $EmptyDisk) {
         Command 'storage' ('GPT partitions: '+[int]$RawUefi.IsPresent)
         Command 'storage readtest' $(if ($NoDisk -and !$RawUefi) { 'READ TEST FAIL: no registered root block device' } elseif ($NoDisk) { 'READ TEST PASS: usb0' } else { 'READ TEST PASS: sata0' })

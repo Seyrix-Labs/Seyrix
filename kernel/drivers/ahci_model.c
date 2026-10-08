@@ -40,7 +40,9 @@ bool ata_identify_parse(const uint8_t *p,struct ata_identity *out)
         if (words!=2048) { return false; } size=4096;
     }
     if (blocks>UINT64_MAX/size) { return false; }
-    *out=(struct ata_identity){.blocks=blocks,.sector_size=size};
+    *out=(struct ata_identity){.blocks=blocks,.sector_size=size,.flush_ext=(word(p,83)&0xc000)==0x4000 && (word(p,83)&0x2000)!=0};
+    out->wwn_present=(word(p,84)&0xc100)==0x4100;
+    if (out->wwn_present) { for (unsigned int i=108;i<112;++i) { out->wwn=(out->wwn<<16)|word(p,i); } }
     ata_text(p,27,20,out->model); ata_text(p,10,10,out->serial); return true;
 }
 bool ahci_sata_present(uint32_t ssts,uint32_t signature)
@@ -49,17 +51,44 @@ bool ahci_sata_present(uint32_t ssts,uint32_t signature)
 }
 bool ahci_build(struct ahci_header *h,struct ahci_table *t,uint64_t table,uint64_t data,size_t bytes,bool wide,uint8_t opcode,uint64_t lba,uint32_t sectors)
 {
-    if (!h || !t || !table || (table&127) || !data || (data&1) || !bytes || bytes>AHCI_TRANSFER || (bytes&1) ||
-        table>UINT64_MAX-sizeof(*t) || data>UINT64_MAX-(bytes-1) ||
+#ifdef SEYRIX_STORAGE_IDENTITY
+    if (opcode!=0xec) { return false; }
+#endif
+    if (!h || !t || !table || (table&127) || !data || (data&1) || (!bytes && opcode!=0xea) || bytes>AHCI_TRANSFER || (bytes&1) ||
+        table>UINT64_MAX-sizeof(*t) || (bytes && data>UINT64_MAX-(bytes-1)) ||
         (!wide && (table+sizeof(*t)-1>UINT32_MAX || data+bytes-1>UINT32_MAX))) { return false; }
     if (opcode==0xec) { if (lba || sectors || bytes!=512) { return false; } }
-    else if (opcode!=0x25 || !sectors || sectors>65536 || lba>=UINT64_C(0x1000000000000) || sectors>UINT64_C(0x1000000000000)-lba) { return false; }
+    else if (opcode==0xea) { if (bytes || lba || sectors) { return false; } }
+    else if ((opcode!=0x25 && opcode!=0x35) || !sectors || sectors>65536 || lba>=UINT64_C(0x1000000000000) || sectors>UINT64_C(0x1000000000000)-lba) { return false; }
     memset(h,0,sizeof(*h)); memset(t,0,sizeof(*t));
-    h->flags=5; h->prdt_count=1; h->table_low=(uint32_t)table; h->table_high=(uint32_t)(table>>32);
+    h->flags=5|(opcode==0x35 ? 64 : 0); h->prdt_count=bytes ? 1 : 0; h->table_low=(uint32_t)table; h->table_high=(uint32_t)(table>>32);
     t->fis[0]=0x27; t->fis[1]=0x80; t->fis[2]=opcode; t->fis[7]=0x40;
     t->fis[4]=(uint8_t)lba; t->fis[5]=(uint8_t)(lba>>8); t->fis[6]=(uint8_t)(lba>>16);
     t->fis[8]=(uint8_t)(lba>>24); t->fis[9]=(uint8_t)(lba>>32); t->fis[10]=(uint8_t)(lba>>40);
     t->fis[12]=(uint8_t)sectors; t->fis[13]=(uint8_t)(sectors>>8);
-    t->prdt[0]=(struct ahci_prdt){.low=(uint32_t)data,.high=(uint32_t)(data>>32),.count=(uint32_t)(bytes-1)};
+    if (bytes) { t->prdt[0]=(struct ahci_prdt){.low=(uint32_t)data,.high=(uint32_t)(data>>32),.count=(uint32_t)(bytes-1)}; }
     return true;
+}
+
+
+/* Positive allowlist for the isolated physical test. Never infer identity
+ * from enumeration order, capacity ranking, or a boot-local device name. */
+struct ata_physical_predicates ata_physical_write_predicates(const struct ata_identity *id,const char *serial,bool wwn_present,uint64_t wwn)
+{
+    static const char model[]="Patriot Burst";
+    struct ata_physical_predicates result={0};
+    if (!id || !serial || !*serial) { return result; }
+    unsigned int n=0; while (n<sizeof(id->serial) && serial[n] && serial[n]==id->serial[n]) { ++n; }
+    result.serial=n<sizeof(id->serial) && !serial[n] && !id->serial[n];
+    result.model=!memcmp(id->model,model,sizeof(model));
+    result.blocks=id->blocks==UINT64_C(468862128); result.sector_size=id->sector_size==512;
+    result.flush_ext=id->flush_ext;
+    result.wwn=id->wwn_present==wwn_present && (!wwn_present || (wwn && wwn!=UINT64_MAX && id->wwn==wwn));
+    return result;
+}
+bool ata_physical_predicates_match(struct ata_physical_predicates p)
+{ return p.model && p.serial && p.blocks && p.sector_size && p.flush_ext && p.wwn; }
+bool ata_physical_write_target_valid(const struct ata_identity *id,const char *serial,bool wwn_present,uint64_t wwn)
+{
+    return ata_physical_predicates_match(ata_physical_write_predicates(id,serial,wwn_present,wwn));
 }

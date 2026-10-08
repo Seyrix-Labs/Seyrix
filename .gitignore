@@ -1,4 +1,5 @@
 /build/
 /tools/limine/
-/docs/
+/docs/*
+!/docs/phase7c3-virtio-block-report.md
 /scripts/

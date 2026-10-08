@@ -61,6 +61,7 @@ void log_text(const char *s) { (void)s; }
 void log_hex(const char *s,uint64_t n) { (void)s; (void)n; }
 void tty_write(const char *s,size_t n) { for (size_t i=0;i<n && output_length+1<sizeof(output);++i) { output[output_length++]=s[i]; } output[output_length]=0; }
 void nvme_report(void) { }
+void virtio_block_report(void) { }
 bool usb_storage_online(void *context) { (void)context; return false; }
 static bool has(const char *s) { for (size_t i=0;i<output_length;++i) { size_t j=0; while (s[j] && output[i+j] && output[i+j]==s[j]) { ++j; } if (!s[j]) { return true; } } return false; }
 void thread_yield(void)
@@ -76,9 +77,10 @@ void thread_yield(void)
     if (fault!=HANDOFF_STUCK) { *reg(0x28)&=~0x11u; }
 }
 static void putword(uint8_t *p,unsigned int n,uint16_t value) { p[n*2]=(uint8_t)value; p[n*2+1]=(uint8_t)(value>>8); }
+static bool writable_test;
 static void identify_data(uint8_t *p)
 {
-    memset(p,0,512); putword(p,0,0x40); putword(p,49,0x300); putword(p,83,0x4400); putword(p,86,0x400);
+    memset(p,0,512); putword(p,0,0x40); putword(p,49,0x300); putword(p,83,writable_test ? 0x6400 : 0x4400); putword(p,86,0x400);
     putword(p,100,8192);
     if (large_capacity) { putword(p,102,1); }
     if (sector==4096) { putword(p,106,0x5000); putword(p,117,2048); }
@@ -93,18 +95,18 @@ void thread_block_locked(void)
     for (unsigned int i=0;i<32;++i) { if (h->port[i].outstanding) { p=&h->port[i]; break; } }
     if (!p || !p->outstanding) { unsafe_release=true; return; }
     struct ahci_table *t=p->table.address; uint8_t opcode=t->fis[2];
-    if (opcode!=0xec && opcode!=0x25) { unsafe_release=true; }
-    if (fault==IDENTIFY_TIMEOUT || (fault==TIMEOUT && opcode==0x25)) { ticks=p->deadline; ahci_tick(); return; }
+    if (opcode!=0xec && opcode!=0x25 && !(writable_test && (opcode==0x35 || opcode==0xea))) { unsafe_release=true; }
+    if (fault==IDENTIFY_TIMEOUT || (fault==TIMEOUT && opcode!=0xec)) { ticks=p->deadline; ahci_tick(); return; }
     if (opcode==0xec) { identify_data(p->bounce.address); }
     else {
         ++reads; uint64_t lba=t->fis[4]|((uint64_t)t->fis[5]<<8)|((uint64_t)t->fis[6]<<16)|((uint64_t)t->fis[8]<<24)|((uint64_t)t->fis[9]<<32)|((uint64_t)t->fis[10]<<40);
-        uint8_t *data=p->bounce.address; for (unsigned int i=0;i<p->expected;++i) { data[i]=(uint8_t)((lba+i/sector)*17+(i%sector)*13+0x53); }
+        uint8_t *data=p->bounce.address; for (unsigned int i=0;opcode==0x25 && i<p->expected;++i) { data[i]=(uint8_t)((lba+i/sector)*17+(i%sector)*13+0x53); }
         if (fault==LOST_AE || fault==LOST_MMIO) { vanished=fault==LOST_MMIO; *reg(4)=vanished ? UINT32_MAX : 0; ahci_tick(); return; }
     }
     uint8_t *fis=p->fis.address; fis[0x40]=0x34; fis[0x42]=0x50;
     ((struct ahci_header *)p->list.address)->transferred=p->expected;
     *reg(offset(p,0x38))=0; *reg(offset(p,0x20))=0x50; *reg(offset(p,0x10))=1; *reg(8)=1u<<p->number;
-    if (opcode==0x25 || identify_fault) {
+    if (opcode==0x25 || (writable_test && opcode!=0xec) || identify_fault) {
         if (fault==TASK_ERROR) { *reg(0x120)|=1; *reg(0x110)|=1u<<30; }
         if (fault==ERROR_FIS) { fis[0x42]|=1; }
         if (fault==HOST_ERROR) { *reg(0x110)|=1u<<29; }
@@ -161,7 +163,8 @@ __declspec(dllexport) int ahci_host_validate(void)
     CHECK(!ahci_build(&header,&table,0x1000,0xffffff00,512,false,0x25,0,1));
     CHECK(ahci_build(&header,&table,0x100000000,0x200000000,512,true,0x25,0,1));
     CHECK(header.table_high==1 && table.prdt[0].high==2);
-    CHECK(!ahci_build(&header,&table,0x1000,0x2000,512,true,0x35,0,1));
+    CHECK(ahci_build(&header,&table,0x1000,0x2000,512,true,0x35,0,1) && header.flags==69);
+    CHECK(ahci_build(&header,&table,0x1000,0x2000,0,true,0xea,0,0) && !header.prdt_count);
     CHECK(!ahci_build(&header,&table,0x1000,0x2000,512,true,0x25,UINT64_MAX,1));
     CHECK(!ahci_build(&header,&table,0x1000,0x2000,512,true,0x25,0xffffffffffff,2));
     CHECK(ahci_build(&header,&table,0x1000,0x2000,512,true,0xec,0,0));
@@ -197,7 +200,8 @@ __declspec(dllexport) int ahci_host_validate(void)
             CHECK(block_read(d,0,0,buffer,0)==BLOCK_INVALID);
             CHECK(block_read(d,0,1,buffer,sector-1)==BLOCK_INVALID);
             CHECK(block_read(d,0,AHCI_TRANSFER/sector+1,buffer,AHCI_TRANSFER+sector)==BLOCK_INVALID);
-            CHECK(block_write(d,0,1,buffer,sector)==BLOCK_UNSUPPORTED && block_flush(d)==BLOCK_UNSUPPORTED && issues==before);
+            d->writable=false;
+            CHECK(block_write(d,0,1,buffer,sector)==BLOCK_UNSUPPORTED && block_flush(d)==BLOCK_UNSUPPORTED && issues==before); d->writable=true;
             interrupts_enabled=false; CHECK(block_read(d,0,1,buffer,sector)==BLOCK_INVALID && issues==before); interrupts_enabled=true;
             if (fault==PRE_BUSY) { p->busy=true; CHECK(block_read(d,0,1,buffer,sector)==BLOCK_BUSY); p->busy=false; }
             else if (fault==COMMAND_BUSY) { *reg(0x138)=1; CHECK(block_read(d,0,1,buffer,sector)==BLOCK_BUSY); *reg(0x138)=0; }
@@ -207,7 +211,7 @@ __declspec(dllexport) int ahci_host_validate(void)
                 if (fault>=TIMEOUT && fault<=LOST_MMIO) {
                     CHECK(result==(fault==TIMEOUT ? BLOCK_TIMEOUT : BLOCK_IO) && p->failed);
                     CHECK(buffer[1]==0xcc && !released);
-                    CHECK(block_read(d,0,1,buffer,sector)==BLOCK_IO);
+                    CHECK(block_read(d,0,1,buffer,sector)==BLOCK_OFFLINE);
                 } else {
                     CHECK(result==BLOCK_OK && buffer[0]==0xcc && buffer[AHCI_TRANSFER+1]==0xcc);
                     for (unsigned int i=0;i<AHCI_TRANSFER;++i) { CHECK(buffer[i+1]==(uint8_t)((64+i/sector)*17+(i%sector)*13+0x53)); }
@@ -236,7 +240,7 @@ __declspec(dllexport) int ahci_host_validate(void)
             if (fault==BAD_IDENTIFY) { CHECK(has("IDENTIFY submitted: YES; completion: OK") && has("zero LBA48 capacity")); }
             if (fault==LBA28) { CHECK(has("LBA48 unsupported")); }
             if (fault==IDENTIFY_TIMEOUT) { CHECK(has("completion: TIMEOUT") && has("completion timeout")); }
-            if (fault==GOOD) { CHECK(has("Model: SATA") && has("capacity sectors=4294975488") && has("published read-only")); }
+            if (fault==GOOD) { CHECK(has("Model: SATA") && has("capacity sectors=4294975488") && has("published SATA")); }
         }
         /* Even after teardown reporting cannot touch unmapped controller/DMA. */
         if (fault==LOST_MMIO) { /* Removed HBA: stop cannot establish quiesce. */ }
@@ -306,4 +310,48 @@ __declspec(dllexport) int ahci_host_validate(void)
     } }
     drop_ports=0; identify_fault=reset_link_fault=reset_busy_fault=false;
     return 0;
+}
+
+__declspec(dllexport) int ahci_write_validate(void)
+{
+    uint8_t identify[512]; struct ata_identity parsed;
+    sector=512; fault=GOOD; writable_test=true; large_capacity=false;
+    identify_data(identify); putword(identify,84,0x4100);
+    putword(identify,108,0x5001); putword(identify,109,0x2345); putword(identify,110,0x6789); putword(identify,111,0xabcd);
+    CHECK(ata_identify_parse(identify,&parsed) && parsed.wwn_present && parsed.wwn==UINT64_C(0x500123456789abcd));
+    putword(identify,84,0x0100); CHECK(ata_identify_parse(identify,&parsed) && !parsed.wwn_present);
+    struct ata_identity id={.blocks=UINT64_C(468862128),.sector_size=512,.flush_ext=true};
+    memcpy(id.model,"Patriot Burst",14); memcpy(id.serial,"TEST-EXACT-SERIAL",18); CHECK(ata_physical_write_target_valid(&id,"TEST-EXACT-SERIAL",false,0));
+    CHECK(!ata_physical_write_target_valid(&id,"",false,0));
+    CHECK(!ata_physical_write_target_valid(&id,"TEST-EXACT-SERIA",false,0));
+    CHECK(!ata_physical_write_target_valid(&id,"TEST-EXACT-SERIAL2",false,0));
+    id.wwn_present=true; id.wwn=UINT64_C(0x500123456789abcd);
+    CHECK(!ata_physical_write_target_valid(&id,"TEST-EXACT-SERIAL",false,0));
+    CHECK(!ata_physical_write_target_valid(&id,"TEST-EXACT-SERIAL",true,id.wwn+1));
+    CHECK(ata_physical_write_target_valid(&id,"TEST-EXACT-SERIAL",true,id.wwn));
+    id.wwn_present=false;
+    CHECK(!ata_physical_write_target_valid(&id,"TEST-EXACT-SERIAL",true,id.wwn));
+    id.blocks++; CHECK(!ata_physical_write_target_valid(&id,"TEST-EXACT-SERIAL",false,0)); id.blocks--;
+    id.sector_size=4096; CHECK(!ata_physical_write_target_valid(&id,"TEST-EXACT-SERIAL",false,0)); id.sector_size=512;
+    id.flush_ext=false; CHECK(!ata_physical_write_target_valid(&id,"TEST-EXACT-SERIAL",false,0)); id.flush_ext=true;
+    memcpy(id.model,"TOSHIBA HDWD120",15); CHECK(!ata_physical_write_target_valid(&id,"TEST-EXACT-SERIAL",false,0));
+    writable_test=true; sector=512; mode=4; large_capacity=false;
+    unsigned int faults[]={GOOD,TIMEOUT,TASK_ERROR,ERROR_FIS,HOST_ERROR,SHORT_DMA,LINK_LOST,LOST_AE,LOST_MMIO,STOP_STUCK,IRQ_DISABLE,IRQ_RELEASE};
+    for (unsigned int flush=0;flush<2;++flush) { for (unsigned int i=0;i<sizeof(faults)/sizeof(faults[0]);++i) {
+        fault=GOOD; memset(hbas,0,sizeof(hbas)); memset(registers,0,sizeof(registers)); initialized=false; next_disk=0;
+        allocated=released=quarantined=sleeps=wakes=reads=issues=0; ticks=0; interrupts_enabled=true;
+        quiet=unsafe_release=issued=vanished=false; output_length=0;
+        *reg(0)=(1u<<31)|0x300000; *reg(0x10)=0x10301; *reg(12)=1; *reg(0x24)=1; *reg(0x28)=0x11; *reg(0x128)=0x103; *reg(0x124)=0x101;
+        struct hba *h=&hbas[0]; h->used=true; CHECK(initialize(h)); struct sata_port *p=&h->port[0];
+        CHECK(p->block && p->block->flushable); uint8_t buffer[512]; memset(buffer,0x5a,512);
+        unsigned int before=issues;
+        p->busy=true; CHECK(block_write(p->block,64,1,buffer,512)==BLOCK_BUSY && issues==before); p->busy=false;
+        fault=faults[i]>=STOP_STUCK ? GOOD : faults[i]; enum block_result r=flush ? block_flush(p->block) : block_write(p->block,64,1,buffer,512);
+        CHECK(r==(fault==GOOD ? BLOCK_OK : BLOCK_WRITE_UNKNOWN) && issues==before+1);
+        if (!flush) { CHECK(!memcmp(p->bounce.address,buffer,512)); }
+        if (p->failed) { CHECK(block_write(p->block,64,1,buffer,512)==BLOCK_OFFLINE && issues==before+1); }
+        fault=faults[i]>=STOP_STUCK ? faults[i] : GOOD; cleanup(h); CHECK(!unsafe_release && allocated==released+quarantined);
+        if (fault!=GOOD) { CHECK(quarantined==allocated && !released); }
+    } }
+    writable_test=false; return 0;
 }

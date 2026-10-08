@@ -21,7 +21,7 @@ struct usb_bot {
     struct usb_sense sense;
     uint64_t blocks;
     uint32_t sector;
-    bool removable, online;
+    bool removable, online, writable, flushable;
 };
 bool usb_cbw(uint8_t [31], uint32_t, const uint8_t *, unsigned int, uint32_t);
 enum usb_scsi_result usb_csw(const uint8_t *, size_t, uint32_t, uint32_t, uint32_t);

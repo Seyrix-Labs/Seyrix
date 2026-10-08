@@ -33,7 +33,7 @@ struct controller {
     struct dma_region identify,list,bounce;
     struct namespace ns[NVME_NAMESPACES]; unsigned int ns_count,index,max_transfer;
     uint32_t version,nn; uint16_t oncs; uint8_t mdts;
-    bool used,failed,busy,enabled,io_cq,io_sq;
+    bool used,failed,busy,enabled,io_cq,io_sq,volatile_cache;
     const char *stage;
     enum block_result failure;
     uint64_t interrupts,commands;
@@ -74,6 +74,7 @@ static void fail(struct controller *c,const char *reason)
     checkpoint(c,c->stage ? c->stage : "controller","FAIL");
     diagnostic("NVMe failure: "); diagnostic(reason); diagnostic("\n");
     c->failed=true;
+    for (unsigned int i=0;i<c->ns_count;++i) { if (c->ns[i].block) { block_offline(c->ns[i].block); } }
     if (!c->failure) { c->failure=BLOCK_IO; }
     if (c->mapping.active) { wr(c,0x0c,1); wr(c,0x14,rd(c,0x14)&~1u); }
     struct queue *queues[2]={&c->admin,&c->io};
@@ -175,22 +176,40 @@ static void text_field(const char *label,const uint8_t *p,unsigned int count)
     for (unsigned int i=0;i<count;++i) { text[i]=p[i]>=32 && p[i]<=126 ? (char)p[i] : '?'; } text[count]=0;
     log_text(label); log_text(text); log_text("\n");
 }
-static enum block_result read_blocks(void *context,uint64_t lba,uint32_t count,void *buffer,size_t length)
+static enum block_result transfer_blocks(void *context,uint64_t lba,uint32_t count,void *buffer,size_t length,bool writing)
 {
     struct namespace *n=context; struct controller *c=n->controller;
     if (!arch_irq_enabled() || irq_in_dispatch() || !count || length>c->max_transfer || count>65536) { return BLOCK_INVALID; }
     irq_state flags=arch_irq_save();
-    if (c->busy || c->failed) { arch_irq_restore(flags); return c->failed ? BLOCK_IO : BLOCK_BUSY; }
+    if (c->busy || c->io.outstanding || c->failed) { arch_irq_restore(flags); return c->failed ? BLOCK_IO : BLOCK_BUSY; }
     c->busy=true; arch_irq_restore(flags);
     uint64_t prp1,prp2;
     enum block_result r=BLOCK_INVALID;
     if (nvme_prp(c->bounce.physical,length,c->list.physical,c->list.address,512,&prp1,&prp2)) {
-        struct command cmd=command(2,n->id,prp1); cmd.word[8]=(uint32_t)prp2; cmd.word[9]=(uint32_t)(prp2>>32);
+        if (writing) { memcpy(c->bounce.address,buffer,length); }
+        struct command cmd=command(writing ? 1 : 2,n->id,prp1); cmd.word[8]=(uint32_t)prp2; cmd.word[9]=(uint32_t)(prp2>>32);
         cmd.word[10]=(uint32_t)lba; cmd.word[11]=(uint32_t)(lba>>32); cmd.word[12]=count-1;
+        uint64_t issued=c->commands;
         r=submit(c,&c->io,cmd,0);
-        if (r==BLOCK_OK) { memcpy(buffer,c->bounce.address,length); }
+        if (writing && r!=BLOCK_OK && c->commands!=issued) { r=BLOCK_WRITE_UNKNOWN; }
+        if (r==BLOCK_OK && !writing) { memcpy(buffer,c->bounce.address,length); }
     }
     flags=arch_irq_save(); c->busy=false; arch_irq_restore(flags); return r;
+}
+static enum block_result read_blocks(void *c,uint64_t l,uint32_t n,void *b,size_t z)
+{ return transfer_blocks(c,l,n,b,z,false); }
+static enum block_result write_blocks(void *c,uint64_t l,uint32_t n,const void *b,size_t z)
+{ return transfer_blocks(c,l,n,(void *)b,z,true); }
+static enum block_result flush_blocks(void *context)
+{
+    struct namespace *n=context; struct controller *c=n->controller;
+    irq_state f=arch_irq_save();
+    if (c->busy || c->io.outstanding || c->failed) { arch_irq_restore(f); return c->failed ? BLOCK_OFFLINE : BLOCK_BUSY; }
+    c->busy=true; arch_irq_restore(f);
+    uint64_t issued=c->commands;
+    enum block_result r=submit(c,&c->io,command(0,n->id,0),0);
+    if (r!=BLOCK_OK && c->commands!=issued) { r=BLOCK_WRITE_UNKNOWN; }
+    f=arch_irq_save(); c->busy=false; arch_irq_restore(f); return r;
 }
 static void unpublish(struct controller *c)
 {
@@ -290,7 +309,7 @@ static bool initialize(struct controller *c)
     if (!identify(c,0,1)) { return false; }
     uint8_t *p=c->identify.address;
     text_field("  serial: ",p+4,20); text_field("  model: ",p+24,40); text_field("  firmware: ",p+64,8);
-    c->mdts=p[77]; c->nn=get32(p+516); c->oncs=(uint16_t)(p[520]|((uint16_t)p[521]<<8));
+    c->volatile_cache=(p[525]&1)!=0; c->mdts=p[77]; c->nn=get32(p+516); c->oncs=(uint16_t)(p[520]|((uint16_t)p[521]<<8));
     if (!c->nn || (p[512]&15)>6 || (p[512]>>4)<6 || (p[513]&15)>4 || (p[513]>>4)<4) { return false; }
     checkpoint(c,"Identify Controller","OK");
     c->max_transfer=NVME_TRANSFER;
@@ -328,7 +347,7 @@ static bool initialize(struct controller *c)
         struct namespace *n=&c->ns[c->ns_count]; n->controller=c; n->id=ids[i];
         char name[BLOCK_NAME]={'n','v','m','e',(char)('0'+c->index),'n',0}; unsigned int at=6,k=0; char digits[10]; uint32_t id=ids[i];
         do { digits[k++]=(char)('0'+id%10); id/=10; } while (id); while (k) { name[at++]=digits[--k]; } name[at]=0;
-        irq_state flags=arch_irq_save(); n->block=block_register(name,info.block_size,info.blocks,read_blocks,n); arch_irq_restore(flags);
+        irq_state flags=arch_irq_save(); n->block=block_register(name,info.block_size,info.blocks,read_blocks,n); if (n->block && !(((uint8_t *)c->identify.address)[99]&1)) { (void)block_set_writable(n->block,write_blocks,c->volatile_cache ? flush_blocks : 0); } arch_irq_restore(flags);
         if (!n->block) { return false; } ++c->ns_count;
         checkpoint(c,"block registration","OK");
         log_text("NVMe namespace: "); log_text(name); log_text("\n"); log_hex("  blocks: ",info.blocks); log_hex("  block size: ",info.block_size); log_hex("  capacity bytes: ",n->block->bytes);
@@ -360,6 +379,7 @@ void nvme_init(void)
     bool found=false,failed=false;
     for (unsigned int i=0;i<NVME_CONTROLLERS;++i) { found |= controllers[i].used; failed |= controllers[i].used && controllers[i].failed; }
     if (!found) { checkpoint(0,"PCI NVMe discovery","SKIP no NVMe controller"); }
+#ifndef SEYRIX_PHYSICAL_WRITE
     static struct gpt_table table;
     for (unsigned int i=0;i<NVME_CONTROLLERS;++i) {
         struct controller *c=&controllers[i]; if (!c->used || c->failed) { continue; }
@@ -373,6 +393,7 @@ void nvme_init(void)
             if (r!=GPT_OK && r!=GPT_NONE) { log_text("GPT rejected: "); log_text(c->ns[j].block->name); log_text("\n"); }
         }
     }
+#endif
     checkpoint(0,"storage completion","BEGIN");
     checkpoint(0,"storage completion",failed ? "FAIL completed with errors" : "OK");
 }
@@ -458,6 +479,8 @@ static const char *readtest_status(enum block_result status)
     case BLOCK_BUSY: return "BLOCK_BUSY";
     case BLOCK_IO: return "BLOCK_IO";
     case BLOCK_TIMEOUT: return "BLOCK_TIMEOUT";
+    case BLOCK_WRITE_UNKNOWN: return "WRITE OUTCOME UNKNOWN";
+    case BLOCK_OFFLINE: return "BLOCK_OFFLINE";
     }
     return "UNKNOWN_BLOCK_STATUS";
 }

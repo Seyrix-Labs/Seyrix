@@ -43,14 +43,15 @@ void thread_yield(void)
     } else if (fault!=11 || !hardware_enabled) { *(uint32_t *)(registers+0x1c)=0; }
 }
 static void put64(uint8_t *p,uint64_t n) { for (unsigned int i=0;i<8;++i) { p[i]=(uint8_t)(n>>(8*i)); } }
+static bool writable_test;
 static void simulate(struct controller *c,struct queue *q)
 {
     struct command *cmd=&((struct command *)q->sq.address)[(q->tail+q->depth-1)%q->depth];
     uint8_t opcode=(uint8_t)cmd->word[0];
-    if (q->id && opcode!=2) { unexpected_io_opcode=true; }
+    if (q->id && opcode!=2 && !(writable_test && (opcode==1 || opcode==0))) { unexpected_io_opcode=true; }
     if (opcode==6) {
         uint8_t *p=c->identify.address; memset(p,0,4096);
-        if (cmd->word[10]==1) { p[512]=fault==5 ? 0 : 0x66; p[513]=0x44; p[516]=1; p[77]=fault==18 ? 1 : 0; }
+        if (cmd->word[10]==1) { p[512]=fault==5 ? 0 : 0x66; p[513]=0x44; p[516]=1; p[525]=1; p[77]=fault==18 ? 1 : 0; }
         else if (cmd->word[10]==2) { p[0]=1; }
         else { put64(p,8192); put64(p+8,8192); p[130]=fault==6 ? 8 : 9; }
     }
@@ -162,4 +163,32 @@ __declspec(dllexport) int nvme_host_validate(void)
     }
     }
     return 0;
+}
+
+__declspec(dllexport) int nvme_write_validate(void)
+{
+    writable_test=true;
+    unsigned int faults[]={0,7,8,9,11,12,17};
+    for (unsigned int flushing=0;flushing<2;++flushing) {
+    for (unsigned int i=0;i<sizeof(faults)/sizeof(faults[0]);++i) {
+        fault=0; memset(controllers,0,sizeof(controllers)); memset(registers,0,sizeof(registers));
+        initialized=false; allocated_pages=released_pages=quarantined_pages=blocks=sleeps=wakes=0;
+        ticks=0; if_enabled=true; hardware_enabled=false; firmware_quiet=false; selected_mode=4;
+        put64(registers,31|(UINT64_C(1)<<24)|(UINT64_C(1)<<37)); *(uint32_t *)(registers+8)=0x10400;
+        struct controller *c=&controllers[0]; c->used=true; CHECK(initialize(c));
+        struct block_device *d=c->ns[0].block; uint8_t data[512]; memset(data,0xa7,sizeof(data));
+        uint64_t issued=c->commands;
+        c->busy=true; CHECK(block_write(d,0,1,data,512)==BLOCK_BUSY && c->commands==issued); c->busy=false;
+        fault=faults[i];
+        CHECK((flushing ? block_flush(d) : block_write(d,64,1,data,512))==(fault ? BLOCK_WRITE_UNKNOWN : BLOCK_OK));
+        CHECK(c->commands==issued+1);
+        if (!flushing) { CHECK(!memcmp(c->bounce.address,data,512)); }
+        if (!fault && !flushing) { CHECK(block_flush(d)==BLOCK_OK); }
+        if (c->failed) { CHECK(block_write(d,64,1,data,512)==BLOCK_OFFLINE && c->commands==issued+1); }
+        cleanup(c);
+        CHECK(released_pages+quarantined_pages==allocated_pages);
+        if (fault==11) { CHECK(quarantined_pages==allocated_pages); }
+    }
+    }
+    writable_test=false; return 0;
 }

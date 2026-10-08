@@ -23,6 +23,9 @@
 #include <seyrix/nvme.h>
 #include <seyrix/dma.h>
 #include <seyrix/ahci.h>
+#include <seyrix/virtio_block.h>
+#include <seyrix/storage.h>
+#include <seyrix/pci_mapping.h>
 
 static _Noreturn void phase1_on_stack(void)
 {
@@ -99,6 +102,21 @@ static _Noreturn void phase1_on_stack(void)
     framebuffer_startup_checkpoint(3);
     scheduler_init();
     framebuffer_startup_checkpoint(4);
+#if SEYRIX_PHASE7C3
+    scheduler_enable_preemption();
+    uint64_t before=pmm_free_count(), tables=vmm_table_allocations();
+    struct pci_irq_accounting irq_before,irq_after; pci_interrupt_accounting(&irq_before);
+    uint64_t mappings=pci_bar_mapping_pages();
+    virtio_block_init();
+    if (!storage_readtest()) { kernel_panic("VirtIO shared readtest"); }
+    virtio_block_shutdown();
+    pci_interrupt_accounting(&irq_after);
+    for (unsigned int i=0;i<BLOCK_LIMIT;++i) { if (block_at(i)) { kernel_panic("VirtIO registry retirement"); } }
+    if (pmm_free_count()+vmm_table_allocations()-tables!=before || dma_live_pages() || dma_quarantined_pages() ||
+        irq_after.live!=irq_before.live || pci_bar_mapping_pages()!=mappings || thread_live_count()!=2 || process_live_count() || vfs_open_count()) { kernel_panic("VirtIO ownership accounting"); }
+    log_text("PASS: Phase7C3 exact PMM/DMA/IRQ/thread/block recovery.\n");
+    for (;;) { arch_idle_wait(); }
+#endif
 #if SEYRIX_PHASE7A || SEYRIX_PHASE7C1
     scheduler_enable_preemption();
     uint64_t storage_before=pmm_free_count(), storage_tables=vmm_table_allocations();
@@ -129,9 +147,21 @@ static _Noreturn void phase1_on_stack(void)
 #ifndef SEYRIX_REGRESSION
     framebuffer_startup_checkpoint(5);
     scheduler_enable_preemption();
+#ifdef SEYRIX_STORAGE_IDENTITY
+    ahci_init(); tty_init();
+#ifdef SEYRIX_AUTH_DIAGNOSTIC
+    ahci_authorization_report();
+    __asm__ volatile("cli" : : : "memory");
+    for (;;) { __asm__ volatile("hlt"); }
+#else
+    ahci_identity_report();
+    for (;;) { arch_idle_wait(); }
+#endif
+#endif
     nvme_init();
     framebuffer_startup_checkpoint(6);
     ahci_init();
+    virtio_block_init();
     if (!initramfs_mount(boot_initramfs.address,(size_t)boot_initramfs.size)) { kernel_panic("Initramfs mount"); }
     framebuffer_startup_checkpoint(7);
     framebuffer_startup_checkpoint(8);
@@ -146,6 +176,14 @@ static _Noreturn void phase1_on_stack(void)
     log_hex("Phase6A PMM before USB: ",pmm_free_count());
     framebuffer_startup_checkpoint(15);
     bool usb_present = usb_init();
+#ifdef SEYRIX_PHYSICAL_WRITE
+    ahci_physical_writetest();
+    for (;;) { arch_idle_wait(); }
+#endif
+#ifdef SEYRIX_PHASE7D
+    storage_writetest();
+    for (;;) { arch_idle_wait(); }
+#endif
     framebuffer_startup_checkpoint(16);
     log_hex("Phase6A PMM after USB: ",pmm_free_count());
     /* Retain USB stages/failure details on physical framebuffer until shell
@@ -274,5 +312,3 @@ _Noreturn void kernel_main(void)
     uint64_t stack = vmm_stack_init();
     arch_enter_stack(stack, phase1_on_stack);
 }
-
-

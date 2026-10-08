@@ -8,3 +8,5 @@ foreach ($source in @('kernel/core/string.c','kernel/drivers/block.c','kernel/dr
 Invoke-Tool $tools.Lld (@('-flavor','link','/dll','/noentry','/nodefaultlib',"/out:$script:Build/storage_host.dll")+$objects)
 $python=if ($env:SEYRIX_PYTHON) {$env:SEYRIX_PYTHON} else {Join-Path $env:USERPROFILE '.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe'}
 Invoke-Tool $python @("$PSScriptRoot/storage_host.py")
+
+Invoke-Tool $python @('-c',"import ctypes; n=ctypes.CDLL(r'$script:Build/storage_host.dll').block_write_contract(); assert not n, f'block write contract line {n}'; print('PASS: generic writes partitions/bounds/overflow/unaligned/read-only/offline/retention/parent bounds and flush propagation.')")
