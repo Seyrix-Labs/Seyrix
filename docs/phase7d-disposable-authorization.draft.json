@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "status": "DRAFT_NOT_RUNTIME_AUTHORIZATION",
+  "testVersion": "phase7d-scratch-v1",
+  "ownershipMode": "explicit-disposable-disk",
+  "device": {
+    "backend": "AHCI/SATA",
+    "model": "Patriot Burst",
+    "serial": "7FEF070A0C0800285881",
+    "wwnPresent": false,
+    "sectorCount": 468862128,
+    "logicalSectorBytes": 512,
+    "controller": "0000:02:00.1",
+    "ahciPort": 4,
+    "matchingDevices": 1,
+    "flushCacheExtRequired": true
+  },
+  "scratch": { "firstLba": 468861000, "lastLba": 468861031, "sectorCount": 32, "byteCount": 16384 },
+  "operation": "two bounded patterns with flush/readback; restore only after unambiguous success",
+  "destructiveAcknowledgement": "The selected 32 sectors may be permanently overwritten; no other sectors are authorized.",
+  "partitionOrKnownMetadataOverlapAllowed": false,
+  "unknownHistoricalOwnershipRequiresRuntimeConfirmation": true,
+  "runId": null,
+  "expiresUtc": null,
+  "candidateSha256": null,
+  "sourceSha256": null,
+  "reviewedManifestSha256": null,
+  "runtimeConfirmation": "UNIMPLEMENTED: dedicated fresh run/digest-bound deliberate interaction",
+  "writeArmedByDefault": false
+}
