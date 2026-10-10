@@ -51,8 +51,12 @@ bool ahci_sata_present(uint32_t ssts,uint32_t signature)
 }
 bool ahci_build(struct ahci_header *h,struct ahci_table *t,uint64_t table,uint64_t data,size_t bytes,bool wide,uint8_t opcode,uint64_t lba,uint32_t sectors)
 {
-#ifdef SEYRIX_STORAGE_IDENTITY
+#if defined(SEYRIX_STORAGE_IDENTITY) && !defined(SEYRIX_PHYSICAL_ACCEPTANCE)
+#ifdef SEYRIX_PARTITION_PREFLIGHT
+    if (opcode!=0xec && opcode!=0x25) { return false; }
+#else
     if (opcode!=0xec) { return false; }
+#endif
 #endif
     if (!h || !t || !table || (table&127) || !data || (data&1) || (!bytes && opcode!=0xea) || bytes>AHCI_TRANSFER || (bytes&1) ||
         table>UINT64_MAX-sizeof(*t) || (bytes && data>UINT64_MAX-(bytes-1)) ||
@@ -73,13 +77,30 @@ bool ahci_build(struct ahci_header *h,struct ahci_table *t,uint64_t table,uint64
 
 /* Positive allowlist for the isolated physical test. Never infer identity
  * from enumeration order, capacity ranking, or a boot-local device name. */
+struct ata_serial_comparison ata_serial_compare(const char *serial,const char observed[21])
+{
+    struct ata_serial_comparison r={0};
+    r.input_present=serial && observed;
+    if (!r.input_present) { return r; }
+    while (r.expected_length<21 && serial[r.expected_length]) { ++r.expected_length; }
+    while (r.observed_length<21 && observed[r.observed_length]) { ++r.observed_length; }
+    r.lengths_equal=r.expected_length<21 && r.observed_length<21 && r.expected_length==r.observed_length;
+    r.nonempty=*serial!=0;
+    unsigned int n=0; while (n<21 && serial[n] && serial[n]==observed[n]) { ++n; }
+    r.stop_index=n; r.within_capacity=n<21;
+    r.expected_nul=r.within_capacity && !serial[n];
+    r.observed_nul=r.within_capacity && !observed[n];
+    r.stop_expected_nonzero=r.within_capacity && serial[n]!=0;
+    r.stop_bytes_equal=r.within_capacity && serial[n]==observed[n];
+    r.match=r.input_present && r.nonempty && r.within_capacity && r.expected_nul && r.observed_nul;
+    return r;
+}
 struct ata_physical_predicates ata_physical_write_predicates(const struct ata_identity *id,const char *serial,bool wwn_present,uint64_t wwn)
 {
     static const char model[]="Patriot Burst";
     struct ata_physical_predicates result={0};
     if (!id || !serial || !*serial) { return result; }
-    unsigned int n=0; while (n<sizeof(id->serial) && serial[n] && serial[n]==id->serial[n]) { ++n; }
-    result.serial=n<sizeof(id->serial) && !serial[n] && !id->serial[n];
+    result.serial=ata_serial_compare(serial,id->serial).match;
     result.model=!memcmp(id->model,model,sizeof(model));
     result.blocks=id->blocks==UINT64_C(468862128); result.sector_size=id->sector_size==512;
     result.flush_ext=id->flush_ext;

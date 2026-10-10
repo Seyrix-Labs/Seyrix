@@ -10,3 +10,5 @@ $python=if ($env:SEYRIX_PYTHON) {$env:SEYRIX_PYTHON} else {Join-Path $env:USERPR
 Invoke-Tool $python @('-c',"import ctypes; d=ctypes.CDLL(r'$script:Build/nvme_host.dll'); n=d.nvme_host_validate(); assert not n, f'nvme_host.c:{n}'; print('PASS: production NVMe initialization, IRQ-only sleeping completion, queue wrap, CAP/page/ready/fatal/Identify/CID/status/timeouts/full-queue rejection, release and DMA quarantine.')")
 
 Invoke-Tool $python @('-c',"import ctypes; n=ctypes.CDLL(r'$script:Build/nvme_host.dll').nvme_write_validate(); assert not n, f'write fault assertion line {n}'; print('PASS: nvme_host production write failure/no-retry/ownership cases.')")
+
+Invoke-Tool $python @('-c',"import ctypes; n=ctypes.CDLL(r'$script:Build/nvme_host.dll').nvme_retire_validate(); assert not n, f'retirement assertion line {n}'; print('PASS: test-only NVMe retirement guards ownership, durability and quarantine; submits no commands.')")

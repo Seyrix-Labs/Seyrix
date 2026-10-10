@@ -99,6 +99,7 @@ void acpi_init(uint64_t rsdp)
         uint8_t sum=0;
         if (t) { for (unsigned int j=0;j<length;++j) { sum=(uint8_t)(sum+t[j]); } }
         routing=t && !sum && t[0]==(i ? 'S' : 'D') && t[1]=='S' && t[2]=='D' && t[3]=='T' && acpi_routing_load(t+36,length-36);
+        if (t && !sum && acpi_parse_s5(t+36,length-36,&platform.s5_a,&platform.s5_b)) { platform.has_s5=true; }
     }
     routing=routing && acpi_routing_finish();
     if (!routing) { acpi_routing_reset(); }

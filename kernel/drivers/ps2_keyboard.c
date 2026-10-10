@@ -9,9 +9,32 @@ static const char normal[58] = {
     [39]=';',[40]='\'',[41]='`',[43]='\\',[44]='z',[45]='x',[46]='c',[47]='v',[48]='b',
     [49]='n',[50]='m',[51]=',',[52]='.',[53]='/',[57]=' '
 };
-static bool left, right, caps, caps_down;
-static unsigned int discard;
+static struct ps2_decoder decoder;
 static const char owner;
+char ps2_keyboard_decode(struct ps2_decoder *d,uint8_t code)
+{
+    if (d->pause) { --d->pause; return 0; }
+    if (code==0xe1) { d->pause=5; d->extended=false; return 0; }
+    if (code==0xe0) { d->extended=true; return 0; }
+    bool extended=d->extended; d->extended=false;
+    bool release=(code&0x80)!=0; code&=0x7f;
+    if (extended) {
+        if (release) { return 0; }
+        unsigned int usage=0;
+        switch(code) {
+        case 0x49: usage=0x4b; break; case 0x51: usage=0x4e; break;
+        case 0x47: usage=0x4a; break; case 0x4f: usage=0x4d; break;
+        case 0x48: usage=0x52; break; case 0x50: usage=0x51; break;
+        case 0x1c: return '\n'; case 0x35: return '/'; default: return 0;
+        }
+        return keyboard_navigation(usage,d->left || d->right);
+    }
+    if (code==42) { d->left=!release; return 0; }
+    if (code==54) { d->right=!release; return 0; }
+    if (code==58) { if (!release && !d->caps_down) { d->caps=!d->caps; } d->caps_down=!release; return 0; }
+    if (release || code>=sizeof(normal)) { return 0; }
+    return keyboard_translate(normal[code],d->left || d->right,d->caps);
+}
 static void input(void *context)
 {
     (void)context;
@@ -19,15 +42,7 @@ static void input(void *context)
     if (!(status & 1)) { return; }
     uint8_t code = inb(0x60);
     if (status & 0xe0) { return; }
-    if (discard) { --discard; return; }
-    if (code == 0xe0 || code == 0xe1) { discard = code == 0xe0 ? 1u : 5u; return; }
-    bool release = (code & 0x80) != 0; code &= 0x7f;
-    if (code == 42) { left = !release; return; }
-    if (code == 54) { right = !release; return; }
-    if (code == 58) { if (!release && !caps_down) { caps = !caps; } caps_down = !release; return; }
-    if (release) { return; }
-    if (code >= sizeof(normal)) { return; }
-    char c = keyboard_translate(normal[code],left || right,caps);
+    char c=ps2_keyboard_decode(&decoder,code);
     if (c) { keyboard_push(c); }
 }
 static bool command(uint8_t value)

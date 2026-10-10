@@ -53,7 +53,7 @@ struct xhci_controller {
     volatile uint8_t *mmio;
     uint32_t op, runtime, doorbell, context_size;
     unsigned int ports, slots, irq, device_count, event_index;
-    bool event_cycle, running, failed, first_input, published, capabilities_valid, port_power_control;
+    bool event_cycle, running, failed, stopping, quarantined, first_input, published, capabilities_valid, port_power_control;
     bool irq_owned, message_irq, using_msix, first_transfer, poll_mode;
     struct pci_irq *pci_irq;
     uint64_t poll_events, isr_calls;

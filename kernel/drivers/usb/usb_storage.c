@@ -141,7 +141,7 @@ enum usb_scsi_result usb_bot_command(struct usb_bot *b,const uint8_t *c,unsigned
     if (result==USB_SCSI_TRANSPORT) { return transport_error(b,USB_BULK_IO); }
     return result;
 }
-static enum usb_scsi_result scsi(struct usb_bot *b,const uint8_t *c,unsigned int n,void *data,size_t length)
+enum usb_scsi_result usb_scsi_command(struct usb_bot *b,const uint8_t *c,unsigned int n,void *data,size_t length)
 {
     enum usb_scsi_result r=usb_bot_command(b,c,n,data,length);
     if (r==USB_SCSI_FAILED) {
@@ -150,36 +150,45 @@ static enum usb_scsi_result scsi(struct usb_bot *b,const uint8_t *c,unsigned int
     }
     return r;
 }
+enum block_result usb_scsi_sync_cache(struct usb_bot *b)
+{
+    uint8_t command[10]={0x35}; enum usb_scsi_result r=usb_scsi_command(b,command,10,0,0);
+    if(r==USB_SCSI_OK)return BLOCK_OK;
+    if(r==USB_SCSI_FAILED&&b->sense.key==5&&(b->sense.asc==0x20||b->sense.asc==0x24))return BLOCK_UNSUPPORTED;
+    if(r==USB_SCSI_TIMEOUT)return BLOCK_TIMEOUT;
+    if(r==USB_SCSI_GONE)return BLOCK_OFFLINE;
+    return r==USB_SCSI_FAILED?BLOCK_IO:BLOCK_WRITE_UNKNOWN;
+}
 bool usb_scsi_discover(struct usb_bot *b)
 {
     uint8_t data[36],inquiry[6]={0x12,0,0,0,36,0},tur[6]={0};
-    if (scsi(b,inquiry,6,data,36)!=USB_SCSI_OK || data[0]!=0 || data[4]<31 || (data[1]&0x7f)) { return false; }
+    if (usb_scsi_command(b,inquiry,6,data,36)!=USB_SCSI_OK || data[0]!=0 || data[4]<31 || (data[1]&0x7f)) { return false; }
     b->removable=(data[1]&128)!=0;
     bool ready=false;
     for (unsigned int attempt=0;attempt<20;++attempt) {
-        enum usb_scsi_result r=scsi(b,tur,6,0,0);
+        enum usb_scsi_result r=usb_scsi_command(b,tur,6,0,0);
         if (r==USB_SCSI_OK) { ready=true; break; }
         if (r!=USB_SCSI_FAILED || (b->sense.key!=6 && !(b->sense.key==2 && b->sense.asc==4))) { return false; }
         if (attempt<19 && b->delay) { b->delay(b->context); }
     }
     if (!ready) { return false; }
     uint8_t mode[6]={0x1a,0,0x3f,0,4,0};
-    b->writable=scsi(b,mode,6,data,4)==USB_SCSI_OK && data[0]>=3 && !(data[2]&0x80);
+    b->writable=usb_scsi_command(b,mode,6,data,4)==USB_SCSI_OK && data[0]>=3 && !(data[2]&0x80);
     uint8_t supported[12]={0xa3,0x0c,1,0x35,0,0,0,0,0,4,0,0};
-    b->flushable=scsi(b,supported,12,data,4)==USB_SCSI_OK && (data[1]&7)==3 && be(data+2,2)==10;
+    b->flushable=usb_scsi_command(b,supported,12,data,4)==USB_SCSI_OK && ((data[1]&7)==3 || (data[1]&7)==5) && be(data+2,2)==10;
     /* Older SBC devices may lack REPORT SUPPORTED OPERATION CODES. A
      * successful non-data, non-IMMED synchronization proves support. This
      * probe is never sent to a write-protected/unknown-protection device. */
 #ifndef SEYRIX_PHYSICAL_WRITE
     if (b->writable && !b->flushable && b->online) {
-        uint8_t flush[10]={0x35}; b->flushable=scsi(b,flush,10,0,0)==USB_SCSI_OK;
+        b->flushable=usb_scsi_sync_cache(b)==BLOCK_OK;
     }
 #endif
     uint8_t capacity[10]={0x25};
-    if (scsi(b,capacity,10,data,8)!=USB_SCSI_OK) { return false; }
+    if (usb_scsi_command(b,capacity,10,data,8)!=USB_SCSI_OK) { return false; }
     if (be(data,4)==UINT32_MAX) {
         uint8_t large[16]={0x9e,0x10}; large[13]=32;
-        if (scsi(b,large,16,data,32)!=USB_SCSI_OK) { return false; }
+        if (usb_scsi_command(b,large,16,data,32)!=USB_SCSI_OK) { return false; }
         return usb_capacity(data,32,true,&b->blocks,&b->sector);
     }
     return usb_capacity(data,8,false,&b->blocks,&b->sector);

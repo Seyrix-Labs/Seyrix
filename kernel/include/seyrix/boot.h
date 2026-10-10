@@ -1,6 +1,7 @@
 #ifndef SEYRIX_BOOT_H
 #define SEYRIX_BOOT_H
 #include <stdint.h>
+#include <stdbool.h>
 #define BOOT_MAX_REGIONS 512
 enum memory_type {
     MEMORY_USABLE, MEMORY_RESERVED, MEMORY_ACPI_RECLAIMABLE, MEMORY_ACPI_NVS,
@@ -9,6 +10,7 @@ enum memory_type {
 struct memory_region { uint64_t base, length, type; };
 struct boot_info {
     uint64_t hhdm, kernel_physical, kernel_virtual, count;
+    bool uefi;
     struct memory_region regions[BOOT_MAX_REGIONS];
 };
 struct boot_module { const void *address; uint64_t size; };

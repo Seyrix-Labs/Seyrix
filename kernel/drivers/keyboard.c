@@ -5,6 +5,7 @@
 #include <seyrix/panic.h>
 #include <seyrix/log.h>
 #include <seyrix/usb.h>
+#include <seyrix/framebuffer.h>
 #define CAPACITY 128u
 static char queue[CAPACITY];
 static unsigned int head, tail, used, dropped;
@@ -34,7 +35,11 @@ static void worker(void *arg)
         while (!used) { thread_block_locked(); }
         char c = queue[head]; head = (head + 1) % CAPACITY; --used;
         arch_irq_restore(flags);
-        tty_key(c);
+        int event=(int8_t)c;
+        if (event<0 && event>=-(int)CONSOLE_END) { framebuffer_console_navigate((enum console_navigation)-event); }
+#if !defined(SEYRIX_AUTH_DIAGNOSTIC) || defined(SEYRIX_PHYSICAL_ACCEPTANCE)
+        else { tty_key(c); }
+#endif
 #ifndef SEYRIX_STORAGE_IDENTITY
         usb_input_notice();
 #endif
@@ -56,6 +61,6 @@ void keyboard_init(void)
     arch_irq_restore(flags);
 }
 unsigned int keyboard_dropped(void) { return dropped; }
-#ifdef SEYRIX_PHYSICAL_WRITE
+#if defined(SEYRIX_PHYSICAL_WRITE) || defined(SEYRIX_PHYSICAL_ACCEPTANCE)
 void keyboard_discard_input(void) { irq_state f=arch_irq_save(); head=tail=used=0; arch_irq_restore(f); }
 #endif

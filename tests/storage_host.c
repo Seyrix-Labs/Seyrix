@@ -82,6 +82,23 @@ __declspec(dllexport) int storage_gpt(const uint8_t *data,size_t bytes,unsigned 
     CHECK((int)r==expected);
     if (r==GPT_OK) {
         CHECK(table.count==2 && table.partitions[0].first==64 && table.partitions[1].index==2);
+        if (sector==512) {
+            CHECK(gpt_scratch_audit(d,1024,32,&table)==GPT_OK);
+            struct gpt_scratch_evidence evidence;
+            CHECK(gpt_scratch_inspect(d,1024,32,&table,&evidence)==GPT_OK);
+            CHECK(evidence.scratch_nonzero); /* fixture pattern has unknown ownership */
+            CHECK(gpt_scratch_inspect(d,1023,2,&table,&evidence)==GPT_INVALID);
+            CHECK(gpt_scratch_inspect(d,UINT64_MAX,32,&table,&evidence)==GPT_INVALID);
+            CHECK(gpt_scratch_inspect(d,1024,33,&table,&evidence)==GPT_INVALID);
+            CHECK(gpt_scratch_audit(d,1023,2,&table)==GPT_INVALID);
+            CHECK(gpt_scratch_audit(d,2047,2,&table)==GPT_INVALID);
+            CHECK(gpt_scratch_audit(d,0,1,&table)==GPT_INVALID);
+            CHECK(gpt_scratch_audit(d,d->blocks-33,32,&table)==GPT_INVALID);
+            CHECK(gpt_scratch_audit(d,d->blocks-1,2,&table)==GPT_INVALID);
+            CHECK(gpt_scratch_audit(d,UINT64_MAX,32,&table)==GPT_INVALID);
+            CHECK(gpt_scratch_audit(d,1024,0,&table)==GPT_INVALID);
+            CHECK(gpt_scratch_audit(d,1024,32,&table)==GPT_OK);
+        } else { CHECK(gpt_scratch_audit(d,1024,32,&table)==GPT_INVALID); }
         struct block_device *collision=block_register("fixturep2",sector,8,read_disk,0); CHECK(collision);
         CHECK(gpt_publish(d,&table)==GPT_LIMIT);
         unsigned int registered=0;
@@ -91,13 +108,38 @@ __declspec(dllexport) int storage_gpt(const uint8_t *data,size_t bytes,unsigned 
         unsigned int children=0;
         for (unsigned int i=0;i<BLOCK_LIMIT;++i) { struct block_device *p=block_at(i); if (p && p->parent==d) { uint8_t buffer[4096]; CHECK(block_read(p,p->blocks-1,1,buffer,sector)==BLOCK_OK && observed==p->first+p->blocks-1); CHECK(block_unregister(p)); ++children; } }
         CHECK(children==2);
-    } else { CHECK(!table.count); }
+    } else { CHECK(!table.count); CHECK(gpt_scratch_audit(d,1024,32,&table)!=GPT_OK); }
     CHECK(block_unregister(d)); return 0;
 }
 
+__declspec(dllexport) int scratch_signature_contract(void)
+{
+    uint8_t sample[512]={0};
+    CHECK(!gpt_storage_signatures(sample,sizeof(sample)));
+    memcpy(sample+3,"NTFS    ",8); CHECK(gpt_storage_signatures(sample,sizeof(sample))==GPT_SIGNATURE_FS);
+    memset(sample,0,sizeof(sample)); memcpy(sample+504,"LABELONE",8);
+    CHECK(gpt_storage_signatures(sample,sizeof(sample))==GPT_SIGNATURE_LVM);
+    memset(sample,0,sizeof(sample)); sample[0]=0xfc; sample[1]=0x4e; sample[2]=0x2b; sample[3]=0xa9;
+    CHECK(gpt_storage_signatures(sample,sizeof(sample))==GPT_SIGNATURE_RAID);
+    memset(sample,0,sizeof(sample)); sample[511]='L'; CHECK(!gpt_storage_signatures(sample,sizeof(sample)));
+    sample[17]=1; CHECK(!gpt_storage_signatures(sample,sizeof(sample))); /* unknown stays unknown */
+    CHECK(!gpt_storage_signatures(0,512));
+    return 0;
+}
+__declspec(dllexport) int scratch_evidence_contract(const uint8_t *data,size_t bytes,int nonzero,unsigned int flags,int expected)
+{
+    disk=data; disk_length=bytes; disk_sector=512;
+    struct block_device *d=block_register("evidence",512,bytes/512,read_disk,0); CHECK(d);
+    struct gpt_table table; struct gpt_scratch_evidence evidence;
+    enum gpt_result r=gpt_scratch_inspect(d,1024,32,&table,&evidence);
+    CHECK((int)r==expected);
+    if (r==GPT_OK) { CHECK(evidence.scratch_nonzero==(nonzero!=0)); CHECK(evidence.signatures==flags); }
+    CHECK(block_unregister(d)); return 0;
+}
 static unsigned int write_calls,flush_calls;
+static enum block_result mock_write_result=BLOCK_OK;
 static enum block_result mock_write(void *c,uint64_t l,uint32_t n,const void *b,size_t z)
-{ (void)c; (void)n; (void)b; (void)z; observed=l; ++write_calls; return BLOCK_OK; }
+{ (void)c; (void)n; (void)b; (void)z; observed=l; ++write_calls; return mock_write_result; }
 static enum block_result mock_flush(void *c) { (void)c; ++flush_calls; return BLOCK_OK; }
 __declspec(dllexport) int block_write_contract(void)
 {
@@ -109,6 +151,7 @@ __declspec(dllexport) int block_write_contract(void)
     CHECK(block_write(p,0,1,data+1,512)==BLOCK_OK && observed==2);
     CHECK(block_write(p,2,1,data+1,512)==BLOCK_OK && observed==4);
     CHECK(block_write(p,1,2,data+1,1024)==BLOCK_OK && observed==3);
+    CHECK(d->write_generation==3&&p->write_generation==0&&block_is_dirty(d));
     CHECK(block_write(p,2,2,data,1024)==BLOCK_RANGE);
     CHECK(block_write(p,UINT64_MAX,1,data,512)==BLOCK_RANGE);
     CHECK(block_write(p,0,UINT32_MAX,data,SIZE_MAX)==BLOCK_INVALID);
@@ -116,8 +159,12 @@ __declspec(dllexport) int block_write_contract(void)
     CHECK(block_write(p,0,1,data,513)==BLOCK_INVALID && write_calls==3);
     p->first=7; CHECK(block_write(p,1,1,data,512)==BLOCK_RANGE && write_calls==3); p->first=2;
     CHECK(block_flush(p)==BLOCK_OK && flush_calls==1);
+    CHECK(!block_is_dirty(d)&&d->durable_generation==d->write_generation);
+    mock_write_result=BLOCK_WRITE_UNKNOWN;CHECK(block_write(p,0,1,data,512)==BLOCK_WRITE_UNKNOWN&&d->uncertain_write&&block_is_dirty(d));
+    CHECK(block_flush(d)==BLOCK_OK&&!block_is_dirty(d)&&d->uncertain_write);mock_write_result=BLOCK_OK;
+    CHECK(block_sync_freeze(d)&&block_write(p,0,1,data,512)==BLOCK_BUSY);block_sync_thaw(d);CHECK(block_write(p,0,1,data,512)==BLOCK_OK);
     CHECK(block_retain(p)); block_offline(d);
-    CHECK(block_write(p,0,1,data,512)==BLOCK_OFFLINE && block_flush(p)==BLOCK_OFFLINE && write_calls==3 && flush_calls==1);
+    CHECK(block_write(p,0,1,data,512)==BLOCK_OFFLINE && block_flush(p)==BLOCK_OFFLINE && write_calls==5 && flush_calls==2);
     CHECK(!block_unregister(p)); block_release(p); CHECK(block_unregister(p) && block_unregister(d));
     CHECK(block_write(d,0,1,data,512)==BLOCK_INVALID); return 0;
 }

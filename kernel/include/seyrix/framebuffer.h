@@ -2,6 +2,20 @@
 #define SEYRIX_FRAMEBUFFER_H
 #include <stdint.h>
 #include <stdbool.h>
+#include <stddef.h>
+#include <seyrix/console.h>
+struct console_metrics { uint64_t bytes, reads, full_redraws, rows, cells, characters; };
+void framebuffer_console_write(const char *, size_t);
+void framebuffer_console_flush(void);
+bool framebuffer_available(void);
+void framebuffer_checkpoint_status(unsigned int stage, unsigned int event, unsigned int last);
+void framebuffer_console_navigate(enum console_navigation);
+void framebuffer_console_redraw(void);
+struct console_metrics framebuffer_console_metrics(bool reset);
+void framebuffer_console_dimensions(unsigned int *, unsigned int *);
+bool framebuffer_console_retains_history(void);
+uint64_t framebuffer_console_memory_bytes(void);
+void console_benchmark(void);
 struct limine_framebuffer_response;
 struct limine_memmap_response;
 /* Opt-in physical boot probe; inert in normal/regression builds. */
@@ -40,4 +54,6 @@ static inline void framebuffer_startup_checkpoint(unsigned int checkpoint) { (vo
 #endif
 #endif
 
+void framebuffer_boot_trace(unsigned int stage);
+void framebuffer_boot_trace_tick(uint64_t ticks);
 void framebuffer_descriptor_checkpoint(unsigned int checkpoint);

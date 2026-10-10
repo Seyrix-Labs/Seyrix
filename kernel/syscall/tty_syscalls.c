@@ -1,3 +1,4 @@
+#include <seyrix/boot_checkpoint.h>
 #include <seyrix/syscall.h>
 #include <seyrix/tty.h>
 #include <seyrix/fd.h>
@@ -24,7 +25,7 @@ int64_t tty_syscall(struct syscall_frame *f, struct process *p)
         struct page_mapping m;
         if (!vmm_user_query(p->cr3,page,&m) || !m.user || (f->rax == SEYRIX_SYS_READ && !m.writable)) { return -SEYRIX_ERR_FAULT; }
     }
-    if (f->rax == SEYRIX_SYS_READ) { return tty_read(at,(size_t)size); }
+    if (f->rax == SEYRIX_SYS_READ) { boot_checkpoint_stdin(p->pid); return tty_read(at,(size_t)size); }
     char buffer[256]; uint64_t done = 0;
     while (done < size) {
         size_t n = size-done > sizeof(buffer) ? sizeof(buffer) : (size_t)(size-done);

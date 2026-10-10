@@ -20,6 +20,7 @@ int64_t mount(const char *,const char *);
 int64_t unmount(void);
 int64_t storage_readtest(void);
 int64_t storage_ahci(void);
+int64_t power(unsigned int operation);
 size_t strlen(const char *s);
 int strcmp(const char *a, const char *b);
 int strncmp(const char *a, const char *b, size_t n);

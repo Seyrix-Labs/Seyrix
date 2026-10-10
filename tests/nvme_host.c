@@ -1,5 +1,6 @@
 /* Native fault harness executes the production controller driver. Hardware
  * steps only while the calling thread is blocked, so polling cannot pass it. */
+#define SEYRIX_PHASE7A 1
 #include "../kernel/drivers/nvme.c"
 #define CHECK(x) do { if (!(x)) { return __LINE__; } } while (0)
 static char report_output[4096]; static size_t report_length;
@@ -191,4 +192,27 @@ __declspec(dllexport) int nvme_write_validate(void)
     }
     }
     writable_test=false; return 0;
+}
+
+__declspec(dllexport) int nvme_retire_validate(void)
+{
+    fault=0; memset(controllers,0,sizeof(controllers)); memset(registers,0,sizeof(registers));
+    allocated_pages=released_pages=quarantined_pages=blocks=sleeps=wakes=0;
+    ticks=0; if_enabled=true; hardware_enabled=false; firmware_quiet=false; selected_mode=4;
+    put64(registers,31|(UINT64_C(1)<<24)|(UINT64_C(1)<<37)); *(uint32_t *)(registers+8)=0x10400;
+    struct controller *c=&controllers[0]; c->used=true; CHECK(initialize(c));
+    struct block_device *d=c->ns[0].block; uint64_t issued=c->commands;
+    CHECK(!nvme_regression_retire() && !released_pages && block_at(0)==d);
+    /* Model the proven terminal boundary; polling shutdown itself requires MMIO hardware. */
+    c->stopping=true; c->enabled=false; *(uint32_t *)(registers+0x1c)=0;
+    d->references=1; CHECK(!nvme_regression_retire()); d->references=0;
+    d->write_generation=1; CHECK(!nvme_regression_retire()); d->write_generation=0;
+    d->uncertain_write=true; CHECK(!nvme_regression_retire()); d->uncertain_write=false;
+    c->busy=true; CHECK(!nvme_regression_retire()); c->busy=false;
+    c->io.outstanding=true; CHECK(!nvme_regression_retire()); c->io.outstanding=false;
+    c->bounce.quarantined=true; CHECK(!nvme_regression_retire()); c->bounce.quarantined=false;
+    CHECK(!released_pages && c->commands==issued && block_at(0)==d);
+    CHECK(nvme_regression_retire() && released_pages==allocated_pages && !quarantined_pages);
+    CHECK(c->commands==issued && !c->irq && !c->mapping.active && !block_at(0));
+    return 0;
 }

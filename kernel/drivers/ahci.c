@@ -1,4 +1,5 @@
 #include <seyrix/ahci.h>
+#include <seyrix/framebuffer.h>
 #include <seyrix/pci_mapping.h>
 #include <seyrix/dma.h>
 #include <seyrix/sync.h>
@@ -28,6 +29,10 @@ struct port_diagnostic {
     uint32_t identify_irq,identify_tfd,identify_bytes;
     uint8_t identify_fis_status,identify_fis_error;
     const char *reason;
+#ifdef SEYRIX_AUTH_DIAGNOSTIC
+    uint8_t raw_identify[512];
+    bool raw_identify_valid;
+#endif
 };
 struct sata_port {
     struct hba *hba; unsigned int number;
@@ -42,7 +47,7 @@ struct hba {
     struct pci_device pci; struct pci_bar bar; struct pci_mapping mapping; struct pci_irq *irq;
     struct ahci_caps caps; struct sata_port port[AHCI_PORTS];
     unsigned int index; uint32_t version; const char *init_stage;
-    bool used,valid,owned,enabled,failed,cleaned,stopping;
+    bool used,valid,owned,enabled,failed,cleaned,stopping,quiesced;
 };
 static struct hba hbas[AHCI_CONTROLLERS];
 static bool initialized;
@@ -148,10 +153,26 @@ void ahci_tick(void)
         }
     }
 }
+#ifdef SEYRIX_PARTITION_PREFLIGHT
+static bool physical_matches(const struct sata_port *);
+static unsigned int physical_match_count(struct sata_port **);
+#endif
 static enum block_result submit(struct sata_port *p,uint8_t opcode,uint64_t lba,uint32_t count,size_t bytes)
 {
-#ifdef SEYRIX_STORAGE_IDENTITY
+#ifdef SEYRIX_PHYSICAL_ACCEPTANCE
+    struct sata_port *selected=0;
+    if (opcode!=0xec && (!physical_matches(p) || physical_match_count(&selected)!=1 || selected!=p ||
+        (opcode!=0x25 && opcode!=0x35 && opcode!=0xea))) { return BLOCK_UNSUPPORTED; }
+    if ((opcode==0x35 || opcode==0xea) && !block_acceptance_permitted(p->block,lba,count,opcode==0xea)) { return BLOCK_UNSUPPORTED; }
+#endif
+#if defined(SEYRIX_STORAGE_IDENTITY) && !defined(SEYRIX_PHYSICAL_ACCEPTANCE)
+#ifdef SEYRIX_PARTITION_PREFLIGHT
+    struct sata_port *selected=0;
+    if (opcode!=0xec && (opcode!=0x25 || !physical_matches(p) ||
+        physical_match_count(&selected)!=1 || selected!=p)) { return BLOCK_UNSUPPORTED; }
+#else
     if (opcode!=0xec) { return BLOCK_UNSUPPORTED; } /* Identity image submits IDENTIFY only. */
+#endif
 #endif
     if (!arch_irq_enabled() || irq_in_dispatch()) {
         if (opcode==0xec) { p->diagnostic.reason="IDENTIFY not submitted: interrupts disabled or inside IRQ dispatch"; }
@@ -192,7 +213,7 @@ static enum block_result transfer_blocks(void *context,uint64_t lba,uint32_t cou
     irq_state f=arch_irq_save();
     if (p->busy || p->outstanding || prd(p,0x38) || prd(p,0x34) || p->failed || p->hba->failed || p->hba->stopping) { arch_irq_restore(f); return p->failed || p->hba->failed || p->hba->stopping ? BLOCK_IO : BLOCK_BUSY; }
     p->busy=true; arch_irq_restore(f);
-#ifndef SEYRIX_STORAGE_IDENTITY
+#if !defined(SEYRIX_STORAGE_IDENTITY) || defined(SEYRIX_PHYSICAL_ACCEPTANCE)
     if (writing) { memcpy(p->bounce.address,buffer,bytes); }
     uint64_t issued=p->commands;
     enum block_result result=submit(p,writing ? 0x35 : 0x25,lba,count,bytes);
@@ -206,7 +227,7 @@ static enum block_result transfer_blocks(void *context,uint64_t lba,uint32_t cou
 }
 static enum block_result read_blocks(void *c,uint64_t l,uint32_t n,void *b,size_t z)
 { return transfer_blocks(c,l,n,b,z,false); }
-#ifndef SEYRIX_STORAGE_IDENTITY
+#if !defined(SEYRIX_STORAGE_IDENTITY) || defined(SEYRIX_PHYSICAL_ACCEPTANCE)
 static enum block_result write_blocks(void *c,uint64_t l,uint32_t n,const void *b,size_t z)
 { return transfer_blocks(c,l,n,(void *)b,z,true); }
 static enum block_result flush_blocks(void *context)
@@ -219,6 +240,8 @@ static enum block_result flush_blocks(void *context)
     uint64_t issued=p->commands;
     enum block_result r=submit(p,0xea,0,0,0);
     if (r!=BLOCK_OK && p->commands!=issued) { r=BLOCK_WRITE_UNKNOWN; }
+    if(r!=BLOCK_OK)block_error_set(p->block,BLOCK_OP_ATA_FLUSH_EXT,r,prd(p,0x20),0,r==BLOCK_WRITE_UNKNOWN&&p->result==BLOCK_TIMEOUT?500:0,
+        p->result==BLOCK_TIMEOUT?"ATA FLUSH CACHE EXT completion timed out":r==BLOCK_WRITE_UNKNOWN?"ATA FLUSH CACHE EXT completion was ambiguous":"ATA FLUSH CACHE EXT failed before submission");
     f=arch_irq_save(); p->busy=false; arch_irq_restore(f); return r;
 }
 #endif
@@ -254,7 +277,7 @@ static void cleanup(struct hba *h)
         }
     }
     if (quiet && h->mapping.active) { (void)pci_unmap_bar(&h->mapping); }
-    h->failed=true; h->cleaned=true;
+    h->failed=true; h->cleaned=true;h->quiesced=quiet;
     log_text(quiet ? "AHCI resources: quiesced and released.\n" : "AHCI resources: uncertain DMA quarantined.\n");
 }
 static uint16_t identity_word(const uint8_t *id,unsigned int n)
@@ -315,6 +338,11 @@ static bool setup_port(struct sata_port *p)
         return false;
     }
     const uint8_t *id=p->bounce.address;
+#ifdef SEYRIX_AUTH_DIAGNOSTIC
+    /* Freeze original DMA bytes before production parsing or later reuse. */
+    memcpy(p->diagnostic.raw_identify,id,sizeof(p->diagnostic.raw_identify));
+    p->diagnostic.raw_identify_valid=true;
+#endif
     if (!ata_identify_parse(id,&p->identity)) {
         return reject(p,identity_rejection(id));
     }
@@ -408,10 +436,11 @@ static bool initialize(struct hba *h)
         char name[BLOCK_NAME]={'s','a','t','a',0}; unsigned int n=next_disk++,at=4,k=0; char digits[10];
         do { digits[k++]=(char)('0'+n%10); n/=10; } while (n); while (k) { name[at++]=digits[--k]; } name[at]=0;
         irq_state f=arch_irq_save(); p->block=block_register(name,p->identity.sector_size,p->identity.blocks,read_blocks,p);
-#ifdef SEYRIX_AUTH_DIAGNOSTIC
+#if defined(SEYRIX_AUTH_DIAGNOSTIC) && !defined(SEYRIX_PHYSICAL_ACCEPTANCE)
         if (p->block) { (void)block_diagnostic_capabilities(p->block,true,p->identity.flush_ext); }
-#elif !defined(SEYRIX_STORAGE_IDENTITY)
-        if (p->block) { (void)block_set_writable(p->block,write_blocks,p->identity.flush_ext ? flush_blocks : 0); }
+#elif !defined(SEYRIX_STORAGE_IDENTITY) || defined(SEYRIX_PHYSICAL_ACCEPTANCE)
+        if (p->block) { (void)block_set_writable(p->block,write_blocks,p->identity.flush_ext ? flush_blocks : 0);
+            (void)block_set_durability(p->block,BLOCK_DRIVER_AHCI,p->identity.flush_ext?BLOCK_DURABILITY_FLUSH:BLOCK_DURABILITY_UNKNOWN,p->identity.flush_ext?BLOCK_OP_ATA_FLUSH_EXT:BLOCK_OP_NONE); }
 #endif
         arch_irq_restore(f);
         if (!p->block) { p->diagnostic.reason="identified but generic block registration failed"; p->diagnostic.final=snapshot(p); return false; }
@@ -450,21 +479,29 @@ void ahci_init(void)
     }
 #endif
 }
-void ahci_shutdown(void)
+struct shutdown_result ahci_shutdown(void)
 {
+    struct shutdown_result result={"AHCI",0,"none",SHUTDOWN_SUCCESS,0,false};
     for (unsigned int i=0;i<AHCI_CONTROLLERS;++i) {
         struct hba *h=&hbas[i]; if (!h->used || h->cleaned) { continue; }
-        bool busy=false;
+        bool busy=false,referenced=false;
         irq_state f=arch_irq_save();
         for (unsigned int j=0;j<32;++j) {
             struct sata_port *p=&h->port[j]; busy|=p->busy || p->waiter!=0;
-            for (unsigned int k=0;k<BLOCK_LIMIT;++k) { struct block_device *d=block_at(k); if (p->block && d && (d==p->block || d->parent==p->block) && d->references) { busy=true; } }
+            for (unsigned int k=0;k<BLOCK_LIMIT;++k) { struct block_device *d=block_at(k); if (p->block && d && (d==p->block || d->parent==p->block) && d->references) { referenced=true; } }
         }
-        if (!busy) { h->stopping=true; }
+        if (!busy&&!referenced) { h->stopping=true; }
         arch_irq_restore(f);
-        if (busy) { log_text("AHCI shutdown deferred: active reader or mounted device.\n"); continue; }
+        if(referenced){result.identity=i;result.stage="mounted reference";result.state=SHUTDOWN_DEFERRED;return result;}
+        if (busy) {
+            h->stopping=true;if(h->irq)(void)pci_interrupt_disable(h->irq);pci_command(h->pci,(uint16_t)((pci_read(h->pci,4)|0x400u)&~4u));
+            for(unsigned int j=0;j<32;++j){struct sata_port*p=&h->port[j];struct dma_region*r[]={&p->list,&p->fis,&p->table,&p->bounce};for(unsigned int k=0;k<4;++k)if(r[k]->physical)dma_quarantine(r[k]);}
+            result.identity=i;result.stage="outstanding I/O";result.state=SHUTDOWN_DEFERRED;result.dma_quarantined=true;return result;
+        }
         cleanup(h);
+        if (!h->cleaned||!h->quiesced) { result.identity=i;result.stage="controller cleanup";result.state=SHUTDOWN_FAILED;result.dma_quarantined=true;return result; }
     }
+    return result;
 }
 static void report_text(const char *s) { size_t n=0; while (s[n]) { ++n; } tty_write(s,n); }
 static void report_number(uint64_t n) { char d[20]; unsigned int k=0; do { d[k++]=(char)('0'+n%10); n/=10; } while (n); while (k) { tty_write(&d[--k],1); } }
@@ -650,6 +687,73 @@ static unsigned int physical_match_count(struct sata_port **target)
     } }
     return matches;
 }
+#ifdef SEYRIX_AUTH_DIAGNOSTIC
+static void serial_bytes(const char *label,const char *bytes,size_t capacity)
+{
+    static const char hex[]="0123456789abcdef";
+    physical_text(label); physical_text(" (index:hex):\n");
+    for (size_t i=0;i<capacity;++i) {
+        report_number(i); physical_text(":"); unsigned char b=(unsigned char)bytes[i];
+        char out[3]={hex[b>>4],hex[b&15],0}; physical_text(out);
+        physical_text(i%7==6 || i+1==capacity ? "\n" : " ");
+    }
+}
+static void raw_serial_audit(const struct sata_port *p)
+{
+    physical_text("RAW ATA IDENTIFY SERIAL AUDIT -- OPCODE 0xEC\n");
+    if (!p->diagnostic.raw_identify_valid) {
+        physical_text("Raw response unavailable: IDENTIFY did not complete successfully.\n"); return;
+    }
+    const uint8_t *raw=p->diagnostic.raw_identify;
+    physical_text("Raw serial field: exactly 20 bytes; no added terminator.\n");
+    serial_bytes("Raw DMA bytes at offsets 20-39 (local index 0 = offset 20)",(const char *)raw+20,20);
+    char swapped[20];
+    for (unsigned int i=0;i<20;i+=2) { swapped[i]=(char)raw[20+i+1]; swapped[i+1]=(char)raw[20+i]; }
+    physical_text("ATA words 10-19: canonical pair = raw[odd], raw[even].\n");
+    physical_text("For canonical index i: raw offset = 20 + (i XOR 1).\n");
+    serial_bytes("Word-swapped bytes before normalization",swapped,sizeof(swapped));
+    physical_text("Production rules: nonprintable -> '?'; trim trailing spaces; append NUL.\n");
+    struct ata_identity replay;
+    bool parsed=ata_identify_parse(raw,&replay);
+    bool consistent=parsed && !memcmp(replay.serial,p->identity.serial,sizeof(replay.serial));
+    physical_bool_row("Frozen raw response production reparse",true,parsed,parsed);
+    physical_bool_row("Raw/canonical consistency",true,consistent,consistent);
+    physical_text("Canonical serial from original parse: ["); physical_text(p->identity.serial); physical_text("]\n");
+    if (parsed) {physical_text("Canonical serial from frozen raw reparse: ["); physical_text(replay.serial); physical_text("]\n");}
+}
+static void serial_audit(const struct ata_identity *id)
+{
+    const char expected[]=SEYRIX_PHYSICAL_SERIAL;
+    struct ata_serial_comparison s=ata_serial_compare(expected,id->serial);
+    physical_text("SERIAL BYTE AUDIT -- SAME PRODUCTION COMPARISON\n");
+    physical_number_row("Expected serial length",sizeof(expected)-1,s.expected_length,s.expected_length==sizeof(expected)-1);
+    physical_text("Observed serial length: "); report_number(s.observed_length);
+    physical_text("\nBuffer capacities expected/observed: "); report_number(sizeof(expected)); physical_text("/"); report_number(sizeof(id->serial));
+    physical_text("\nTerminating-NUL index expected/observed: ");
+    if (s.expected_length<21) { report_number(s.expected_length); } else { physical_text("NONE WITHIN CAPACITY"); }
+    physical_text("/"); if (s.observed_length<21) { report_number(s.observed_length); } else { physical_text("NONE WITHIN CAPACITY"); }
+    physical_text("\n"); serial_bytes("Expected serial bytes",expected,sizeof(expected));
+    serial_bytes("Observed canonical serial bytes",id->serial,sizeof(id->serial));
+    physical_text("Comparison stop index: "); report_number(s.stop_index); physical_text("\nFirst mismatching index/value: ");
+    if (s.match) { physical_text("NONE (including terminating NUL)\n"); }
+    else if (s.stop_index<sizeof(expected) && s.stop_index<sizeof(id->serial)) {
+        report_number(s.stop_index); physical_text("\n");
+        serial_bytes("Expected mismatch byte",expected+s.stop_index,1);
+        serial_bytes("Observed mismatch byte",id->serial+s.stop_index,1);
+    } else { physical_text("CAPACITY/TERMINATION FAILURE\n"); }
+    physical_bool_row("serial && observed",true,s.input_present,s.input_present);
+    physical_bool_row("*serial != 0",true,s.nonempty,s.nonempty);
+    physical_bool_row("n < 21",true,s.within_capacity,s.within_capacity);
+    physical_bool_row("!serial[n]",true,s.expected_nul,s.expected_nul);
+    physical_bool_row("!observed[n]",true,s.observed_nul,s.observed_nul);
+    if (s.within_capacity) {
+        physical_bool_row("Loop stop serial[n]!=0",false,s.stop_expected_nonzero,!s.stop_expected_nonzero);
+        physical_bool_row("Loop stop serial[n]==observed[n]",true,s.stop_bytes_equal,s.stop_bytes_equal);
+    } else { physical_text("Loop stop byte expressions: NOT EVALUATED (n >= capacity)\n"); }
+    physical_bool_row("Serial predicate conjunction",true,s.match,s.match);
+    physical_text("Loop: n<21 && serial[n]!=0 && serial[n]==observed[n]\n");
+}
+#endif
 static void physical_preflight(const struct sata_port *p,unsigned int matches)
 {
     const struct ata_identity *id=&p->identity;
@@ -661,7 +765,8 @@ static void physical_preflight(const struct sata_port *p,unsigned int matches)
     physical_row("Model","Patriot Burst",id->model,r.identity.model);
     physical_number_row("Model length",sizeof("Patriot Burst")-1,physical_length(id->model,sizeof(id->model)),r.identity.model);
     physical_row("Serial",SEYRIX_PHYSICAL_SERIAL,id->serial,r.identity.serial);
-    physical_number_row("Serial length",sizeof(SEYRIX_PHYSICAL_SERIAL)-1,physical_length(id->serial,sizeof(id->serial)),r.identity.serial);
+    struct ata_serial_comparison serial_comparison=ata_serial_compare(SEYRIX_PHYSICAL_SERIAL,id->serial);
+    physical_number_row("Serial length",serial_comparison.expected_length,serial_comparison.observed_length,serial_comparison.lengths_equal);
     physical_number_row("Sector count",UINT64_C(468862128),id->blocks,r.identity.blocks);
     physical_number_row("Logical sector size",512,id->sector_size,r.identity.sector_size);
     physical_bool_row("WWN advertised",SEYRIX_PHYSICAL_WWN_PRESENT,id->wwn_present,r.identity.wwn);
@@ -688,18 +793,68 @@ static void physical_preflight(const struct sata_port *p,unsigned int matches)
     physical_text(physical_matches(p) ? "complete_match = true\n" : "complete_match = false\n");
     physical_text("complete_match_count = "); report_number(matches); physical_text("\n");
     physical_bool_row("Combined authorization",true,physical_matches(p) && matches==1,physical_matches(p) && matches==1);
+#ifdef SEYRIX_AUTH_DIAGNOSTIC
+    /* Keep the serial forensic evidence at the end for the physical photo. */
+    raw_serial_audit(p);
+    serial_audit(id);
+    physical_row("Serial",SEYRIX_PHYSICAL_SERIAL,id->serial,r.identity.serial);
+    physical_number_row("Serial length",serial_comparison.expected_length,serial_comparison.observed_length,serial_comparison.lengths_equal);
+    physical_text(physical_matches(p) ? "complete_match = true\n" : "complete_match = false\n");
+    physical_text("complete_match_count = "); report_number(matches); physical_text("\n");
+    physical_bool_row("Combined authorization",true,physical_matches(p) && matches==1,physical_matches(p) && matches==1);
+#endif
 }
 #ifdef SEYRIX_AUTH_DIAGNOSTIC
 void ahci_authorization_report(void)
 {
-    tty_clear(); struct sata_port *unused;
+#if SEYRIX_BOOT_TRACE
+    framebuffer_boot_trace(32);
+#endif
+    struct sata_port *unused;
     unsigned int matches=physical_match_count(&unused);
+#if SEYRIX_BOOT_TRACE
+    framebuffer_boot_trace(33);
+#endif
+#ifdef SEYRIX_PARTITION_PREFLIGHT
+    physical_text("PHASE 7D READ-ONLY PREFLIGHT -- IDENTIFY AND EXACT-TARGET GPT READS\nCapability flags describe production availability; no write/flush callbacks exist.\n");
+#else
     physical_text("PHASE 7D AUTHORIZATION DIAGNOSTIC -- IDENTIFY ONLY\nCapability flags describe production availability; no write/flush callbacks exist.\n");
+#endif
     for (unsigned int i=0;i<AHCI_CONTROLLERS;++i) { for (unsigned int j=0;j<AHCI_PORTS;++j) {
         const struct sata_port *p=&hbas[i].port[j];
         if (p->hba && (p->identity.blocks || p->diagnostic.presence || p->diagnostic.identify_submitted)) { physical_preflight(p,matches); }
     } }
-    physical_text("AUTHORIZATION REPORT COMPLETE -- NO WRITE OR FLUSH; HALTED\n");
+#if SEYRIX_BOOT_TRACE
+    framebuffer_boot_trace(35);
+#endif
+#ifdef SEYRIX_PARTITION_PREFLIGHT
+    physical_text("READ-ONLY PARTITION PREFLIGHT -- WRITES AND FLUSHES NOT ARMED\nProposed scratch: 468861000..468861031; 32 sectors; 16384 bytes.\n");
+    struct sata_port *target=0;
+    if (physical_match_count(&target)!=1 || !target || !physical_matches(target)) {
+        physical_text("SCRATCH AUDIT FAIL: exact unique target unavailable; no sector reads.\n");
+    } else {
+        static struct gpt_table layout;
+        struct gpt_scratch_evidence evidence;
+        enum gpt_result result=gpt_scratch_inspect(target->block,UINT64_C(468861000),32,&layout,&evidence);
+        physical_text("GPT audit result code: "); report_number(result); physical_text("\n");
+        for (unsigned int i=0;i<layout.count;++i) {
+            physical_text("Partition "); report_number(layout.partitions[i].index);
+            physical_text(" first="); report_number(layout.partitions[i].first);
+            physical_text(" last="); report_number(layout.partitions[i].last); physical_text("\n");
+        }
+        physical_text(result==GPT_OK ? "GPT structural clearance PASS: both CRCs, arrays, usable bounds and partition exclusion.\n" : "GPT structural clearance FAIL: absent, unreadable, invalid, overlapping or unsupported metadata.\n");
+        if (result!=GPT_OK) {
+            physical_text("SCRATCH APPROVAL REJECTED: structural or evidence read failure.\n");
+        } else {
+            physical_text("Bounded signature flags (FS=1 RAID=2 LVM=4): "); report_number(evidence.signatures); physical_text("\n");
+            physical_text(evidence.scratch_nonzero ? "Scratch content: NONZERO; unknown ownership.\n" : "Scratch content: ZERO; ownership still unknown.\n");
+            physical_text("Samples: scratch, first 16, last 256, first 8 partition sectors; not exhaustive.\n");
+            physical_text("SCRATCH APPROVAL PENDING: unpartitioned space is not a reservation; filesystem/orphan metadata ownership unproven.\n");
+        }
+    }
+    physical_text("PREFLIGHT COMPLETE -- ZERO WRITE/FLUSH; NO CONFIRMATION OR ACCEPTANCE MODE\n");
+#endif
+    physical_text("AUTHORIZATION REPORT COMPLETE -- NO WRITE OR FLUSH; REVIEW READY\nPage Up / Page Down: history; End: newest. Character input ignored.\n");
 }
 #endif
 #ifdef SEYRIX_PHYSICAL_WRITE
@@ -783,4 +938,8 @@ release:
     f=arch_irq_save(); block_release(target->block); arch_irq_restore(f);
 }
 #endif
+#endif
+
+#ifdef SEYRIX_PHYSICAL_ACCEPTANCE
+#include "physical_acceptance_ahci.inc"
 #endif

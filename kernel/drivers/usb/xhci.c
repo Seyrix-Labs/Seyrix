@@ -325,7 +325,7 @@ bool xhci_request_wait(struct xhci_controller *c)
 }
 bool xhci_command(struct xhci_controller *c, uint64_t parameter, uint32_t control, unsigned int *slot)
 {
-    if (c->failed) { return false; }
+    if (c->failed || c->stopping) { return false; }
 #if SEYRIX_USB_FAULT == 5
     if (((control >> 10) & 63) == 9) { control = 11u << 10; }
 #endif
@@ -539,6 +539,53 @@ bool xhci_init(struct pci_device pci)
     log_hex("USB resident DMA pages: ",c->page_count);
     log_hex("USB resident MMIO page-table pages: ",c->mapping_pages);
     return ok;
+}
+static bool shutdown_wait_halted(struct xhci_controller *c)
+{
+#if defined(SEYRIX_PHASE7E_XHCI_TIMEOUT)
+    (void)c; return false;
+#else
+    for (unsigned int i=0;i<10000000u;++i) {
+        uint32_t status=xhci_read(c,c->op+4);
+        if (status==UINT32_MAX) { return false; }
+        if (status&1u) { return true; }
+        __asm__ volatile("pause":::"memory");
+    }
+    return false;
+#endif
+}
+struct shutdown_result xhci_shutdown(void)
+{
+    struct shutdown_result result={"xHCI",0,"none",SHUTDOWN_SUCCESS,0,false};
+    topology_wake=0;
+    for (unsigned int i=0;i<controller_count;++i) {
+        struct xhci_controller *c=&controllers[i]; result.identity=i;
+        c->stopping=true;c->topology_ready=false;
+        for (unsigned int j=0;j<XHCI_DEVICES;++j) {
+            c->devices[j].active=false;
+            if (c->devices[j].storage) { c->devices[j].bot.online=false; }
+        }
+        if (!c->published || !c->capabilities_valid) {
+            pci_command(c->pci,(uint16_t)((pci_read(c->pci,4)|0x400u)&~4u));continue;
+        }
+        result.stage="endpoint/ring ownership";
+        if (c->storage_busy || c->servicing || c->request.expected) {
+            xhci_write(c,c->runtime+0x20,1);xhci_irq_disable(c);
+            pci_command(c->pci,(uint16_t)((pci_read(c->pci,4)|0x400u)&~4u));
+            c->quarantined=true;result.state=SHUTDOWN_DEFERRED;result.dma_quarantined=true;return result;
+        }
+        result.stage="interrupt mask";xhci_write(c,c->runtime+0x20,1);xhci_irq_disable(c);
+        result.stage="controller halt";xhci_write(c,c->op,xhci_read(c,c->op)&~5u);
+        if (!shutdown_wait_halted(c)) {
+            result.native_error=xhci_read(c,c->op+4);result.state=SHUTDOWN_TIMEOUT;
+            pci_command(c->pci,(uint16_t)((pci_read(c->pci,4)|0x400u)&~4u));c->quarantined=true;result.dma_quarantined=true;return result;
+        }
+        result.stage="PCI bus master disable";
+        pci_command(c->pci,(uint16_t)((pci_read(c->pci,4)|0x400u)&~4u));c->running=false;
+        /* DMA remains resident through reset. This avoids freeing a ring if a
+         * broken controller performed a late fetch despite HCHalted. */
+    }
+    return result;
 }
 void xhci_stats(void)
 {

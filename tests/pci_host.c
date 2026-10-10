@@ -1,4 +1,6 @@
 #include <seyrix/pci.h>
+#include <seyrix/boot_checkpoint.h>
+void boot_checkpoint(enum boot_stage stage, enum boot_event event) { (void)stage; (void)event; }
 #include <seyrix/pci_mapping.h>
 #include <seyrix/sync.h>
 #include <seyrix/panic.h>

@@ -21,6 +21,7 @@ static void timer_interrupt(void *context)
 {
     (void)context;
     if (ticks != UINT64_MAX) { ++ticks; }
+    framebuffer_boot_trace_tick(ticks);
     scheduler_tick();
 #ifndef SEYRIX_STORAGE_IDENTITY
     usb_topology_tick();
@@ -60,6 +61,31 @@ uint64_t kernel_ticks(void)
     return value;
 }
 uint64_t timer_period_ns(void) { return PIT_DIVISOR * UINT64_C(1000000000) / PIT_HZ; }
+static uint64_t benchmark_tsc(void)
+{ uint32_t lo,hi; __asm__ volatile("rdtsc":"=a"(lo),"=d"(hi)::"memory"); return ((uint64_t)hi<<32)|lo; }
+static unsigned int benchmark_count(void)
+{
+    /* Only the timer owner accesses the latch. Interrupt callback never reads
+     * counter data, so interrupts can remain in the caller's original state. */
+    outb(0x43,0); unsigned int low=inb(0x40); return low|((unsigned int)inb(0x40)<<8);
+}
+uint64_t timer_benchmark_tsc_hz(void)
+{
+    if (!active) { return 0; }
+    uint64_t start=benchmark_tsc(), counts=0;
+    unsigned int previous=benchmark_count();
+    for (unsigned int attempts=0;attempts<2000000;++attempts) {
+        unsigned int current=benchmark_count();
+        if (previous>PIT_DIVISOR || current>PIT_DIVISOR) { return 0; }
+        counts+=previous>=current ? previous-current : previous+PIT_DIVISOR-current;
+        previous=current;
+        if (counts>=4*PIT_DIVISOR) {
+            uint64_t elapsed=benchmark_tsc()-start;
+            return elapsed>UINT64_MAX/PIT_HZ ? 0 : elapsed*PIT_HZ/counts;
+        }
+    }
+    return 0;
+}
 uint64_t kernel_time_ns(void)
 {
     uint64_t value = kernel_ticks();

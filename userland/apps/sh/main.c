@@ -1,4 +1,5 @@
 #include <seyrix/libc.h>
+#include <seyrix/syscall.h>
 #define LINE 256u
 #define ARGS 16u
 static void error(const char *s) { (void)write(2,s,strlen(s)); }
@@ -70,7 +71,10 @@ int main(void)
         if (bad) { error("Too many arguments.\n"); continue; }
         if (!argc) { continue; }
         if (!strcmp(args[0],"exit")) { return 0; }
-        if (!strcmp(args[0],"help")) { (void)puts("help clear echo pwd ls cat info stat checksum mount umount exit; hello filetest; storage [readtest|ahci]"); }
+        if (!strcmp(args[0],"help")) { (void)puts("help clear echo pwd ls cat info stat checksum mount umount exit; hello filetest; storage [readtest|ahci]\nreboot [--firmware]; shutdown; poweroff; power status\nconsolebench consolehistory (no disk I/O); PgUp/PgDn Shift+Up/Down Home/End scrollback"); }
+        else if (!strcmp(args[0],"reboot")) { if(argc==1)(void)power(1);else if(argc==2&&!strcmp(args[1],"--firmware"))(void)power(3);else error("Usage: reboot [--firmware]\n"); }
+        else if (!strcmp(args[0],"shutdown")||!strcmp(args[0],"poweroff")) { if(argc==1)(void)power(2);else error("Usage: shutdown\n"); }
+        else if (!strcmp(args[0],"power")) { if(argc==2&&!strcmp(args[1],"status"))(void)power(0);else error("Usage: power status\n"); }
         else if (!strcmp(args[0],"mount")) {
             if (argc!=3) { error("Usage: mount device /\n"); }
             else { int64_t r=mount(args[1],args[2]); if (r) { (void)print("Mount failed: "); print_integer(r); (void)putchar('\n'); } else { (void)puts("Mounted FAT32 read-only."); } }
@@ -83,6 +87,8 @@ int main(void)
             else if (argc==2 && !strcmp(args[1],"ahci")) { (void)storage_ahci(); }
             else { (void)puts("Usage: storage [readtest|ahci]"); }
         }
+        else if (!strcmp(args[0],"consolebench")) { (void)seyrix_syscall6(SEYRIX_SYS_CONSOLE_BENCH,0,0,0,0,0,0); }
+        else if (!strcmp(args[0],"consolehistory")) { for (unsigned int i=0;i<2100;++i) { char b[96]; for (unsigned int j=0;j<sizeof(b)-1;++j) { b[j]=(char)('a'+(i+j)%26); } b[95]='\n'; print_integer(i); (void)print(" "); (void)write(1,b,sizeof(b)); } }
         else if (!strcmp(args[0],"clear")) { (void)clear(); }
         else if (!strcmp(args[0],"pwd")) { (void)puts("/"); }
         else if (!strcmp(args[0],"echo")) {

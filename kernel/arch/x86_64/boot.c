@@ -1,3 +1,4 @@
+#include <seyrix/boot_checkpoint.h>
 #include <stdint.h>
 #include <limine.h>
 #include <seyrix/arch.h>
@@ -6,6 +7,9 @@
 #include <seyrix/log.h>
 #include <seyrix/framebuffer.h>
 #include <seyrix/vmm.h>
+#include <stdbool.h>
+__attribute__((used, section(".limine_requests")))
+static volatile struct limine_firmware_type_request firmware_request = { .id=LIMINE_FIRMWARE_TYPE_REQUEST,.revision=0 };
 
 __attribute__((used, section(".limine_requests")))
 static volatile struct limine_framebuffer_request framebuffer_request = {
@@ -82,6 +86,7 @@ static void require_module_pointer(const void *pointer, uint64_t length)
 
 void boot_memory_init(void)
 {
+    boot_checkpoint(BOOT_RESPONSES,BOOT_ENTER);
     struct limine_memmap_response *memory = memory_request.response;
     struct limine_hhdm_response *hhdm = hhdm_request.response;
     struct limine_kernel_address_response *address = address_request.response;
@@ -167,6 +172,10 @@ void boot_memory_init(void)
     for (uint64_t i = 0; i < memory->entry_count; ++i) {
         require_reserved_pointer(memory->entries[i], sizeof(*memory->entries[i]));
     }
+    if (firmware_request.response) {
+        require_reserved_pointer(firmware_request.response,sizeof(*firmware_request.response));
+        boot_info.uefi=firmware_request.response->revision==0 && firmware_request.response->firmware_type==LIMINE_FIRMWARE_TYPE_UEFI64;
+    }
     log_hex("Memory regions: ", boot_info.count);
     if (rsdp_request.response) {
         require_reserved_pointer(rsdp_request.response,sizeof(*rsdp_request.response));
@@ -176,6 +185,7 @@ void boot_memory_init(void)
         }
     }
     framebuffer_capture(framebuffer_request.response);
+    if (!framebuffer_available()) { boot_checkpoint(BOOT_FRAMEBUFFER,BOOT_UNAVAILABLE); }
     static const char *const labels[8] = {
         "Usable bytes: ", "Reserved bytes: ", "ACPI reclaimable bytes: ", "ACPI NVS bytes: ",
         "Bad bytes: ", "Bootloader reserved bytes: ", "Kernel/modules bytes: ", "Framebuffer bytes: "
@@ -199,15 +209,26 @@ _Noreturn void kernel_main(void);
 _Noreturn void seyrix_entry(void)
 {
     arch_disable_interrupts();
+    boot_checkpoint(BOOT_HANDOFF,BOOT_ENTER);
 #if SEYRIX_EARLY_FB
     if (LIMINE_BASE_REVISION_SUPPORTED) {
         framebuffer_probe_start(framebuffer_request.response,hhdm_request.response ? hhdm_request.response->offset : 0,memory_request.response);
     }
 #endif
+    framebuffer_boot_trace(2);
     (void)arch_serial_init();
+    framebuffer_boot_trace(3);
     if (!LIMINE_BASE_REVISION_SUPPORTED) {
         kernel_panic("Limine base revision 3 unsupported");
     }
+    boot_checkpoint(BOOT_HANDOFF,BOOT_DONE);
+    boot_checkpoint(BOOT_FRAMEBUFFER,BOOT_ENTER);
+#if SEYRIX_NO_FRAMEBUFFER
+    framebuffer_early(0, hhdm_request.response ? hhdm_request.response->offset : 0, memory_request.response);
+#else
     framebuffer_early(framebuffer_request.response, hhdm_request.response ? hhdm_request.response->offset : 0, memory_request.response);
+#endif
+    boot_checkpoint(BOOT_FRAMEBUFFER,framebuffer_available() ? BOOT_DONE : BOOT_UNAVAILABLE);
+    framebuffer_boot_trace(4);
     kernel_main();
 }

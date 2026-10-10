@@ -10,6 +10,9 @@ bool timer_shutdown(void);
 uint64_t kernel_ticks(void);
 uint64_t kernel_time_ns(void);
 uint64_t timer_period_ns(void);
+/* Benchmark-only finite calibration; latches the owned channel-0 counter,
+ * never reprograms its divisor/mode or modifies interrupt delivery. */
+uint64_t timer_benchmark_tsc_hz(void);
 void phase2_self_test(void);
 void phase2_live_test(void);
 void timer_mask_self_test(void);

@@ -9,12 +9,15 @@
 struct acpi_ioapic { uint32_t address, gsi_base; uint8_t id; };
 struct acpi_override { uint32_t gsi; bool present, active_low, level; };
 struct acpi_ecam { uint64_t base; uint16_t segment; uint8_t first_bus, last_bus; };
+struct acpi_gas { uint8_t space, width, offset, access; uint64_t address; };
 struct acpi_platform {
     uint64_t dsdt_address, ssdt_addresses[16];
     unsigned int ssdt_count;
     uint64_t rsdp_address, root_address;
     uint64_t lapic_address;
-    bool pic_present, has_madt, has_mcfg, used_xsdt;
+    uint8_t revision, fadt_revision, pm1_length, reset_value, s5_a, s5_b;
+    bool pic_present, has_madt, has_mcfg, used_xsdt, has_fadt, has_reset, has_s5, has_pm1b;
+    struct acpi_gas reset, pm1a, pm1b;
     unsigned int ioapic_count, ecam_count;
     struct acpi_ioapic ioapics[ACPI_MAX_IOAPICS];
     struct acpi_override isa[16];
@@ -27,6 +30,8 @@ typedef const uint8_t *(*acpi_map)(uint64_t physical, size_t length, void *conte
 bool acpi_discover(uint64_t rsdp, acpi_map map, void *context, struct acpi_platform *out);
 bool acpi_parse_madt(const uint8_t *table, size_t available, struct acpi_platform *out);
 bool acpi_parse_mcfg(const uint8_t *table, size_t available, struct acpi_platform *out);
+bool acpi_parse_fadt(const uint8_t *table, size_t available, struct acpi_platform *out);
+bool acpi_parse_s5(const uint8_t *aml, size_t length, uint8_t *a, uint8_t *b);
 /* Boot discovery is optional. NULL means absent, inaccessible or invalid ACPI. */
 void acpi_init(uint64_t rsdp);
 const struct acpi_platform *acpi_get_platform(void);

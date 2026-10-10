@@ -9,6 +9,9 @@ void tty_write(const char *data, size_t size);
 void tty_clear(void);
 int64_t tty_read(uint64_t destination, size_t size);
 bool tty_ready(void);
+#ifdef SEYRIX_PHYSICAL_ACCEPTANCE
+bool tty_acceptance_confirmation(const char *);
+#endif
 #ifdef SEYRIX_PHYSICAL_WRITE
 bool tty_physical_confirmation(void);
 #endif

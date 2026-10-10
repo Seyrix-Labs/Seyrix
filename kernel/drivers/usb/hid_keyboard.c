@@ -19,6 +19,8 @@ bool hid_keyboard_report(struct hid_keyboard *k, const uint8_t *r, size_t size, 
         for (unsigned int j = 0; j < 6; ++j) { if (k->previous[j] == r[i]) { seen = true; } }
         for (unsigned int j = 2; j < i; ++j) { if (r[j] == r[i]) { seen = true; } }
         char c = keyboard_translate(usage_ascii(r[i]),(r[0] & 0x22) != 0,false);
+        char navigation=keyboard_navigation(r[i],(r[0]&0x22)!=0);
+        if (navigation) { c=navigation; }
         if (!seen && c && c != '\x1b') { emit(c,context); }
     }
     for (unsigned int i = 0; i < 6; ++i) { k->previous[i] = r[i+2]; }

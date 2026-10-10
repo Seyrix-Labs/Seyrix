@@ -1,5 +1,9 @@
 #include <seyrix/fat32.h>
 #include <seyrix/memory.h>
+#include <seyrix/sync.h>
+/* Single-threaded native fixture: no interrupt delivery occurs. */
+irq_state arch_irq_save(void) { return 0; }
+void arch_irq_restore(irq_state state) { (void)state; }
 #define EXPORT __declspec(dllexport)
 static const unsigned char *disk;
 static uint64_t bytes,reads,escapes;

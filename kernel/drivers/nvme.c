@@ -33,7 +33,7 @@ struct controller {
     struct dma_region identify,list,bounce;
     struct namespace ns[NVME_NAMESPACES]; unsigned int ns_count,index,max_transfer;
     uint32_t version,nn; uint16_t oncs; uint8_t mdts;
-    bool used,failed,busy,enabled,io_cq,io_sq,volatile_cache;
+    bool used,failed,busy,stopping,enabled,io_cq,io_sq,volatile_cache;
     const char *stage;
     enum block_result failure;
     uint64_t interrupts,commands;
@@ -145,7 +145,7 @@ static enum block_result submit(struct controller *c,struct queue *q,struct comm
 {
     if (!arch_irq_enabled() || irq_in_dispatch()) { return BLOCK_INVALID; }
     irq_state flags=arch_irq_save();
-    if (c->failed) { arch_irq_restore(flags); return BLOCK_IO; }
+    if (c->failed || c->stopping) { arch_irq_restore(flags); return BLOCK_IO; }
     if (q->outstanding) { arch_irq_restore(flags); return BLOCK_BUSY; }
     q->cid=q->next_cid++; cmd.word[0]|=(uint32_t)q->cid<<16;
     q->done=false; q->outstanding=true; q->waiter=thread_current_id();
@@ -209,6 +209,8 @@ static enum block_result flush_blocks(void *context)
     uint64_t issued=c->commands;
     enum block_result r=submit(c,&c->io,command(0,n->id,0),0);
     if (r!=BLOCK_OK && c->commands!=issued) { r=BLOCK_WRITE_UNKNOWN; }
+    if(r!=BLOCK_OK)block_error_set(n->block,BLOCK_OP_NVME_FLUSH,r,c->io.status,0,c->failure==BLOCK_TIMEOUT?c->caps.timeout_ticks:0,
+        c->failure==BLOCK_TIMEOUT?"NVMe Flush completion timed out":r==BLOCK_WRITE_UNKNOWN?"NVMe Flush completion was ambiguous":"NVMe Flush failed before submission");
     f=arch_irq_save(); c->busy=false; arch_irq_restore(f); return r;
 }
 static void unpublish(struct controller *c)
@@ -347,7 +349,9 @@ static bool initialize(struct controller *c)
         struct namespace *n=&c->ns[c->ns_count]; n->controller=c; n->id=ids[i];
         char name[BLOCK_NAME]={'n','v','m','e',(char)('0'+c->index),'n',0}; unsigned int at=6,k=0; char digits[10]; uint32_t id=ids[i];
         do { digits[k++]=(char)('0'+id%10); id/=10; } while (id); while (k) { name[at++]=digits[--k]; } name[at]=0;
-        irq_state flags=arch_irq_save(); n->block=block_register(name,info.block_size,info.blocks,read_blocks,n); if (n->block && !(((uint8_t *)c->identify.address)[99]&1)) { (void)block_set_writable(n->block,write_blocks,c->volatile_cache ? flush_blocks : 0); } arch_irq_restore(flags);
+        irq_state flags=arch_irq_save(); n->block=block_register(name,info.block_size,info.blocks,read_blocks,n); if (n->block && !(((uint8_t *)c->identify.address)[99]&1)) {
+            (void)block_set_writable(n->block,write_blocks,c->volatile_cache ? flush_blocks : 0);
+            (void)block_set_durability(n->block,BLOCK_DRIVER_NVME,c->volatile_cache?BLOCK_DURABILITY_FLUSH:BLOCK_DURABILITY_WRITE_THROUGH,c->volatile_cache?BLOCK_OP_NVME_FLUSH:BLOCK_OP_NONE); } arch_irq_restore(flags);
         if (!n->block) { return false; } ++c->ns_count;
         checkpoint(c,"block registration","OK");
         log_text("NVMe namespace: "); log_text(name); log_text("\n"); log_hex("  blocks: ",info.blocks); log_hex("  block size: ",info.block_size); log_hex("  capacity bytes: ",n->block->bytes);
@@ -397,19 +401,79 @@ void nvme_init(void)
     checkpoint(0,"storage completion","BEGIN");
     checkpoint(0,"storage completion",failed ? "FAIL completed with errors" : "OK");
 }
-void nvme_shutdown(void)
+static bool shutdown_poll(struct controller *c,uint32_t mask,uint32_t value)
 {
-    /* A mounted filesystem owns its namespace/partition. Preserve the entire
-     * controller until mounts release those references. */
+    for (unsigned int i=0;i<10000000u;++i) {
+        uint32_t status=rd(c,0x1c);
+        if (status==UINT32_MAX) { return false; }
+        if ((status&mask)==value) { return true; }
+        __asm__ volatile("pause":::"memory");
+    }
+    return false;
+}
+static void shutdown_quarantine(struct controller *c)
+{
+    pci_command(c->pci,(uint16_t)((pci_read(c->pci,4)|0x400u)&~4u));
+    struct dma_region *regions[]={&c->admin.sq,&c->admin.cq,&c->io.sq,&c->io.cq,&c->identify,&c->list,&c->bounce};
+    for (unsigned int i=0;i<7;++i) { if (regions[i]->physical) { dma_quarantine(regions[i]); } }
+}
+struct shutdown_result nvme_shutdown(void)
+{
+    struct shutdown_result result={"NVMe",0,"none",SHUTDOWN_SUCCESS,0,false};
     for (unsigned int i=0;i<BLOCK_LIMIT;++i) {
         struct block_device *d=block_at(i);
-        if (d && d->references) { log_text("NVMe shutdown deferred: mounted block device.\n"); return; }
+        if (d && d->references) { result.stage="mounted reference";result.state=SHUTDOWN_DEFERRED;return result; }
     }
     for (unsigned int i=0;i<NVME_CONTROLLERS;++i) {
         struct controller *c=&controllers[i];
-        if (c->used && c->mapping.active) { log_hex("NVMe ISR count: ",c->interrupts); log_hex("NVMe commands: ",c->commands); cleanup(c); }
+        if (!c->used || !c->mapping.active) { continue; }
+        result.identity=i; c->stopping=true;
+        if (c->busy || c->admin.outstanding || c->io.outstanding) {
+            result.stage="outstanding I/O";result.state=SHUTDOWN_DEFERRED;result.native_error=rd(c,0x1c);
+            shutdown_quarantine(c);result.dma_quarantined=true;return result;
+        }
+        if (c->irq) { (void)pci_interrupt_disable(c->irq); }
+        result.stage="CC.SHN/CSTS.SHST";
+        uint32_t cc=rd(c,0x14);wr(c,0x14,(cc&~(3u<<14))|(1u<<14));
+#if defined(SEYRIX_PHASE7E_NVME_SHUTDOWN_TIMEOUT)
+        bool shst=false;
+#else
+        bool shst=shutdown_poll(c,3u<<2,2u<<2);
+#endif
+        if (!shst) { result.state=SHUTDOWN_TIMEOUT;result.native_error=rd(c,0x1c);shutdown_quarantine(c);result.dma_quarantined=true;return result; }
+        result.stage="CC.EN/CSTS.RDY";wr(c,0x14,rd(c,0x14)&~1u);
+        if (!shutdown_poll(c,1,0)) { result.state=SHUTDOWN_TIMEOUT;result.native_error=rd(c,0x1c);shutdown_quarantine(c);result.dma_quarantined=true;return result; }
+        pci_command(c->pci,(uint16_t)((pci_read(c->pci,4)|0x400u)&~4u));
+        c->enabled=false;
     }
+    return result;
 }
+#if SEYRIX_PHASE7A || SEYRIX_PHASE7C1
+/* Historical read-only ownership tests retire resources after terminal quiesce.
+ * Production power shutdown deliberately retains them until reset. */
+bool nvme_regression_retire(void)
+{
+    for (unsigned int i=0;i<BLOCK_LIMIT;++i) {
+        struct block_device *d=block_at(i);
+        if (d && (d->references || block_is_dirty(d) || d->uncertain_write || d->outstanding_writes)) { return false; }
+    }
+    for (unsigned int i=0;i<NVME_CONTROLLERS;++i) {
+        struct controller *c=&controllers[i];
+        if (!c->used || !c->mapping.active) { continue; }
+        if (!c->stopping || c->enabled || c->busy || c->admin.outstanding || c->io.outstanding ||
+            rd(c,0x1c)==UINT32_MAX || (rd(c,0x1c)&1) || (pci_read(c->pci,4)&4)) { return false; }
+        struct dma_region *regions[]={&c->admin.sq,&c->admin.cq,&c->io.sq,&c->io.cq,&c->identify,&c->list,&c->bounce};
+        for (unsigned int j=0;j<7;++j) { if (regions[j]->quarantined) { return false; } }
+    }
+    for (unsigned int i=0;i<NVME_CONTROLLERS;++i) {
+        struct controller *c=&controllers[i];
+        if (!c->used || !c->mapping.active) { continue; }
+        cleanup(c); /* enabled is already false: no administrative commands. */
+        if (c->irq || c->mapping.active) { return false; }
+    }
+    return true;
+}
+#endif
 /* On-demand cached discovery inventory. No MMIO, queue submission, disk read,
  * GPT rescan, reset or registry mutation; initialization remains unchanged. */
 static void report_text(const char *text)

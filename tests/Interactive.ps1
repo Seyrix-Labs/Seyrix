@@ -95,7 +95,7 @@ try {
         Write-Host 'PASS: framebuffer shell, hello stdout and clear with COM1 absent.'
         return
     }
-    TypeCommand 'help'; AwaitText 'help clear echo pwd ls cat info exit; hello filetest'
+    TypeCommand 'help'; AwaitText 'help clear echo pwd ls cat info stat checksum mount umount exit; hello filetest'
     TypeCommand 'ls /'; AwaitText 'etc/'
     TypeCommand 'cat /etc/seyrix-release'; AwaitText 'Seyrix Phase 5B'
     TypeCommand 'info /etc/seyrix-release'; AwaitText '/etc/seyrix-release file bytes: 16'

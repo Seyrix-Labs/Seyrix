@@ -16,7 +16,7 @@ struct vblk {
     struct dma_region ring,request,bounce; struct block_device *block;
     uint64_t blocks,features,notify,waiter,deadline; uint32_t sector,expected;
     uint16_t available,used; enum block_result result;
-    bool present,ready,failed,stopping,cleaned,busy,outstanding,done;
+    bool present,ready,failed,stopping,cleaned,quiesced,busy,outstanding,done;
 };
 static struct vblk devices[DEVICES];
 static bool initialized;
@@ -110,7 +110,7 @@ static enum block_result read_blocks(void *c,uint64_t l,uint32_t n,void *b,size_
 static enum block_result write_blocks(void *c,uint64_t l,uint32_t n,const void *b,size_t z)
 { return transfer_blocks(c,l,n,(void *)b,z,true,false); }
 static enum block_result flush_blocks(void *c)
-{ return transfer_blocks(c,0,0,0,0,false,true); }
+{ struct vblk*d=c;enum block_result r=transfer_blocks(c,0,0,0,0,false,true);if(r!=BLOCK_OK)block_error_set(d->block,BLOCK_OP_VIRTIO_FLUSH,r,*((volatile uint8_t *)d->request.address+16),0,r==BLOCK_WRITE_UNKNOWN?500:0,r==BLOCK_WRITE_UNKNOWN?"VirtIO flush completion failed or timed out":"VirtIO flush failed before submission");return r; }
 static void cleanup(struct vblk *d)
 {
     if (d->cleaned) { return; } d->stopping=true; d->ready=false;
@@ -132,7 +132,7 @@ static void cleanup(struct vblk *d)
     struct dma_region *regions[]={&d->ring,&d->request,&d->bounce};
     for (unsigned int i=0;i<3;++i) { if (regions[i]->address) { if (quiet) { (void)dma_release(regions[i]); } else { dma_quarantine(regions[i]); } } }
     if (quiet) { for (unsigned int i=0;i<4;++i) { if (d->map[i].active) { (void)pci_unmap_bar(&d->map[i]); } } }
-    d->failed=true; d->cleaned=true;
+    d->failed=true; d->cleaned=true;d->quiesced=quiet;
     log_text(quiet ? "VirtIO resources: quiesced and released.\n" : "VirtIO resources: quarantined.\n");
 }
 static bool capabilities(struct vblk *d)
@@ -224,7 +224,9 @@ static bool setup(struct vblk *d,unsigned int index)
     pci_command(d->pci,(uint16_t)(pci_read(d->pci,4)|6u));
     R8(d,0,20)=15; if (R8(d,0,20)!=15) { return false; }
     d->ready=true; char name[]="virtio0"; name[6]=(char)('0'+index);
-    irq_state f=arch_irq_save(); d->block=block_register(name,d->sector,d->blocks,read_blocks,d); if (d->block && !(d->features&(1u<<5))) { (void)block_set_writable(d->block,write_blocks,(d->features&(1u<<9)) ? flush_blocks : 0); } arch_irq_restore(f);
+    irq_state f=arch_irq_save(); d->block=block_register(name,d->sector,d->blocks,read_blocks,d); if (d->block && !(d->features&(1u<<5))) {
+        bool flush=(d->features&(1u<<9))!=0;(void)block_set_writable(d->block,write_blocks,flush?flush_blocks:0);
+        (void)block_set_durability(d->block,BLOCK_DRIVER_VIRTIO,flush?BLOCK_DURABILITY_FLUSH:BLOCK_DURABILITY_UNKNOWN,flush?BLOCK_OP_VIRTIO_FLUSH:BLOCK_OP_NONE); } arch_irq_restore(f);
     return d->block!=0;
 }
 static bool discover(struct pci_device pci,uint32_t class_code,void *context)
@@ -252,15 +254,24 @@ void virtio_block_init(void)
     }
 #endif
 }
-void virtio_block_shutdown(void)
+struct shutdown_result virtio_block_shutdown(void)
 {
+    struct shutdown_result result={"VirtIO Block",0,"none",SHUTDOWN_SUCCESS,0,false};
     for (unsigned int i=0;i<DEVICES;++i) {
         struct vblk *d=&devices[i]; if (!d->present || d->cleaned) { continue; }
-        irq_state f=arch_irq_save(); bool busy=d->busy || d->waiter;
-        for (unsigned int j=0;j<BLOCK_LIMIT;++j) { struct block_device *b=block_at(j); if (b && d->block && (b==d->block || b->parent==d->block) && b->references) { busy=true; } }
-        if (!busy) { d->stopping=true; } arch_irq_restore(f);
-        if (!busy) { cleanup(d); }
+        irq_state f=arch_irq_save(); bool busy=d->busy || d->waiter,referenced=false;
+        for (unsigned int j=0;j<BLOCK_LIMIT;++j) { struct block_device *b=block_at(j); if (b && d->block && (b==d->block || b->parent==d->block) && b->references) { referenced=true; } }
+        if (!busy&&!referenced) { d->stopping=true; } arch_irq_restore(f);
+        if(referenced){result.identity=i;result.stage="mounted reference";result.state=SHUTDOWN_DEFERRED;return result;}
+        if (busy) {
+            d->stopping=true;if(d->irq)(void)pci_interrupt_disable(d->irq);pci_command(d->pci,(uint16_t)((pci_read(d->pci,4)|0x400u)&~4u));
+            struct dma_region*r[]={&d->ring,&d->request,&d->bounce};for(unsigned int k=0;k<3;++k)if(r[k]->physical)dma_quarantine(r[k]);
+            result.identity=i;result.stage="outstanding I/O";result.state=SHUTDOWN_DEFERRED;result.dma_quarantined=true;return result;
+        }
+        cleanup(d);
+        if (!d->cleaned||!d->quiesced) { result.identity=i;result.stage="device reset";result.state=SHUTDOWN_TIMEOUT;result.native_error=d->map[0].active?R8(d,0,20):0;result.dma_quarantined=true;return result; }
     }
+    return result;
 }
 static void number(uint64_t n) { char d[20]; unsigned int k=0; do { d[k++]=(char)('0'+n%10); n/=10; } while (n); while (k) { tty_write(&d[--k],1); } }
 static void text(const char *s) { size_t n=0; while (s[n]) { ++n; } tty_write(s,n); }

@@ -134,6 +134,7 @@ static bool configure_hub(struct xhci_device *d, unsigned int configuration, uns
     irq_state flags = arch_irq_save(); d->active = true; submit_report(d); arch_irq_restore(flags);
     xhci_diagnostic("USB PHASE: USB2 hub configured, bounded port polling.\n"); return true;
 }
+#ifndef SEYRIX_AUTH_DIAGNOSTIC
 static bool storage_connected(struct xhci_device *d)
 {
     if (!d->occupied || !d->active || d->retiring || d->suppressed || d->controller->failed ||
@@ -246,11 +247,12 @@ static enum block_result storage_flush(void *context)
     if (!usb_storage_online(d)) { arch_irq_restore(f); return BLOCK_OFFLINE; }
     if (c->storage_busy || c->servicing) { arch_irq_restore(f); return BLOCK_BUSY; }
     c->storage_busy=true; arch_irq_restore(f);
-    uint8_t command[10]={0x35};
-    enum usb_scsi_result r=usb_bot_command(&d->bot,command,10,0,0);
-    if (r!=USB_SCSI_OK) { d->bot.online=false; d->active=false; if (d->block) { block_offline(d->block); } }
+    enum block_result result=usb_scsi_sync_cache(&d->bot); bool unsupported=result==BLOCK_UNSUPPORTED;
+    if(result!=BLOCK_OK)block_error_set(d->block,BLOCK_OP_SCSI_SYNC_CACHE10,result,d->bot.sense.key,((uint32_t)d->bot.sense.asc<<8)|d->bot.sense.ascq,result==BLOCK_TIMEOUT?500:0,
+        unsupported?"SCSI SYNCHRONIZE CACHE(10) unsupported (ILLEGAL REQUEST)":result==BLOCK_TIMEOUT?"USB BOT SYNCHRONIZE CACHE transport timed out":result==BLOCK_OFFLINE?"USB BOT device disconnected during SYNCHRONIZE CACHE":result==BLOCK_IO?"SCSI SYNCHRONIZE CACHE command failed":"USB BOT SYNCHRONIZE CACHE transport outcome ambiguous");
+    if (!d->bot.online) { d->active=false; if (d->block) { block_offline(d->block); } }
     f=arch_irq_save(); c->storage_busy=false; arch_irq_restore(f);
-    return r==USB_SCSI_OK ? BLOCK_OK : BLOCK_WRITE_UNKNOWN;
+    return result;
 }
 static unsigned int storage_number;
 static void storage_ready_delay(void *context) { (void)context; xhci_delay(50); }
@@ -275,7 +277,9 @@ static bool configure_storage(struct xhci_device *d)
     if (!usb_scsi_discover(&d->bot)) { d->active=false; return false; }
     char name[BLOCK_NAME]={'u','s','b'}; char digits[10]; unsigned int k=0,v=storage_number,n=3;
     do { digits[k++]=(char)('0'+v%10); v/=10; } while (v); while (k) { name[n++]=digits[--k]; } name[n]=0;
-    irq_state flags=arch_irq_save(); d->block=block_register(name,d->bot.sector,d->bot.blocks,storage_read,d); if (d->block && d->bot.writable) { (void)block_set_writable(d->block,storage_write,d->bot.flushable ? storage_flush : 0); } arch_irq_restore(flags);
+    irq_state flags=arch_irq_save(); d->block=block_register(name,d->bot.sector,d->bot.blocks,storage_read,d); if (d->block && d->bot.writable) {
+        (void)block_set_writable(d->block,storage_write,d->bot.flushable ? storage_flush : 0); }
+    if(d->block)(void)block_set_durability(d->block,BLOCK_DRIVER_USB_BOT,d->bot.writable&&d->bot.flushable?BLOCK_DURABILITY_FLUSH:BLOCK_DURABILITY_UNKNOWN,d->bot.writable&&d->bot.flushable?BLOCK_OP_SCSI_SYNC_CACHE10:BLOCK_OP_NONE); arch_irq_restore(flags);
     if (!d->block) { d->active=false; return false; } ++storage_number;
     log_text("USB storage: "); log_text(name); log_text(d->bot.writable ? " writable BOT LUN0\n" : " read-only BOT LUN0\n");
 #ifndef SEYRIX_PHYSICAL_WRITE
@@ -285,6 +289,7 @@ static bool configure_storage(struct xhci_device *d)
 #endif
     return true;
 }
+#endif
 static bool enumerate_device(struct xhci_device *d)
 {
     struct xhci_controller *c = d->controller;
@@ -324,23 +329,30 @@ static bool enumerate_device(struct xhci_device *d)
     log_hex("USB PID: ",d->buffer[10] | (unsigned int)d->buffer[11] << 8);
     if (configurations > USB_CONFIGURATIONS) { return false; }
     xhci_diagnostic("USB PHASE: device descriptor validated.\n");
-    bool found = false, storage_found=false;
+    bool found = false;
+#ifndef SEYRIX_AUTH_DIAGNOSTIC
+    bool storage_found=false;
+#endif
     for (unsigned int config = 0; config < configurations; ++config) {
         if (!control_transfer(d,128,6,(uint16_t)(0x200u | config),0,9,&actual) || actual != 9 || d->buffer[0] != 9 || d->buffer[1] != 2) { return false; }
         unsigned int total = (unsigned int)d->buffer[2] | (unsigned int)d->buffer[3] << 8;
         if (total < 9 || total > USB_CONFIG_MAX || !d->buffer[5]) { return false; }
         if (!control_transfer(d,128,6,(uint16_t)(0x200u | config),0,(uint16_t)total,&actual) || actual != total) { return false; }
         if (!usb_configuration(d->buffer,actual,device_class == 9 ? 9 : 3,&d->interface)) { return false; }
+#ifndef SEYRIX_AUTH_DIAGNOSTIC
         if (device_class!=9 && !d->interface.endpoint) {
             struct usb_storage_interface storage;
             if (!usb_storage_configuration(d->buffer,actual,&storage)) { return false; }
             if (storage.in && !storage_found) { d->storage_interface=storage; storage_found=true; }
         }
+#endif
         if (!d->interface.endpoint) { continue; }
         if (device_class == 9) { return configure_hub(d,d->interface.configuration,protocol); }
         found = true; break;
     }
+#ifndef SEYRIX_AUTH_DIAGNOSTIC
     if (!found && storage_found) { return configure_storage(d); }
+#endif
     if (!found) { xhci_diagnostic("USB: unsupported interface or malformed configuration.\n"); return false; }
     xhci_diagnostic("USB PHASE: HID keyboard interface found.\n");
     if (d->speed==4 || (d->speed == 2 && d->interface.packet > 8) || (d->speed == 1 && d->interface.packet > 64)) { return false; }
@@ -652,7 +664,11 @@ void xhci_report_event(struct xhci_controller *c, const struct xhci_trb *e)
             return;
         }
         if (d->suppressed) { d->report_pending = true; return; }
-        if (!remaining && hid_keyboard_report(&d->keyboard,d->report,8,emit,c)) { if (!c->reports) { xhci_diagnostic("USB PHASE: first HID report.\n"); } ++c->reports; }
+        if (!remaining && hid_keyboard_report(&d->keyboard,d->report,8,emit,c)) {
+#ifndef SEYRIX_AUTH_DIAGNOSTIC
+            if (!c->reports) { xhci_diagnostic("USB PHASE: first HID report.\n"); }
+#endif
+             ++c->reports; }
         else { ++c->errors; }
         submit_report(d); return;
     }

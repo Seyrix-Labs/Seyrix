@@ -1,3 +1,4 @@
+#include <seyrix/boot_checkpoint.h>
 #include <seyrix/process.h>
 #include <seyrix/scheduler.h>
 #include <seyrix/arch.h>
@@ -29,6 +30,8 @@
 
 static _Noreturn void phase1_on_stack(void)
 {
+    boot_checkpoint(BOOT_STACK,BOOT_DONE);
+    framebuffer_boot_trace(21);
     log_text("Kernel stack protection initialized.\n");
 #ifdef SEYRIX_REGRESSION
     pmm_self_test();
@@ -61,9 +64,14 @@ static _Noreturn void phase1_on_stack(void)
 #endif
     log_text("Phase 1 foundations initialized.\n");
     if (arch_irq_enabled()) { kernel_panic("Interrupts enabled before initialization"); }
+    framebuffer_boot_trace(40);
+    boot_checkpoint(BOOT_INTERRUPTS,BOOT_ENTER);
     const struct irq_controller *controller = arch_interrupt_controller_init();
+    framebuffer_boot_trace(41);
     log_text("Interrupt controller initialized.\n");
     irq_init(controller);
+    boot_checkpoint(BOOT_INTERRUPTS,BOOT_DONE);
+    framebuffer_boot_trace(42);
     log_text("IRQ subsystem initialized.\n");
     framebuffer_probe_stage(10);
 #if SEYRIX_PHASE6B2
@@ -79,18 +87,34 @@ static _Noreturn void phase1_on_stack(void)
     __asm__ volatile ("int $48" : : : "memory");
 #endif
 #ifdef SEYRIX_REGRESSION
+    boot_checkpoint(BOOT_TIMER,BOOT_ENTER);
     phase2_self_test();
 #else
+    framebuffer_boot_trace(43);
+    boot_checkpoint(BOOT_TIMER,BOOT_ENTER);
     if (!timer_init()) { kernel_panic("Timer initialization"); }
 #endif
+    framebuffer_boot_trace(44);
+    boot_checkpoint(BOOT_TIMER,BOOT_DONE);
     log_text("Timer initialized.\n");
     if (arch_irq_enabled()) { kernel_panic("Interrupts enabled before timer ready"); }
     log_text("PASS: IF clear through Phase 2 initialization.\n");
     arch_irq_enable();
+    framebuffer_boot_trace(45);
     log_text("Interrupts enabled.\n");
+    /* IF alone does not prove timer delivery. No scheduler or submitted DMA
+     * may depend on IRQ0 until one actual delivered period is observed. */
+    boot_checkpoint(BOOT_IRQ_LIVE,BOOT_ENTER);
+    uint64_t first_tick=kernel_ticks();
+    for (unsigned int attempts=0; attempts<100000000u && kernel_ticks()==first_tick; ++attempts) {
+        __asm__ volatile("pause":::"memory");
+    }
+    if (kernel_ticks()==first_tick) { kernel_panic("Boot timer IRQ delivery unavailable"); }
+    boot_checkpoint(BOOT_IRQ_LIVE,BOOT_DONE);
 #ifdef SEYRIX_REGRESSION
     phase2_live_test();
 #endif
+    framebuffer_boot_trace(22);
     log_text("Phase 2 complete.\n");
     framebuffer_probe_stage(11);
 #ifdef SEYRIX_REGRESSION
@@ -100,14 +124,20 @@ static _Noreturn void phase1_on_stack(void)
     arch_syscall_init();
     framebuffer_startup_checkpoint(2);
     framebuffer_startup_checkpoint(3);
+    framebuffer_boot_trace(23);
+    boot_checkpoint(BOOT_SCHEDULER,BOOT_ENTER);
     scheduler_init();
+    boot_checkpoint(BOOT_SCHEDULER,BOOT_DONE);
+    framebuffer_boot_trace(24);
     framebuffer_startup_checkpoint(4);
 #if SEYRIX_PHASE7C3
     scheduler_enable_preemption();
     uint64_t before=pmm_free_count(), tables=vmm_table_allocations();
     struct pci_irq_accounting irq_before,irq_after; pci_interrupt_accounting(&irq_before);
     uint64_t mappings=pci_bar_mapping_pages();
+    boot_checkpoint(BOOT_VIRTIO,BOOT_ENTER);
     virtio_block_init();
+    boot_checkpoint(BOOT_VIRTIO,BOOT_DONE);
     if (!storage_readtest()) { kernel_panic("VirtIO shared readtest"); }
     virtio_block_shutdown();
     pci_interrupt_accounting(&irq_after);
@@ -120,13 +150,18 @@ static _Noreturn void phase1_on_stack(void)
 #if SEYRIX_PHASE7A || SEYRIX_PHASE7C1
     scheduler_enable_preemption();
     uint64_t storage_before=pmm_free_count(), storage_tables=vmm_table_allocations();
+    boot_checkpoint(BOOT_NVME,BOOT_ENTER);
     nvme_init();
+    boot_checkpoint(BOOT_NVME,BOOT_DONE);
 #if SEYRIX_PHASE7C1
+    boot_checkpoint(BOOT_AHCI,BOOT_ENTER);
     ahci_init();
+    boot_checkpoint(BOOT_AHCI,BOOT_DONE);
 #endif
     storage_self_test();
     ahci_shutdown();
-    nvme_shutdown();
+    struct shutdown_result storage_shutdown=nvme_shutdown();
+    if (storage_shutdown.state!=SHUTDOWN_SUCCESS || !nvme_regression_retire()) { kernel_panic("Storage regression quiesce/retirement"); }
     uint64_t retained=vmm_table_allocations()-storage_tables;
     log_hex("Phase7A PMM baseline: ",storage_before); log_hex("Phase7A PMM final: ",pmm_free_count());
     log_hex("Phase7A retained architecture tables: ",retained);
@@ -148,26 +183,80 @@ static _Noreturn void phase1_on_stack(void)
     framebuffer_startup_checkpoint(5);
     scheduler_enable_preemption();
 #ifdef SEYRIX_STORAGE_IDENTITY
-    ahci_init(); tty_init();
+    /* Establish visible output before any storage/keyboard initialization.
+     * A controller stall must leave progress, rather than a cleared screen. */
+    boot_checkpoint(BOOT_TTY,BOOT_ENTER);
+    tty_init();
+    boot_checkpoint(BOOT_TTY,BOOT_DONE);
+    framebuffer_boot_trace(27);
 #ifdef SEYRIX_AUTH_DIAGNOSTIC
+#ifdef SEYRIX_PHYSICAL_ACCEPTANCE
+    static const char starting[]="PHASE 7D ISOLATED ACCEPTANCE BOOT -- DISARMED; READ-ONLY UNTIL CONFIRMED\nConsole ready; starting AHCI discovery/IDENTIFY.\n";
+#elif defined(SEYRIX_PARTITION_PREFLIGHT)
+    static const char starting[]="PHASE 7D READ-ONLY PREFLIGHT BOOT -- NO DISK WRITE OR FLUSH\nConsole ready; starting AHCI discovery/IDENTIFY.\n";
+#else
+    static const char starting[]="PHASE 7D IDENTIFY-ONLY BOOT -- NO DISK WRITE OR FLUSH\nConsole ready; starting AHCI discovery/IDENTIFY.\n";
+#endif
+    tty_write(starting,sizeof(starting)-1);
+#endif
+    framebuffer_boot_trace(25);
+    boot_checkpoint(BOOT_AHCI,BOOT_ENTER);
+    ahci_init();
+    boot_checkpoint(BOOT_AHCI,BOOT_DONE);
+    framebuffer_boot_trace(26);
+#ifdef SEYRIX_AUTH_DIAGNOSTIC
+    static const char identified[]="AHCI initialization returned; starting keyboard setup.\n";
+    tty_write(identified,sizeof(identified)-1);
+    framebuffer_boot_trace(28);
+    boot_checkpoint(BOOT_KEYBOARD,BOOT_ENTER);
+    keyboard_init();
+    boot_checkpoint(BOOT_KEYBOARD,BOOT_DONE);
+    framebuffer_boot_trace(29);
+    bool ps2_ready=ps2_keyboard_init();
+    static const char ps2_pass[]="PS2 initialization returned: ready. Starting USB keyboard setup.\n";
+    static const char ps2_fail[]="PS2 initialization returned: unavailable. Starting USB keyboard setup.\n";
+    tty_write(ps2_ready ? ps2_pass : ps2_fail,ps2_ready ? sizeof(ps2_pass)-1 : sizeof(ps2_fail)-1);
+    framebuffer_boot_trace(30);
+    (void)usb_init();
+    framebuffer_boot_trace(31);
+    static const char usb_done[]="USB initialization returned; generating authorization report.\n";
+    tty_write(usb_done,sizeof(usb_done)-1);
+#ifdef SEYRIX_PHYSICAL_ACCEPTANCE
+    ahci_physical_acceptance();
+#else
     ahci_authorization_report();
-    __asm__ volatile("cli" : : : "memory");
-    for (;;) { __asm__ volatile("hlt"); }
+#endif
+    framebuffer_boot_trace(36);
+    /* No shell: scheduler idle sleeps with IRQs enabled. */
+    thread_block();
+    kernel_panic("Authorization review bootstrap resumed");
 #else
     ahci_identity_report();
     for (;;) { arch_idle_wait(); }
 #endif
 #endif
+    boot_checkpoint(BOOT_NVME,BOOT_ENTER);
     nvme_init();
+    boot_checkpoint(BOOT_NVME,BOOT_DONE);
     framebuffer_startup_checkpoint(6);
+    boot_checkpoint(BOOT_AHCI,BOOT_ENTER);
     ahci_init();
+    boot_checkpoint(BOOT_AHCI,BOOT_DONE);
+    boot_checkpoint(BOOT_VIRTIO,BOOT_ENTER);
     virtio_block_init();
+    boot_checkpoint(BOOT_VIRTIO,BOOT_DONE);
+    boot_checkpoint(BOOT_VFS,BOOT_ENTER);
     if (!initramfs_mount(boot_initramfs.address,(size_t)boot_initramfs.size)) { kernel_panic("Initramfs mount"); }
+    boot_checkpoint(BOOT_VFS,BOOT_DONE);
     framebuffer_startup_checkpoint(7);
     framebuffer_startup_checkpoint(8);
+    boot_checkpoint(BOOT_TTY,BOOT_ENTER);
     tty_init();
+    boot_checkpoint(BOOT_TTY,BOOT_DONE);
     framebuffer_startup_checkpoint(12);
+    boot_checkpoint(BOOT_KEYBOARD,BOOT_ENTER);
     keyboard_init();
+    boot_checkpoint(BOOT_KEYBOARD,BOOT_DONE);
     framebuffer_startup_checkpoint(13);
     bool ps2_present = ps2_keyboard_init();
     framebuffer_startup_checkpoint(14);
@@ -175,7 +264,9 @@ static _Noreturn void phase1_on_stack(void)
     else { log_text("PS/2 keyboard unavailable; attempting USB.\n"); }
     log_hex("Phase6A PMM before USB: ",pmm_free_count());
     framebuffer_startup_checkpoint(15);
+    boot_checkpoint(BOOT_USB,BOOT_ENTER);
     bool usb_present = usb_init();
+    boot_checkpoint(BOOT_USB,usb_present ? BOOT_DONE : BOOT_UNAVAILABLE);
 #ifdef SEYRIX_PHYSICAL_WRITE
     ahci_physical_writetest();
     for (;;) { arch_idle_wait(); }
@@ -198,12 +289,14 @@ static _Noreturn void phase1_on_stack(void)
     if (!usb_present && !ps2_present) { tty_write("USB: no xHCI controller; keyboard unavailable.\n",45); }
     uint64_t interactive_baseline = pmm_free_count();
     framebuffer_startup_checkpoint(19);
+    boot_checkpoint(BOOT_USERSPACE,BOOT_ENTER);
     struct process *shell = process_create(); struct file *file = 0; uint64_t entry;
     if (!shell || vfs_open("/bin/sh",&file) || !elf_load_file(shell,file,&entry)) { kernel_panic("Shell ELF load"); }
     vfs_close(file);
     framebuffer_startup_checkpoint(20);
     shell->parent_pid = UINT64_MAX;
     framebuffer_startup_checkpoint(21);
+    boot_checkpoint_shell(shell->pid);
     if (!thread_create_user(shell,entry)) { kernel_panic("Shell thread"); }
     irq_state wait_flags = arch_irq_save();
     while (!shell->terminated) { shell->waiter = thread_current_id(); thread_block_locked(); }
@@ -231,7 +324,9 @@ static _Noreturn void phase1_on_stack(void)
     scheduler_self_test();
     process_self_test();
     {
-        if (!initramfs_mount(boot_initramfs.address, (size_t)boot_initramfs.size)) { kernel_panic("Initramfs validation/mount"); }
+        boot_checkpoint(BOOT_VFS,BOOT_ENTER);
+    if (!initramfs_mount(boot_initramfs.address, (size_t)boot_initramfs.size)) { kernel_panic("Initramfs validation/mount"); }
+        boot_checkpoint(BOOT_VFS,BOOT_DONE);
         log_text("PASS: Phase5B validated initramfs mounted at root.\n");
         filesystem_self_test();
         elf_self_test();
@@ -290,25 +385,58 @@ _Noreturn void kernel_main(void)
     kernel_panic("Phase 0 panic self-test");
 #endif
     log_text("Seyrix Kernel\nArchitecture: x86_64\nKernel initialization started.\n");
+    framebuffer_boot_trace(5);
+    boot_checkpoint(BOOT_GDT,BOOT_ENTER);
     arch_gdt_init();
+    boot_checkpoint(BOOT_GDT,BOOT_DONE);
+    framebuffer_boot_trace(6);
+    boot_checkpoint(BOOT_IDT_EARLY,BOOT_ENTER);
     arch_diagnostic_idt_init();
+    boot_checkpoint(BOOT_IDT_EARLY,BOOT_DONE);
     log_text("GDT initialized.\n");
+    framebuffer_boot_trace(7);
+    boot_checkpoint(BOOT_TSS,BOOT_ENTER);
     arch_tss_init();
+    boot_checkpoint(BOOT_TSS,BOOT_DONE);
+    framebuffer_boot_trace(8);
     log_text("TSS initialized.\n");
+    framebuffer_boot_trace(9);
+    boot_checkpoint(BOOT_IDT,BOOT_ENTER);
     arch_idt_init();
+    boot_checkpoint(BOOT_IDT,BOOT_DONE);
+    framebuffer_boot_trace(10);
     log_text("IDT initialized.\nException handlers installed.\n");
     framebuffer_probe_stage(4);
+    framebuffer_boot_trace(11);
+    boot_checkpoint(BOOT_RESPONSES,BOOT_ENTER);
     boot_memory_init();
+    boot_checkpoint(BOOT_RESPONSES,BOOT_DONE);
+    framebuffer_boot_trace(12);
     log_text("Memory map validated.\n");
     framebuffer_probe_stage(5);
+    framebuffer_boot_trace(13);
+    boot_checkpoint(BOOT_PMM,BOOT_ENTER);
     pmm_init();
+    boot_checkpoint(BOOT_PMM,BOOT_DONE);
     log_text("Physical memory manager initialized.\n");
     framebuffer_probe_stage(6);
+    boot_checkpoint(BOOT_VMM,BOOT_ENTER);
     vmm_init();
+    boot_checkpoint(BOOT_VMM,BOOT_DONE);
+    framebuffer_boot_trace(16);
     log_text("Paging initialized.\n");
+    framebuffer_boot_trace(17);
+    boot_checkpoint(BOOT_ACPI,BOOT_ENTER);
     acpi_init(boot_rsdp);
+    boot_checkpoint(BOOT_ACPI,BOOT_DONE);
+    framebuffer_boot_trace(18);
+    framebuffer_boot_trace(19);
+    boot_checkpoint(BOOT_PCI_CONFIG,BOOT_ENTER);
     pci_config_init();
+    boot_checkpoint(BOOT_PCI_CONFIG,BOOT_DONE);
+    framebuffer_boot_trace(20);
 
+    boot_checkpoint(BOOT_STACK,BOOT_ENTER);
     uint64_t stack = vmm_stack_init();
     arch_enter_stack(stack, phase1_on_stack);
 }

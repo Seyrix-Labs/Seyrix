@@ -102,6 +102,66 @@ enum gpt_result gpt_scan(struct block_device *d,struct gpt_table *out)
     enum gpt_result r=scan(d,out); if (r!=GPT_OK && out) { *out=(struct gpt_table){0}; }
     f=arch_irq_save(); scanning=false; arch_irq_restore(f); return r;
 }
+enum gpt_result gpt_scratch_audit(struct block_device *d,uint64_t first,uint32_t count,struct gpt_table *out)
+{
+    if (!d || d->parent || d->sector_size!=512 || !count || first>=d->blocks || count>d->blocks-first) { return GPT_INVALID; }
+    irq_state f=arch_irq_save(); if (scanning) { arch_irq_restore(f); return GPT_LIMIT; } scanning=true; arch_irq_restore(f);
+    enum gpt_result r=scan(d,out);
+    if (r==GPT_OK) {
+        uint64_t last=first+count-1;
+        if (first<u64(sector+40) || last>u64(sector+48)) { r=GPT_INVALID; }
+        for (unsigned int i=0;i<out->count;++i) {
+            if (first<=out->partitions[i].last && last>=out->partitions[i].first) { r=GPT_INVALID; }
+        }
+    }
+    f=arch_irq_save(); scanning=false; arch_irq_restore(f); return r;
+}
+uint32_t gpt_storage_signatures(const uint8_t *p,size_t bytes)
+{
+    uint32_t found=0;
+    if (!p) { return 0; }
+    /* Conservative positive matches anywhere in sampled sectors. This is not
+     * a complete format parser and never certifies an absence of metadata. */
+    for (size_t i=0;i<bytes;++i) {
+        size_t left=bytes-i;
+        if ((left>=8 && (!memcmp(p+i,"NTFS    ",8) || !memcmp(p+i,"EXFAT   ",8) || !memcmp(p+i,"_BHRfS_M",8))) ||
+            (left>=5 && (!memcmp(p+i,"FAT32",5) || !memcmp(p+i,"FAT16",5) || !memcmp(p+i,"FAT12",5))) ||
+            (left>=4 && (!memcmp(p+i,"XFSB",4) || !memcmp(p+i,"LUKS",4))) ||
+            (left>=2 && p[i]==0x53 && p[i+1]==0xef)) { found|=GPT_SIGNATURE_FS; }
+        if ((left>=4 && (u32(p+i)==0xa92b4efc || u32(p+i)==0xde11de11)) ||
+            (left>=24 && !memcmp(p+i,"Intel Raid ISM Cfg Sig.  ",24)) ||
+            (left>=4 && !memcmp(p+i,"DDF1",4))) { found|=GPT_SIGNATURE_RAID; }
+        if ((left>=8 && !memcmp(p+i,"LABELONE",8)) || (left>=6 && !memcmp(p+i,"LVM2 0",6))) { found|=GPT_SIGNATURE_LVM; }
+    }
+    return found;
+}
+static enum gpt_result inspect_window(struct block_device *d,uint64_t first,uint32_t count,bool scratch,struct gpt_scratch_evidence *out)
+{
+    for (uint32_t i=0;i<count;++i) {
+        if (block_read(d,first+i,1,sector,512)!=BLOCK_OK) { return GPT_IO; }
+        out->signatures|=gpt_storage_signatures(sector,512);
+        if (scratch && !zero(sector,512)) { out->scratch_nonzero=true; }
+    }
+    return GPT_OK;
+}
+enum gpt_result gpt_scratch_inspect(struct block_device *d,uint64_t first,uint32_t count,struct gpt_table *layout,struct gpt_scratch_evidence *out)
+{
+    if (!out) { return GPT_INVALID; }
+    *out=(struct gpt_scratch_evidence){0};
+    if (!count || count>32) { return GPT_INVALID; }
+    enum gpt_result r=gpt_scratch_audit(d,first,count,layout);
+    if (r!=GPT_OK) { return r; }
+    irq_state f=arch_irq_save(); if (scanning) { arch_irq_restore(f); return GPT_LIMIT; } scanning=true; arch_irq_restore(f);
+    r=inspect_window(d,first,count,true,out);
+    if (r==GPT_OK) { r=inspect_window(d,0,16,false,out); }
+    uint32_t tail=d->blocks<256 ? (uint32_t)d->blocks : 256;
+    if (r==GPT_OK) { r=inspect_window(d,d->blocks-tail,tail,false,out); }
+    for (unsigned int i=0;r==GPT_OK && i<layout->count;++i) {
+        uint64_t n=layout->partitions[i].last-layout->partitions[i].first+1;
+        r=inspect_window(d,layout->partitions[i].first,n<8 ? (uint32_t)n : 8,false,out);
+    }
+    f=arch_irq_save(); scanning=false; arch_irq_restore(f); return r;
+}
 enum gpt_result gpt_publish(struct block_device *d,const struct gpt_table *t)
 {
     struct block_device *created[GPT_PARTITIONS]={0};

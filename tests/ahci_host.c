@@ -78,6 +78,9 @@ void thread_yield(void)
 }
 static void putword(uint8_t *p,unsigned int n,uint16_t value) { p[n*2]=(uint8_t)value; p[n*2+1]=(uint8_t)(value>>8); }
 static bool writable_test;
+#ifdef SEYRIX_ACCEPTANCE_HOST_TEST
+static uint8_t acceptance_identify_response[512];
+#endif
 static void identify_data(uint8_t *p)
 {
     memset(p,0,512); putword(p,0,0x40); putword(p,49,0x300); putword(p,83,writable_test ? 0x6400 : 0x4400); putword(p,86,0x400);
@@ -88,6 +91,9 @@ static void identify_data(uint8_t *p)
     for (unsigned int i=27;i<47;++i) { putword(p,i,0x2020); } putword(p,27,0x5341); putword(p,28,0x5441);
     if (fault==LBA28) { putword(p,83,0x4000); }
     if (fault==BAD_IDENTIFY) { putword(p,100,0); putword(p,102,0); }
+#ifdef SEYRIX_ACCEPTANCE_HOST_TEST
+    memcpy(p,acceptance_identify_response,512);
+#endif
 }
 void thread_block_locked(void)
 {
@@ -137,7 +143,13 @@ bool pci_interrupt_enable(struct pci_irq *h) { (void)h; return fault!=IRQ_ENABLE
 bool pci_interrupt_disable(struct pci_irq *h) { (void)h; return fault!=IRQ_DISABLE; }
 bool pci_release_interrupt(struct pci_irq *h) { (void)h; return fault!=IRQ_RELEASE; }
 enum pci_irq_mode pci_interrupt_mode(const struct pci_irq *h) { return (enum pci_irq_mode)h->mode; }
-void pci_enumerate(pci_visit fn,void *ctx) { (void)fn; (void)ctx; }
+void pci_enumerate(pci_visit fn,void *ctx) {
+#ifdef SEYRIX_ACCEPTANCE_HOST_TEST
+    (void)fn(hbas[0].pci,0x010601,ctx);
+#else
+    (void)fn; (void)ctx;
+#endif
+}
 enum gpt_result gpt_scan(struct block_device *d,struct gpt_table *t) { (void)d; (void)t; return GPT_NONE; }
 enum gpt_result gpt_publish(struct block_device *d,const struct gpt_table *t) { (void)d; (void)t; return GPT_NONE; }
 __declspec(dllexport) int ahci_host_validate(void)
@@ -320,6 +332,44 @@ __declspec(dllexport) int ahci_write_validate(void)
     putword(identify,108,0x5001); putword(identify,109,0x2345); putword(identify,110,0x6789); putword(identify,111,0xabcd);
     CHECK(ata_identify_parse(identify,&parsed) && parsed.wwn_present && parsed.wwn==UINT64_C(0x500123456789abcd));
     putword(identify,84,0x0100); CHECK(ata_identify_parse(identify,&parsed) && !parsed.wwn_present);
+    /* Exercise the real full-width hardware serial, ATA word order and NUL.
+     * Poison output first so termination cannot depend on prior zeroes. */
+    const char exact_serial[]="7FEF070A0C0800285881";
+    CHECK(sizeof(exact_serial)==21);
+    for (unsigned int i=0;i<20;i+=2) { putword(identify,10+i/2,(uint16_t)(((uint8_t)exact_serial[i]<<8)|(uint8_t)exact_serial[i+1])); }
+    memset(&parsed,0xa5,sizeof(parsed)); CHECK(ata_identify_parse(identify,&parsed));
+    CHECK(!memcmp(parsed.serial,exact_serial,sizeof(exact_serial)));
+    /* Independent literal DMA fixture: high-byte-first ATA string, little-endian words.
+     * Physical raw ATA IDENTIFY capture verified on the target PC. */
+    const uint8_t observed_raw[20]={0x46,0x37,0x46,0x45,0x37,0x30,0x41,0x30,0x43,0x30,
+                                  0x38,0x30,0x30,0x30,0x38,0x32,0x38,0x35,0x31,0x38};
+    memcpy(identify+20,observed_raw,sizeof(observed_raw));
+    CHECK(ata_identify_parse(identify,&parsed));
+    CHECK(!memcmp(parsed.serial,"7FEF070A0C0800285881",21));
+    struct ata_serial_comparison hypothesis=ata_serial_compare("7FEE070A0C0800285881",parsed.serial);
+    CHECK(ata_serial_compare(exact_serial,parsed.serial).match);
+    CHECK(!hypothesis.match && hypothesis.lengths_equal && hypothesis.stop_index==3);
+    CHECK((uint8_t)"7FEE070A0C0800285881"[3]==0x45 && (uint8_t)parsed.serial[3]==0x46);
+    CHECK(hypothesis.expected_length==20 && hypothesis.observed_length==20);
+    /* Restore the verified canonical fixture for the remaining comparison regressions. */
+    for (unsigned int i=0;i<20;i+=2) {putword(identify,10+i/2,(uint16_t)(((uint8_t)exact_serial[i]<<8)|(uint8_t)exact_serial[i+1]));}
+    CHECK(ata_identify_parse(identify,&parsed));
+    struct ata_serial_comparison sc=ata_serial_compare(exact_serial,parsed.serial);
+    CHECK(sc.match && sc.stop_index==20 && sc.expected_length==20 && sc.observed_length==20);
+    CHECK(sc.within_capacity && sc.expected_nul && sc.observed_nul);
+    for (unsigned int i=0;i<20;++i) {
+        char changed[21]; memcpy(changed,exact_serial,21); changed[i]^=1;
+        sc=ata_serial_compare(exact_serial,changed); CHECK(!sc.match && sc.stop_index==i && sc.lengths_equal);
+    }
+    parsed.serial[20]='X'; sc=ata_serial_compare(exact_serial,parsed.serial);
+    CHECK(!sc.match && sc.expected_nul && !sc.observed_nul && sc.stop_index==20);
+    for (unsigned int i=0;i<10;++i) { putword(identify,10+i,0x2020); }
+    putword(identify,10,0x4142); memset(&parsed,0xa5,sizeof(parsed)); CHECK(ata_identify_parse(identify,&parsed));
+    CHECK(parsed.serial[0]=='A' && parsed.serial[1]=='B' && parsed.serial[2]==0);
+    CHECK(ata_serial_compare("AB",parsed.serial).match);
+    CHECK(!ata_serial_compare("A",parsed.serial).match && !ata_serial_compare("ABC",parsed.serial).match);
+    putword(identify,10,0x4100); CHECK(ata_identify_parse(identify,&parsed));
+    CHECK(parsed.serial[0]=='A' && parsed.serial[1]=='?' && !ata_serial_compare("A",parsed.serial).match);
     struct ata_identity id={.blocks=UINT64_C(468862128),.sector_size=512,.flush_ext=true};
     memcpy(id.model,"Patriot Burst",14); memcpy(id.serial,"TEST-EXACT-SERIAL",18); CHECK(ata_physical_write_target_valid(&id,"TEST-EXACT-SERIAL",false,0));
     CHECK(!ata_physical_write_target_valid(&id,"",false,0));

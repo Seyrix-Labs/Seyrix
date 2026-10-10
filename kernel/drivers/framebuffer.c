@@ -10,7 +10,10 @@
 #include <seyrix/arch.h>
 #include <seyrix/panic.h>
 #include <seyrix/sync.h>
+#include <seyrix/pmm.h>
+static void reserve_console(void);
 
+static struct console_metrics metrics;
 static struct limine_framebuffer screen;
 static uint64_t physical, length, map_start, map_end;
 static bool owned_mapping;
@@ -168,6 +171,7 @@ void framebuffer_owned(void)
     if (!owned_mapping) { return; }
     pixels = (volatile uint8_t *)(boot_info.hhdm + physical);
     checkpoint('D', 0, 128, 0);
+    reserve_console();
 #if SEYRIX_CONSOLE_VISIBILITY >= 6
     visibility_snapshot(framebuffer_visibility_evidence.baseline);
 #endif
@@ -227,8 +231,12 @@ static void pixel(uint64_t x, uint64_t y, uint32_t color)
 {
     if (!pixels || x >= screen.width || y >= screen.height) { return; }
     volatile uint8_t *p = pixels + y * screen.pitch + x * (screen.bpp / 8);
+#if SEYRIX_CONSOLE_VISIBILITY < 6
+    if (screen.bpp==32 && !((uintptr_t)p&3)) { *(volatile uint32_t *)p=color; metrics.bytes+=4; return; }
+    if (screen.bpp==16 && !((uintptr_t)p&1)) { *(volatile uint16_t *)p=(uint16_t)color; metrics.bytes+=2; return; }
+#endif
     for (unsigned int i = 0; i < screen.bpp / 8; ++i) {
-        p[i] = (uint8_t)(color >> (i * 8));
+        p[i] = (uint8_t)(color >> (i * 8)); ++metrics.bytes;
 #if SEYRIX_CONSOLE_VISIBILITY >= 6
         ++framebuffer_visibility_evidence.stores;
         if (color) {
@@ -258,6 +266,25 @@ static void text(const char *message, uint64_t x, uint64_t y, unsigned int scale
             }
         }
     }
+}
+
+bool framebuffer_available(void) { return pixels && length; }
+void framebuffer_checkpoint_status(unsigned int stage, unsigned int event, unsigned int last)
+{
+#if !SEYRIX_EARLY_FB && !SEYRIX_CONSOLE_VISIBILITY && !SEYRIX_STARTUP_STOP
+    if (!pixels || !length) { return; }
+    char label[]="BOOT 00 E0 LAST 00";
+    label[5]=(char)('0'+stage/10); label[6]=(char)('0'+stage%10);
+    label[9]=(char)('0'+event);
+    label[16]=(char)('0'+last/10); label[17]=(char)('0'+last%10);
+    for (unsigned int y=0;y<18;++y) {
+        for (unsigned int x=0;x<228;++x) { pixel(x,y,0); }
+    }
+    text(label,2,2,2,fb_pack(&screen,255,255,255));
+    __asm__ volatile("sfence":::"memory");
+#else
+    (void)stage; (void)event; (void)last;
+#endif
 }
 
 static void checkpoint(char stage, uint8_t r, uint8_t g, uint8_t b)
@@ -296,63 +323,155 @@ void framebuffer_boot_message(void)
     log_text("Framebuffer boot message displayed under owned paging.\n");
 }
 
+
 static uint64_t console_column, console_row;
+static struct console_model console;
+static struct console_cell *displayed;
+static uint64_t console_reserved_bytes;
+static bool display_valid[CONSOLE_ROWS], console_initialized;
+static uint8_t glyph_rows[128][7];
+static uint32_t palette[16];
+static struct spinlock console_lock=SPINLOCK_INIT;
+static void reserve_console(void)
+{
+    /* One-time preallocation with PMM initialized and owned HHDM active,
+     * before IRQ initialization. Output/keyboard paths never allocate. */
+    if (console.lines || screen.width<12 || screen.height<16) { return; }
+    unsigned int columns=(unsigned int)(screen.width/12), rows=(unsigned int)(screen.height/16);
+    size_t cells=console_model_storage_cells(columns,rows);
+    uint64_t bytes=(cells+(size_t)columns*rows)*sizeof(struct console_cell);
+    unsigned int pages=(unsigned int)((bytes+PAGE_SIZE-1)/PAGE_SIZE);
+    uint64_t base=pmm_alloc_pages_below(pages,UINT64_MAX);
+    if (!base) { kernel_panic("Console bounded buffer reservation failed"); }
+    /* PMM pages already have writable, supervisor, NX RAM direct mappings. */
+    for (unsigned int i=0;i<pages;++i) {
+        struct page_mapping mapping;
+        if (!vmm_query_page(boot_info.hhdm+base+(uint64_t)i*PAGE_SIZE,&mapping) ||
+            mapping.physical!=base+(uint64_t)i*PAGE_SIZE || !mapping.writable || mapping.user || mapping.executable) {
+            kernel_panic("Console RAM reservation mapping invalid");
+        }
+    }
+    console.lines=(struct console_cell *)(boot_info.hhdm+base); console.storage_cells=cells;
+    displayed=console.lines+cells; console_reserved_bytes=(uint64_t)pages*PAGE_SIZE;
+}
+
+static void setup_console(void)
+{
+    if (console_initialized || !owned_mapping || !console.lines || screen.width<12 || screen.height<16) { return; }
+    for (unsigned int i=0;i<sizeof(font)/sizeof(font[0]);++i) {
+        for (unsigned int r=0;r<7;++r) { glyph_rows[(unsigned char)font[i].character][r]=font[i].rows[r]; }
+    }
+    static const uint8_t colors[16][3]={
+        {0,0,0},{128,0,0},{0,128,0},{128,128,0},{0,0,128},{128,0,128},{0,128,128},{230,230,230},
+        {128,128,128},{255,0,0},{0,255,0},{255,255,0},{0,0,255},{255,0,255},{0,255,255},{255,255,255}};
+    for (unsigned int i=0;i<16;++i) { palette[i]=fb_pack(&screen,colors[i][0],colors[i][1],colors[i][2]); }
+    console_initialized=console_model_init(&console,(unsigned int)(screen.width/12),(unsigned int)(screen.height/16));
+}
+static void paint_cell(unsigned int row,unsigned int column,struct console_cell cell,struct console_cell old,bool valid)
+{
+    uint32_t fg=palette[cell.foreground&15],bg=palette[cell.background&15];
+    uint32_t old_fg=palette[old.foreground&15],old_bg=palette[old.background&15];
+    for (unsigned int y=0;y<16;++y) {
+        uint8_t bits=y<14 && cell.character<128 ? glyph_rows[cell.character][y/2] : 0;
+        uint8_t old_bits=y<14 && old.character<128 ? glyph_rows[old.character][y/2] : 0;
+        for (unsigned int x=0;x<12;++x) {
+            bool ink=x<10 && (bits&(1u<<(4-x/2)));
+            if (cell.attributes&1) { ink=!ink; }
+            uint32_t color=ink ? fg : bg;
+            bool old_ink=x<10 && (old_bits&(1u<<(4-x/2)));
+            if (old.attributes&1) { old_ink=!old_ink; }
+            if (!valid || color!=(old_ink ? old_fg : old_bg)) { pixel(column*12+x,row*16+y,color); }
+        }
+    }
+    ++metrics.cells;
+}
+static bool equal_cell(struct console_cell a,struct console_cell b)
+{ return a.character==b.character && a.foreground==b.foreground && a.background==b.background && a.attributes==b.attributes; }
+static void flush_console(void)
+{
+    if (!console_initialized) { return; }
+    unsigned int dirty_rows=0;
+    uint64_t before_cells=metrics.cells;
+    for (unsigned int r=0;r<console.rows;++r) {
+        if (!console.dirty[r]) { continue; }
+        bool painted=false;
+        for (unsigned int c=0;c<console.columns;++c) {
+            struct console_cell cell=console_model_cell(&console,r,c);
+            size_t at=(size_t)r*console.columns+c;
+            if (!display_valid[r] || !equal_cell(cell,displayed[at])) {
+                struct console_cell old=display_valid[r] ? displayed[at] : (struct console_cell){0};
+                paint_cell(r,c,cell,old,display_valid[r]); displayed[at]=cell; painted=true;
+            }
+        }
+        display_valid[r]=true; console.dirty[r]=false;
+        if (painted) { ++metrics.rows; ++dirty_rows; }
+    }
+    if (metrics.cells-before_cells==(uint64_t)console.rows*console.columns) { ++metrics.full_redraws; }
+    console_column=console.column;
+    console_row=console.current-console_model_live(&console);
+    if (dirty_rows) { __asm__ volatile("sfence":::"memory"); }
+}
 void framebuffer_console_clear(void)
 {
+    irq_state f=spin_lock_irqsave(&console_lock);
 #if SEYRIX_CONSOLE_VISIBILITY >= 6
     ++framebuffer_visibility_evidence.clears;
 #endif
     framebuffer_startup_checkpoint(9);
-    console_column = 0; console_row = 0;
+    console_column=console_row=0;
     framebuffer_startup_checkpoint(10);
-    if (!owned_mapping) { framebuffer_startup_checkpoint(11); return; }
-    for (uint64_t y = 0; y < screen.height; ++y) {
-        for (uint64_t x = 0; x < screen.width; ++x) { pixel(x,y,0); }
+    setup_console();
+    if (console_initialized) {
+        (void)console_model_init(&console,console.columns,console.rows);
+        for (unsigned int r=0;r<console.rows;++r) { display_valid[r]=false; }
+        flush_console();
+        /* Clear partial bottom/right cells without touching pitch padding. */
+        for (uint64_t y=0;y<screen.height;++y) {
+            uint64_t start=y>=console.rows*16 ? 0 : console.columns*12;
+            for (uint64_t x=start;x<screen.width;++x) { pixel(x,y,0); }
+        }
+        __asm__ volatile("sfence":::"memory");
     }
     framebuffer_startup_checkpoint(11);
+    spin_unlock_irqrestore(&console_lock,f);
 }
-void framebuffer_console_put(char c)
+void framebuffer_console_write(const char *s,size_t n)
 {
+    irq_state f=spin_lock_irqsave(&console_lock); setup_console();
+    for (size_t i=0;i<n;++i) {
 #if SEYRIX_CONSOLE_VISIBILITY >= 6
-    uint64_t at=framebuffer_visibility_evidence.chars++;
-    if (at<sizeof(framebuffer_visibility_evidence.characters)) { framebuffer_visibility_evidence.characters[at]=c; }
+        uint64_t at=framebuffer_visibility_evidence.chars++;
+        if (at<sizeof(framebuffer_visibility_evidence.characters)) { framebuffer_visibility_evidence.characters[at]=s[i]; }
 #endif
-    if (!owned_mapping || screen.width < 12 || screen.height < 16) { return; }
-    uint64_t columns = screen.width / 12, rows = screen.height / 16;
-    if (c == '\r') { console_column = 0; return; }
-    if (c == '\n') { console_column = 0; ++console_row; }
-    else if (c == '\b') {
-        if (console_column) { --console_column; }
-        else if (console_row) { --console_row; console_column = columns-1; }
-        else { return; }
-        for (unsigned int y = 0; y < 16; ++y) {
-            for (unsigned int x = 0; x < 12; ++x) { pixel(console_column*12+x,console_row*16+y,0); }
-        }
-    } else {
-        if (c == '\t') { c = ' '; }
-        if (c < 32 || c > 126) { return; }
-        for (unsigned int y = 0; y < 16; ++y) {
-            for (unsigned int x = 0; x < 12; ++x) { pixel(console_column*12+x,console_row*16+y,0); }
-        }
-        char message[2] = {c,0};
-        bool found = false;
-        for (unsigned int i = 0; i < sizeof(font)/sizeof(font[0]); ++i) { found |= font[i].character == c; }
-        if (!found && c >= 'A' && c <= 'Z') { message[0] = (char)(c-'A'+'a'); }
-        text(message,console_column*12,console_row*16,2,fb_pack(&screen,230,230,230));
-        if (++console_column == columns) { console_column = 0; ++console_row; }
+        ++metrics.characters; console_model_put(&console,s[i]);
     }
-    if (console_row == rows) {
-#if SEYRIX_CONSOLE_VISIBILITY >= 6
-        ++framebuffer_visibility_evidence.scrolls;
-#endif
-        uint64_t bytes = (rows-1)*16*screen.pitch, skip = 16*screen.pitch;
-        for (uint64_t i = 0; i < bytes; ++i) { pixels[i] = pixels[i+skip]; }
-        for (uint64_t y = (rows-1)*16; y < rows*16; ++y) {
-            for (uint64_t x = 0; x < screen.width; ++x) { pixel(x,y,0); }
-        }
-        console_row = rows-1;
-    }
+    flush_console(); spin_unlock_irqrestore(&console_lock,f);
 }
+void framebuffer_console_put(char c) { framebuffer_console_write(&c,1); }
+void framebuffer_console_flush(void)
+{ irq_state f=spin_lock_irqsave(&console_lock); flush_console(); spin_unlock_irqrestore(&console_lock,f); }
+void framebuffer_console_navigate(enum console_navigation key)
+{
+    irq_state f=spin_lock_irqsave(&console_lock);
+    if (console_initialized) { console_model_navigate(&console,key); flush_console(); }
+    spin_unlock_irqrestore(&console_lock,f);
+}
+void framebuffer_console_redraw(void)
+{
+    irq_state f=spin_lock_irqsave(&console_lock);
+    for (unsigned int r=0;r<console.rows;++r) { console.dirty[r]=true; display_valid[r]=false; }
+    flush_console(); spin_unlock_irqrestore(&console_lock,f);
+}
+struct console_metrics framebuffer_console_metrics(bool reset)
+{
+    irq_state f=spin_lock_irqsave(&console_lock); struct console_metrics result=metrics;
+    if (reset) { metrics=(struct console_metrics){0}; }
+    spin_unlock_irqrestore(&console_lock,f); return result;
+}
+void framebuffer_console_dimensions(unsigned int *c,unsigned int *r)
+{ *c=owned_mapping ? (unsigned int)(screen.width/12) : 0; *r=owned_mapping ? (unsigned int)(screen.height/16) : 0; }
+bool framebuffer_console_retains_history(void) { return true; }
+uint64_t framebuffer_console_memory_bytes(void) { return console_reserved_bytes+sizeof(console)+sizeof(display_valid)+sizeof(glyph_rows)+sizeof(palette); }
 
 #if SEYRIX_EARLY_FB
 static struct limine_framebuffer probe;
@@ -387,9 +506,72 @@ static void probe_paint(uint8_t r,uint8_t g,uint8_t b,uint32_t code,bool failure
     }
     __asm__ volatile("sfence" : : : "memory");
 }
+#if SEYRIX_BOOT_TRACE
+/* Retained independently of the visual checkpoints; QEMU/debugger evidence.
+ * IRQ-save protects 64-bit snapshots from timer updates on this single CPU. */
+volatile struct {
+    uint64_t magic, stage, visited, ticks, console_ready, report_complete, painted_cells, pixel_bytes;
+} framebuffer_boot_evidence = {.magic=UINT64_C(0x534559524958424f)};
+static unsigned int trace_stage;
+static uint64_t trace_ticks;
+static const uint8_t trace_digits[10][7] = {
+ {14,17,19,21,25,17,14},{4,12,4,4,4,4,14},{14,17,1,2,4,8,31},
+ {30,1,1,14,1,1,30},{2,6,10,18,31,2,2},{31,16,16,30,1,1,30},
+ {14,16,16,30,17,17,14},{31,1,2,4,8,8,8},{14,17,17,14,17,17,14},
+ {14,17,17,15,1,1,14}
+};
+void framebuffer_boot_trace(unsigned int stage)
+{
+    irq_state flags=arch_irq_save();
+    trace_stage=stage; trace_ticks=0;
+    framebuffer_boot_evidence.stage=stage;
+    if (stage<64) { framebuffer_boot_evidence.visited|=UINT64_C(1)<<stage; }
+    framebuffer_boot_evidence.console_ready=console_initialized;
+    framebuffer_boot_evidence.report_complete=stage==36;
+    framebuffer_boot_evidence.painted_cells=metrics.cells;
+    framebuffer_boot_evidence.pixel_bytes=metrics.bytes;
+    /* Never paint behind the renderer's cached cells. Once the ordinary
+     * console is initialized, it owns display output and progress messages. */
+    if (!probe_safe || console_initialized) { arch_irq_restore(flags); return; }
+    unsigned int scale=(unsigned int)(probe.width/160); if (!scale) {scale=1;}
+    if (scale>4) {scale=4;}
+    uint32_t white=fb_pack(&probe,255,255,255), blue=fb_pack(&probe,0,40,160);
+    unsigned int bytes=probe.bpp/8;
+    for (uint64_t y=0;y<probe.height && y<9u*scale;++y) {
+        for (uint64_t x=0;x<probe.width && x<14u*scale;++x) {
+            unsigned int cell=(unsigned int)(x/scale), row=(unsigned int)(y/scale);
+            bool ink=false;
+            if (row>=1 && row<=7 && cell>=2 && cell<13) {
+                unsigned int at=cell-2, digit=at<5 ? (stage/10)%10 : stage%10;
+                unsigned int col=at<5 ? at : at-6;
+                if (col<5) {ink=(trace_digits[digit][row-1] & (1u<<(4-col)))!=0;}
+            }
+            uint32_t value=ink ? white : blue; uint64_t offset=y*probe.pitch+x*bytes;
+            for (unsigned int b=0;b<bytes;++b) {probe_pixels[offset+b]=(uint8_t)(value>>(8*b));}
+        }
+    }
+    __asm__ volatile("sfence":::"memory");
+    arch_irq_restore(flags);
+    /* No delay, UART, scheduler operation, allocation or console lock. */
+}
+void framebuffer_boot_trace_tick(uint64_t ticks)
+{
+    framebuffer_boot_evidence.ticks=ticks;
+    if (!trace_stage || trace_stage==36) {return;}
+    if (!trace_ticks) {trace_ticks=ticks;}
+    if (ticks-trace_ticks>12000) {kernel_panic("Boot trace stage exceeded 120 seconds");}
+}
+#else
+void framebuffer_boot_trace(unsigned int stage) {(void)stage;}
+void framebuffer_boot_trace_tick(uint64_t ticks) {(void)ticks;}
+#endif
 void framebuffer_probe_stage(unsigned int stage)
 {
     probe_stage=stage;
+#if SEYRIX_BOOT_TRACE
+    if (stage==1) {framebuffer_boot_trace(1);}
+    return;
+#endif
     if (!probe_safe || stage<1 || stage>11) { return; }
     const uint8_t *color=probe_colors[stage-1];
     if (stage==SEYRIX_BOOT_STOP) { arch_disable_interrupts(); }
@@ -471,6 +653,7 @@ void framebuffer_probe_prepared(void)
             kernel_panic("Physical probe replacement framebuffer mapping invalid");
         }
     }
+    framebuffer_boot_trace(14);
     framebuffer_probe_stage(7);
 }
 void framebuffer_probe_switching(void) { probe_safe=false; }
@@ -482,6 +665,7 @@ void framebuffer_probe_switched(void)
         kernel_panic("Physical probe active framebuffer mapping invalid");
     }
     probe_safe=true;
+    framebuffer_boot_trace(15);
     framebuffer_probe_stage(8);
     framebuffer_probe_stage(9);
 }
@@ -492,8 +676,15 @@ void framebuffer_probe_failure(uint32_t code,bool exception)
     /* A fault during this walk cannot recurse into another framebuffer store. */
     if (!vmm_boot_range((uint64_t)probe_pixels,probe_layout.size,probe_hhdm,true)) { return; }
     probe_paint(255,exception ? 0 : 64,exception ? 0 : 192,code,true);
+#if SEYRIX_BOOT_TRACE
+    probe_safe=true;
+    framebuffer_boot_trace(trace_stage);
+    probe_safe=false;
+#endif
 }
 #else
+void framebuffer_boot_trace(unsigned int stage) {(void)stage;}
+void framebuffer_boot_trace_tick(uint64_t ticks) {(void)ticks;}
 void framebuffer_probe_start(const struct limine_framebuffer_response *r,uint64_t h,const struct limine_memmap_response *m) { (void)r; (void)h; (void)m; }
 void framebuffer_probe_stage(unsigned int stage) { (void)stage; }
 void framebuffer_descriptor_checkpoint(unsigned int checkpoint) { (void)checkpoint; }

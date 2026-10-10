@@ -1,3 +1,4 @@
+#include <seyrix/boot_checkpoint.h>
 #include <seyrix/pci.h>
 #include <seyrix/sync.h>
 #include <seyrix/panic.h>
@@ -57,6 +58,7 @@ static bool scan_bus(uint16_t segment, uint8_t bus, bool seen[256], pci_visit vi
 void pci_enumerate(pci_visit visit, void *context)
 {
     if (!visit) { return; }
+    boot_checkpoint(BOOT_PCI_ENUM,BOOT_ENTER);
     bool seen[ACPI_MAX_ECAM+ACPI_MAX_ROOTS+1][256]={{0}};
     uint16_t segments[ACPI_MAX_ECAM+ACPI_MAX_ROOTS+1]={0}; unsigned int segment_count=1;
     if (!scan_bus(0,0,seen[0],visit,context)) { return; }
@@ -87,6 +89,7 @@ void pci_enumerate(pci_visit visit, void *context)
 #else
     (void)segments; (void)segment_count;
 #endif
+    boot_checkpoint(BOOT_PCI_ENUM,BOOT_DONE);
 }
 bool pci_decode_mmio_bar(uint32_t low, uint32_t high, uint32_t ml, uint32_t mh, struct pci_bar *bar)
 {

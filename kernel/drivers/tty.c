@@ -8,14 +8,14 @@
 #include <seyrix/time.h>
 #include <seyrix/process.h>
 #include <seyrix/syscall.h>
-#ifdef SEYRIX_PHYSICAL_WRITE
+#if defined(SEYRIX_PHYSICAL_WRITE) || defined(SEYRIX_PHYSICAL_ACCEPTANCE)
 #include <seyrix/keyboard.h>
 #endif
 static bool initialized, overflow;
 static char edit[256], complete[256];
 static size_t editing, available, consumed;
 static uint64_t reader, reader_pid, blocks, blocked_ticks;
-#ifdef SEYRIX_PHYSICAL_WRITE
+#if defined(SEYRIX_PHYSICAL_WRITE) || defined(SEYRIX_PHYSICAL_ACCEPTANCE)
 static bool confirmation_armed;
 #endif
 uint64_t tty_blocks(void) { return blocks; }
@@ -29,7 +29,7 @@ void tty_write(const char *data, size_t size)
 #if SEYRIX_CONSOLE_VISIBILITY >= 3
     if (thread_current_process()) { framebuffer_visibility_write(true,data,size); }
 #endif
-    for (size_t i = 0; i < size; ++i) { framebuffer_console_put(data[i]); }
+    framebuffer_console_write(data,size);
 #if SEYRIX_CONSOLE_VISIBILITY >= 3
     if (thread_current_process()) { framebuffer_visibility_write(false,data,size); }
 #endif
@@ -49,7 +49,7 @@ void tty_init(void)
 void tty_key(char c)
 {
     irq_state flags = arch_irq_save();
-#ifdef SEYRIX_PHYSICAL_WRITE
+#if defined(SEYRIX_PHYSICAL_WRITE) || defined(SEYRIX_PHYSICAL_ACCEPTANCE)
     if (!confirmation_armed) { arch_irq_restore(flags); return; }
 #endif
     if (available) { arch_irq_restore(flags); return; }
@@ -67,7 +67,28 @@ void tty_key(char c)
     }
     arch_irq_restore(flags);
 }
-#ifdef SEYRIX_PHYSICAL_WRITE
+#if defined(SEYRIX_PHYSICAL_WRITE) || defined(SEYRIX_PHYSICAL_ACCEPTANCE)
+#ifdef SEYRIX_PHYSICAL_ACCEPTANCE
+bool tty_acceptance_confirmation(const char *phrase)
+{
+    irq_state flags=arch_irq_save();
+    confirmation_armed=false;
+    keyboard_discard_input();
+    editing=available=consumed=0; overflow=false;
+    static const char prompt[]="Fresh confirmation required. Type exactly (or CANCEL):\n";
+    tty_write(prompt,sizeof(prompt)-1);
+    size_t n=0; while (phrase[n]) { ++n; }
+    tty_write(phrase,n); tty_write("\n> ",3);
+    keyboard_discard_input();
+    confirmation_armed=true; reader=thread_current_id();
+    while (!available) { thread_block_locked(); }
+    bool match=!overflow && available==n+1 && complete[n]=='\n';
+    for (size_t i=0;match && i<n;++i) { match=complete[i]==phrase[i]; }
+    confirmation_armed=false; reader=0; editing=available=consumed=0;
+    keyboard_discard_input();
+    arch_irq_restore(flags); return match;
+}
+#else
 bool tty_physical_confirmation(void)
 {
     static const char phrase[]="PATRIOT BURST DESTRUCTIVE WRITE TEST\n";
@@ -83,6 +104,7 @@ bool tty_physical_confirmation(void)
     confirmation_armed=false; reader=0; editing=available=consumed=0;
     arch_irq_restore(flags); return match;
 }
+#endif
 #endif
 int64_t tty_read(uint64_t destination, size_t size)
 {

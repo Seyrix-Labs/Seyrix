@@ -1,9 +1,10 @@
 param([ValidateRange(1, 120)][int]$TimeoutSeconds = 90, [switch]$PanicTest,
     [ValidateSet('Normal', 'Divide', 'InvalidOpcode', 'PageFault', 'Guard', 'MissingResponse', 'MalformedResponse', 'Memory', 'StackOverflow', 'WriteProtect', 'NoExecute', 'Timer', 'Unrouted')]
     [string]$Test = 'Normal', [ValidateRange(64, 4096)][int]$MemoryMiB = 128,
-    [switch]$NoVga, [string]$Screenshot = '', [switch]$UsbDisk,
+    [switch]$NoVga, [string]$Screenshot = '', [switch]$UsbDisk, [switch]$Production,
     [ValidateSet('Any', 'Displayed', 'Unavailable')][string]$Framebuffer = 'Any')
 . "$PSScriptRoot/../scripts/Common.ps1"
+if ($Production -and ($PanicTest -or $Test -ne 'Normal')) { throw 'Production smoke supports only the normal non-fault image.' }
 $image = "$script:Build/seyrix.iso"
 if ($UsbDisk) { $image = "$script:Build/seyrix-usb.img" }
 if (!(Test-Path -LiteralPath $image)) { throw "Create the boot image before testing: $image" }
@@ -49,6 +50,7 @@ if ($UsbDisk) {
 $process = Start-Process -FilePath $qemu -ArgumentList $arguments -PassThru -WindowStyle Hidden `
     -RedirectStandardError $stderr -RedirectStandardOutput $stdout
 $expected = "Entering kernel idle loop.`n"
+if ($Production) { $expected = "Type 'help' for available commands.`n`n$ " }
 if ($PanicTest) { $expected = "SEYRIX PANIC: Phase 0 panic self-test`n" }
 $faults = @{
     Divide = @('Divide error', '0000000000000000', '0000000000000000')
@@ -120,9 +122,11 @@ try {
             'GDT initialized.', 'TSS initialized.', 'IDT initialized.', 'Exception handlers installed.')
         if ($Test -notin @('MissingResponse', 'MalformedResponse')) {
             $stages += @('Memory map validated.', 'Physical memory manager initialized.', 'Paging initialized.',
-                'Kernel stack protection initialized.',
-                'PASS: PMM allocation/free, isolation, reservations, invalid/double free.',
-                'PASS: VMM map/unmap/query, alias access, remap, permissions, guard absent.')
+                'Kernel stack protection initialized.')
+            if (!$Production) {
+                $stages += @('PASS: PMM allocation/free, isolation, reservations, invalid/double free.',
+                    'PASS: VMM map/unmap/query, alias access, remap, permissions, guard absent.')
+            }
         }
         $position = 0
         foreach ($stage in $stages) {
@@ -183,6 +187,16 @@ try {
     if ($state -notmatch 'HLT=1') { throw "CPU did not halt. See $registers" }
     if ($state -notmatch '(?:RFL|EFL)=([0-9a-fA-F]+)') { throw 'Missing CPU flags in QEMU response.' }
     $eflags = [Convert]::ToUInt64($Matches[1], 16)
+    if ($Production) {
+        if (!($eflags -band 0x200)) { throw 'IF disabled while the production shell is idle.' }
+        foreach ($stage in @('Seyrix Kernel', 'Architecture: x86_64', 'Kernel initialization started.',
+            'Phase 1 foundations initialized.', 'Interrupt controller initialized.', 'IRQ subsystem initialized.',
+            'Timer initialized.', 'Interrupts enabled.', 'Phase 2 complete.', 'Welcome to Seyrix')) {
+            if (!$output.Contains($stage)) { throw "Missing production boot stage: $stage" }
+        }
+        Write-Host 'PASS: production image reached the idle shell with interrupts enabled.'
+        return
+    }
     $runningTimer = !$PanicTest -and $Test -in @('Normal', 'Memory', 'Timer')
     if ($runningTimer) {
         if (!($eflags -band 0x200)) { throw 'IF disabled in final idle state.' }

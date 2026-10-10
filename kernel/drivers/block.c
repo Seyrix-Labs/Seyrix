@@ -1,7 +1,8 @@
 #include <seyrix/block.h>
+#include <seyrix/sync.h>
 static struct block_device devices[BLOCK_LIMIT];
 static uint64_t next_id = 1;
-#ifdef SEYRIX_PHYSICAL_WRITE
+#if defined(SEYRIX_PHYSICAL_WRITE) || defined(SEYRIX_PHYSICAL_ACCEPTANCE)
 static struct block_device *physical_write_target;
 #endif
 static bool equal(const char *a, const char *b)
@@ -49,7 +50,7 @@ static bool set_capabilities(struct block_device *d,bool writing,bool flushing)
 bool block_diagnostic_capabilities(struct block_device *d,bool writing,bool flushing)
 { return set_capabilities(d,writing,flushing); }
 #endif
-#ifndef SEYRIX_STORAGE_IDENTITY
+#if !defined(SEYRIX_STORAGE_IDENTITY) || defined(SEYRIX_PHYSICAL_ACCEPTANCE)
 static enum block_result child_write(void *context,uint64_t lba,uint32_t count,const void *buffer,size_t length)
 {
     struct block_device *d=context;
@@ -63,9 +64,31 @@ static enum block_result child_flush(void *context)
 bool block_set_writable(struct block_device *d,block_write_fn write,block_flush_fn flush)
 {
     if (!set_capabilities(d,write!=0,flush!=0)) { return false; }
-    d->write=write; d->flush=flush; return true;
+    d->write=write; d->flush=flush; d->durability=flush ? BLOCK_DURABILITY_FLUSH : BLOCK_DURABILITY_UNKNOWN; return true;
 }
 #endif
+bool block_set_durability(struct block_device *d,enum block_driver driver,enum block_durability durability,enum block_operation operation)
+{
+    if (!live(d) || d->parent || driver==BLOCK_DRIVER_UNKNOWN || (!d->writable && (durability!=BLOCK_DURABILITY_UNKNOWN || operation!=BLOCK_OP_NONE)) ||
+        (durability==BLOCK_DURABILITY_FLUSH && (!d->flushable || !d->flush || operation==BLOCK_OP_NONE)) ||
+        (durability!=BLOCK_DURABILITY_FLUSH && operation!=BLOCK_OP_NONE)) { return false; }
+    d->driver=driver; d->durability=durability; d->flush_operation=operation; return true;
+}
+void block_error_set(struct block_device *d,enum block_operation operation,enum block_result result,uint32_t native,uint32_t auxiliary,uint64_t timeout,const char *reason)
+{
+    if (!d) { return; } while (d->parent) { d=d->parent; }
+    if (live(d)) { d->error=(struct block_error){operation,result,native,auxiliary,timeout,reason}; }
+}
+bool block_sync_freeze(struct block_device *d)
+{
+    if (!live(d) || d->parent) { return false; }
+    irq_state f=arch_irq_save();
+    if (d->sync_frozen) { arch_irq_restore(f); return false; }
+    d->sync_frozen=true; bool ready=!d->outstanding_writes; arch_irq_restore(f); return ready;
+}
+void block_sync_thaw(struct block_device *d) { if (live(d) && !d->parent) { irq_state f=arch_irq_save(); d->sync_frozen=false; arch_irq_restore(f); } }
+bool block_is_dirty(const struct block_device *d) { return live(d) && !d->parent && d->write_generation!=d->durable_generation; }
+uint32_t block_outstanding_writes(const struct block_device *d) { return live(d) && !d->parent ? d->outstanding_writes : 0; }
 void block_offline(struct block_device *d)
 {
     if (!live(d)) { return; }
@@ -79,7 +102,7 @@ struct block_device *block_partition(struct block_device *parent,const char *nam
     if (!live(parent) || parent->offline || !count || first>=parent->blocks || count>parent->blocks-first) { return 0; }
     struct block_device *d=block_register(name,parent->sector_size,count,child_read,0);
     if (d) { d->context=d; d->parent=parent; d->first=first; d->readable=parent->readable;
-#ifndef SEYRIX_STORAGE_IDENTITY
+#if !defined(SEYRIX_STORAGE_IDENTITY) || defined(SEYRIX_PHYSICAL_ACCEPTANCE)
         d->writable=parent->writable; d->flushable=parent->flushable; d->write=child_write; d->flush=child_flush;
 #endif
     }
@@ -116,27 +139,47 @@ enum block_result block_read(struct block_device *d,uint64_t lba,uint32_t count,
     enum block_result r=block_validate(d,lba,count,buffer,length);
     return r!=BLOCK_OK ? r : (!d->readable ? BLOCK_UNSUPPORTED : d->read(d->context,lba,count,buffer,length));
 }
-#ifndef SEYRIX_STORAGE_IDENTITY
+#if !defined(SEYRIX_STORAGE_IDENTITY) || defined(SEYRIX_PHYSICAL_ACCEPTANCE)
 enum block_result block_write(struct block_device *d,uint64_t lba,uint32_t count,const void *buffer,size_t length)
 {
-#ifdef SEYRIX_PHYSICAL_WRITE
+#if defined(SEYRIX_PHYSICAL_WRITE) || defined(SEYRIX_PHYSICAL_ACCEPTANCE)
     if (!physical_write_target || d!=physical_write_target) { return BLOCK_UNSUPPORTED; }
     if (!count || lba<UINT64_C(468861000) || lba>UINT64_C(468861031) || count>UINT64_C(468861032)-lba) { return BLOCK_RANGE; }
 #endif
     enum block_result r=block_validate(d,lba,count,buffer,length);
-    return r!=BLOCK_OK ? r : (!d->writable || !d->write ? BLOCK_UNSUPPORTED : d->write(d->context,lba,count,buffer,length));
+    if (r!=BLOCK_OK) { return r; }
+    if (!d->writable || !d->write) { return BLOCK_UNSUPPORTED; }
+    struct block_device *root=d; uint64_t root_lba=lba;
+    while (root->parent) { if (root_lba>UINT64_MAX-root->first) { return BLOCK_RANGE; } root_lba+=root->first; root=root->parent; }
+    if (root_lba>=root->blocks || count>root->blocks-root_lba) { return BLOCK_RANGE; }
+    if (!root->writable || !root->write) { return BLOCK_UNSUPPORTED; }
+    irq_state f=arch_irq_save();
+    if (root->sync_frozen || root->outstanding_writes==UINT32_MAX) { arch_irq_restore(f); return BLOCK_BUSY; }
+    ++root->outstanding_writes; arch_irq_restore(f);
+    root->error=(struct block_error){0}; r=root->write(root->context,root_lba,count,buffer,length);
+    f=arch_irq_save();
+    if (r==BLOCK_OK || r==BLOCK_WRITE_UNKNOWN) { ++root->write_generation; if (!root->write_generation) { root->write_generation=1; root->durable_generation=0; } }
+    if (r==BLOCK_WRITE_UNKNOWN) { root->uncertain_write=true; }
+    --root->outstanding_writes;
+    if (r!=BLOCK_OK && root->error.result==BLOCK_OK) { root->error=(struct block_error){BLOCK_OP_WRITE,r,0,0,0,"block write failed"}; }
+    arch_irq_restore(f); return r;
 }
 enum block_result block_flush(struct block_device *d) {
-#ifdef SEYRIX_PHYSICAL_WRITE
+#if defined(SEYRIX_PHYSICAL_WRITE) || defined(SEYRIX_PHYSICAL_ACCEPTANCE)
     if (!physical_write_target || d!=physical_write_target) { return BLOCK_UNSUPPORTED; }
 #endif
     if (!live(d)) { return BLOCK_INVALID; }
+    while (d->parent) { d=d->parent; }
     if (d->offline) { return BLOCK_OFFLINE; }
-    return !d->flushable || !d->flush ? BLOCK_UNSUPPORTED : d->flush(d->context); }
+    if (!d->flushable || !d->flush) { return BLOCK_UNSUPPORTED; }
+    uint64_t generation=d->write_generation; d->error=(struct block_error){0}; enum block_result r=d->flush(d->context);
+    if (r==BLOCK_OK) { d->durable_generation=generation; }
+    if (r!=BLOCK_OK && d->error.result==BLOCK_OK) { d->error=(struct block_error){d->flush_operation ? d->flush_operation : BLOCK_OP_FLUSH,r,0,0,0,"flush failed"}; }
+    return r; }
 #endif
 uint32_t block_sector_size(const struct block_device *d) { return live(d) ? d->sector_size : 0; }
 uint64_t block_sector_count(const struct block_device *d) { return live(d) ? d->blocks : 0; }
-#ifdef SEYRIX_PHYSICAL_WRITE
+#if defined(SEYRIX_PHYSICAL_WRITE) || defined(SEYRIX_PHYSICAL_ACCEPTANCE)
 bool block_physical_authorize(struct block_device *d)
 {
     if (physical_write_target || !live(d) || d->parent || d->offline || !d->references || !d->writable || !d->flushable ||
@@ -144,4 +187,12 @@ bool block_physical_authorize(struct block_device *d)
     physical_write_target=d; return true;
 }
 void block_physical_disarm(void) { physical_write_target=0; }
+#ifdef SEYRIX_PHYSICAL_ACCEPTANCE
+bool block_acceptance_permitted(struct block_device *d,uint64_t lba,uint32_t count,bool flush)
+{
+    return physical_write_target && d==physical_write_target && live(d) && !d->offline &&
+        !d->parent && d->references && d->blocks==UINT64_C(468862128) && d->sector_size==512 &&
+        (flush || (count && lba>=UINT64_C(468861000) && lba<=UINT64_C(468861031) && count<=UINT64_C(468861032)-lba));
+}
+#endif
 #endif

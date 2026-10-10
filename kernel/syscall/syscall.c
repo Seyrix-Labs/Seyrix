@@ -11,10 +11,12 @@
 #include <seyrix/log.h>
 #include <stddef.h>
 #include <seyrix/tty.h>
+#include <seyrix/framebuffer.h>
 #include <seyrix/nvme.h>
 #include <seyrix/storage.h>
 #include <seyrix/ahci.h>
 #include <seyrix/vfs.h>
+#include <seyrix/power.h>
 static void sys_mount(struct syscall_frame *f,struct process *p)
 {
     if (!p->stdio) { f->rax=(uint64_t)-(int64_t)SEYRIX_ERR_BADF; return; }
@@ -89,8 +91,31 @@ int64_t native_syscall(struct syscall_frame *f, struct process *p);
 static void sys_tty(struct syscall_frame *f, struct process *p) { f->rax = (uint64_t)tty_syscall(f,p); }
 static void sys_native(struct syscall_frame *f, struct process *p) { f->rax = (uint64_t)native_syscall(f,p); }
 static void sys_file(struct syscall_frame *f, struct process *p) { f->rax = (uint64_t)file_syscall(f, p); }
+static bool console_test_busy,console_test_done;
+static uint64_t console_test_waiter;
+static void console_test_worker(void *argument)
+{
+    (void)argument; console_benchmark(); (void)arch_irq_save();
+    console_test_done=true; (void)thread_wake(console_test_waiter); thread_exit();
+}
+static void sys_console_bench(struct syscall_frame *f, struct process *p)
+{
+    if (!p->stdio) { f->rax=(uint64_t)-(int64_t)SEYRIX_ERR_BADF; return; }
+    if (console_test_busy) { f->rax=(uint64_t)-(int64_t)SEYRIX_ERR_BUSY; return; }
+    console_test_busy=true; console_test_done=false; console_test_waiter=thread_current_id();
+    if (!thread_create(console_test_worker,0)) { console_test_busy=false; f->rax=(uint64_t)-(int64_t)SEYRIX_ERR_NOMEM; return; }
+    while (!console_test_done) { arch_syscall_block(); }
+    thread_reap(); console_test_busy=false; f->rax=0;
+}
+static void sys_power(struct syscall_frame *f,struct process *p)
+{
+    if(!p->stdio){f->rax=(uint64_t)-(int64_t)SEYRIX_ERR_BADF;return;}
+    if(f->rdi==0){power_status();f->rax=0;return;}
+    if(f->rdi>3){f->rax=(uint64_t)-(int64_t)SEYRIX_ERR_INVAL;return;}
+    f->rax=(uint64_t)(int64_t)power_request(f->rdi==2,f->rdi==3);
+}
 static const struct { uint32_t version; size_t count; const syscall_handler *entries; } syscall_table = {
-    SEYRIX_ABI_VERSION, 15, (const syscall_handler[]){sys_exit, sys_write_debug, sys_getpid, sys_file, sys_file, sys_file, sys_file, sys_tty, sys_tty, sys_native, sys_native, sys_native, sys_native, sys_storage_info,sys_mount}
+    SEYRIX_ABI_VERSION, 17, (const syscall_handler[]){sys_exit, sys_write_debug, sys_getpid, sys_file, sys_file, sys_file, sys_file, sys_tty, sys_tty, sys_native, sys_native, sys_native, sys_native, sys_storage_info,sys_mount,sys_console_bench,sys_power}
 };
 void syscall_dispatch(struct syscall_frame *f)
 {

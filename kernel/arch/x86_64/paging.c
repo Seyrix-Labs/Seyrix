@@ -1,3 +1,4 @@
+#include <seyrix/boot_checkpoint.h>
 #include <seyrix/boot.h>
 #include <seyrix/cpu.h>
 #include <seyrix/log.h>
@@ -284,10 +285,12 @@ void vmm_init(void)
     cr4 &= ~(UINT64_C(1) << 7);
     __asm__ volatile ("mov %0, %%cr4" : : "r"(cr4) : "memory");
     framebuffer_probe_switching();
+    boot_checkpoint(BOOT_PAGING,BOOT_ENTER);
     __asm__ volatile ("mov %0, %%cr3" : : "r"(root) : "memory");
     active = true;
     framebuffer_probe_switched();
     framebuffer_owned();
+    boot_checkpoint(BOOT_PAGING,BOOT_DONE);
     uint64_t cr0;
     __asm__ volatile ("mov %%cr0, %0" : "=r"(cr0));
     cr0 |= UINT64_C(1) << 16;

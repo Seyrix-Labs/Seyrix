@@ -7,7 +7,7 @@ static void big(uint8_t *p,uint64_t v,unsigned int n) { while (n) { p[--n]=(uint
 struct mock {
     unsigned int stage, calls, resets, clears, commands, tur, fault_stage, ready_after, delays;
     enum usb_bulk_result fault;
-    bool injected, reset_fails, wrong_tag, phase, residue, malformed, short_data, fail_ready, absent, large, fourk, unsupported, malformed_sense, becoming_ready;
+    bool injected, reset_fails, wrong_tag, phase, residue, malformed, short_data, fail_ready, absent, large, fourk, unsupported, malformed_sense, becoming_ready, unsupported_sync;
     uint8_t cdb[16]; uint32_t tag, bytes;
 };
 static enum usb_bulk_result bulk(void *ctx,bool in,void *buffer,size_t length,size_t *actual)
@@ -34,7 +34,7 @@ static enum usb_bulk_result bulk(void *ctx,bool in,void *buffer,size_t length,si
         case 0x1a: p[0]=3; break;
         case 0xa3: p[1]=3; p[3]=10; break;
         case 0x12: p[0]=m->unsupported ? 5 : 0; p[1]=128; p[4]=31; break;
-        case 3: p[0]=m->malformed_sense ? 0 : 0x70; p[2]=m->absent || m->becoming_ready ? 2 : 6; p[7]=10; p[12]=m->absent ? 0x3a : m->becoming_ready ? 4 : 0x29; p[13]=m->becoming_ready ? 1 : 0; break;
+        case 3: p[0]=m->malformed_sense ? 0 : 0x70; p[2]=m->unsupported_sync ? 5 : m->absent || m->becoming_ready ? 2 : 6; p[7]=10; p[12]=m->unsupported_sync ? 0x20 : m->absent ? 0x3a : m->becoming_ready ? 4 : 0x29; p[13]=m->becoming_ready ? 1 : 0; break;
         case 0x25: big(p,m->large ? UINT32_MAX : 32767,4); big(p+4,m->fourk ? 4096 : 512,4); break;
         case 0x9e: big(p,UINT64_C(0x100000007),8); big(p+8,m->fourk ? 4096 : 512,4); break;
         case 0x28: case 0x88: for (size_t i=0;i<length;++i) { p[i]=(uint8_t)i; } break;
@@ -44,7 +44,7 @@ static enum usb_bulk_result bulk(void *ctx,bool in,void *buffer,size_t length,si
     }
     if (length!=13) { return USB_BULK_IO; }
     memset(p,0,13); le(p,m->malformed ? 0 : 0x53425355); le(p+4,m->tag+(m->wrong_tag ? 1 : 0));
-    le(p+8,m->residue ? 1 : 0); p[12]=m->phase ? 2 : (!m->cdb[0] && m->fail_ready && (!m->ready_after || m->tur<=m->ready_after) ? 1 : 0);
+    le(p+8,m->residue ? 1 : 0); p[12]=m->phase ? 2 : (m->cdb[0]==0x35&&m->unsupported_sync) ? 1 : (!m->cdb[0] && m->fail_ready && (!m->ready_after || m->tur<=m->ready_after) ? 1 : 0);
     *actual=13; m->stage=0; return USB_BULK_OK;
 }
 static bool clear(void *ctx,bool in) { struct mock *m=ctx; if (!in) { return false; } ++m->clears; return true; }
@@ -137,6 +137,7 @@ __declspec(dllexport) int validate_usb_storage(void)
     }
     m=(struct mock){.wrong_tag=true,.reset_fails=true}; b=bot(&m); CHECK(usb_bot_command(&b,inquiry,6,data,36)==USB_SCSI_TRANSPORT && !b.online);
     m=(struct mock){0}; b=bot(&m); b.tag=UINT32_MAX; CHECK(usb_bot_command(&b,inquiry,6,data,36)==USB_SCSI_TRANSPORT && !m.calls);
+    m=(struct mock){.unsupported_sync=true};b=bot(&m);CHECK(usb_scsi_sync_cache(&b)==BLOCK_UNSUPPORTED&&b.online&&b.sense.key==5&&b.sense.asc==0x20&&m.commands==2);
     return 0;
 }
 

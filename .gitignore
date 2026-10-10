@@ -1,5 +1,25 @@
 /build/
 /tools/limine/
-/docs/*
-!/docs/phase7c3-virtio-block-report.md
-/scripts/
+/.tmp/
+*.log
+*.tmp
+*.temp
+*.bak
+*.dmp
+*.ppm
+*.qcow2
+*.iso
+*.img
+*.obj
+*.o
+*.dll
+*.lib
+*.pyc
+__pycache__/
+.idea/
+.vs/
+.vscode/
+
+# Phase 7D evidence is intentionally kept under build/ locally. The canonical
+# package is protected by scripts/Clean-Build.ps1; generated output stays
+# untracked so large images and machine-specific logs cannot be committed.
