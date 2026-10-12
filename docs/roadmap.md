@@ -157,5 +157,15 @@ recovery and sampled framebuffer evidence. See [audit](phase8f-graphics-input-au
 Physical graphics/mouse portability is unverified. Phase 8G is **COMPLETE** within its single-vCPU QEMU scope: explicit spawn
 capability inheritance, bounded IPC and native/security/lifecycle/regression
 acceptance passed (see [report](phase8g-report.md) and
-[acceptance](phase8g-final-acceptance.md)). Phase 8H and Phase 9A remain unstarted; compositor, window manager,
-Aero and Chroma remain deferred.
+[acceptance](phase8g-final-acceptance.md)). Phase 8H is **PENDING**: independent
+baseline preparation is recorded, while the Deep Security Scan is **BLOCKED**
+before starting because its parent lacks a managed filesystem permission profile.
+See [baseline](phase8h-baseline.md), [permission handoff](phase8h-security-audit.md),
+[invariants](phase8h-invariants.md), and [coverage plan](phase8h-test-coverage.md).
+Existing baseline test results do not satisfy the blocked audit or Phase 8H
+acceptance. Nine initial host runners and the full configured Phase 8G chain
+passed in an isolated source copy, including 64/128/256 MiB recovery checks;
+selected NVMe/AHCI reads, SXFS persistence/live interruption recovery and ordinary
+virtual write refusal also passed in a separate copy. See
+[baseline results](phase8h-stress-report.md). Phase 9A remains unstarted;
+compositor, window manager, Aero and Chroma remain deferred.
