@@ -3,7 +3,6 @@
 .macro ISR number
 .type exception_stub_\number, @function
 exception_stub_\number:
-    /* #DF, #TS, #NP, #SS, #GP, #PF, #AC, #CP, #VC and #SX push errors. */
     .if (\number != 8) && (\number != 10) && (\number != 11) && (\number != 12) && (\number != 13) && (\number != 14) && (\number != 17) && (\number != 21) && (\number != 29) && (\number != 30)
         pushq $0
     .endif
