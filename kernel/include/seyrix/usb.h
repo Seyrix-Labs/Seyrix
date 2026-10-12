@@ -14,8 +14,13 @@ struct usb_keyboard_interface { uint8_t configuration, interface, endpoint, inte
 bool usb_device_descriptor(const uint8_t *data, size_t size, unsigned int speed, uint16_t *packet);
 bool usb_configuration(const uint8_t *data, size_t size, unsigned int desired_class, struct usb_keyboard_interface *interface);
 bool usb_keyboard_configuration(const uint8_t *data, size_t size, struct usb_keyboard_interface *interface);
+bool usb_mouse_configuration(const uint8_t *, size_t, struct usb_keyboard_interface *);
+bool hid_mouse_report(const uint8_t *, size_t, int8_t *, int8_t *, uint8_t *);
+typedef void (*hid_key_emit)(uint8_t, bool, void *);
 typedef void (*hid_emit)(char c, void *context);
-struct hid_keyboard { uint8_t previous[6]; };
+struct hid_keyboard { uint8_t previous[7]; };
+bool hid_keyboard_events(struct hid_keyboard *, const uint8_t *, size_t, hid_emit, hid_key_emit, void *);
+
 bool hid_keyboard_report(struct hid_keyboard *keyboard, const uint8_t *report, size_t size, hid_emit emit, void *context);
 /* Returns whether any xHCI was discovered, even if bring-up failed. */
 bool usb_init(void);

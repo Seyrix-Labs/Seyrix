@@ -10,6 +10,7 @@
  * device-aperture QEMU tests. Host stubs never execute privileged I/O. */
 #include "../kernel/drivers/framebuffer.c"
 struct boot_info boot_info;
+bool graphics_active(void) { return graphics_mode; }
 irq_state arch_irq_save(void) { return 0; }
 void arch_irq_restore(irq_state s) { (void)s; }
 void arch_disable_interrupts(void) { }
@@ -130,5 +131,48 @@ __declspec(dllexport) int console_host_concurrent_check(void)
         uint64_t line=console.current-400+i;
         for(unsigned int c=0;c<8;++c) { CHECK(console.lines[(line%console.capacity)*8+c].character==expected[c]); }
     }
+    return 0;
+}
+
+__declspec(dllexport) int console_host_graphics(void)
+{
+    struct limine_framebuffer saved=screen;
+    uint64_t saved_length=length;
+    uint32_t tile[16];for(unsigned int i=0;i<16;++i) {tile[i]=0xff0000;}
+    for(unsigned int format=0;format<3;++format) {
+        unsigned int bpp=16+format*8,pitch=16*(bpp/8)+7;
+        for(size_t i=0;i<sizeof(aperture);++i) {aperture[i]=0x5a;}
+        screen=(struct limine_framebuffer){.width=16,.height=16,.pitch=pitch,.bpp=bpp,
+            .red_mask_size=bpp==16 ? 5 : 8,.red_mask_shift=bpp==16 ? 11 : 16,
+            .green_mask_size=bpp==16 ? 6 : 8,.green_mask_shift=bpp==16 ? 5 : 8,
+            .blue_mask_size=bpp==16 ? 5 : 8,.blue_mask_shift=0};
+        pixels=aperture+16;length=pitch*16;owned_mapping=true;console_initialized=false;
+        console.lines=host_cells;console.storage_cells=CONSOLE_LINES*CONSOLE_COLUMNS;displayed=host_view;
+        struct gfx_display display;CHECK(framebuffer_graphics_info(&display) && display.width==16 && display.height==16);
+        framebuffer_graphics_mode(true);framebuffer_console_write("X",1);
+        for(size_t i=0;i<sizeof(aperture);++i) {CHECK(aperture[i]==0x5a);}
+        framebuffer_graphics_present(tile,4,4,-2,-2);
+        uint32_t packed=fb_pack(&screen,255,0,0);
+        for(unsigned int y=0;y<16;++y) {
+            for(unsigned int x=0;x<16;++x) {
+                for(unsigned int byte=0;byte<bpp/8;++byte) {
+                    uint8_t expected=x<2 && y<2 ? (uint8_t)(packed>>(8*byte)) : 0x5a;
+                    CHECK(aperture[16+y*pitch+x*(bpp/8)+byte]==expected);
+                }
+            }
+            for(unsigned int x=16*(bpp/8);x<pitch;++x) {CHECK(aperture[16+y*pitch+x]==0x5a);}
+        }
+        framebuffer_graphics_present(tile,4,4,INT32_MIN,INT32_MAX);
+        CHECK(aperture[16]==(uint8_t)packed);
+        framebuffer_graphics_mode(false);CHECK(!graphics_mode && display_valid[0]);
+        CHECK(console_model_cell(&console,0,0).character=='X');
+        uint32_t white=fb_pack(&screen,230,230,230);
+        for(unsigned int byte=0;byte<bpp/8;++byte) {CHECK(aperture[16+byte]==(uint8_t)(white>>(8*byte)));}
+        for(unsigned int y=0;y<16;++y) {
+            for(unsigned int x=16*(bpp/8);x<pitch;++x) {CHECK(aperture[16+y*pitch+x]==0x5a);}
+        }
+        for(unsigned int i=0;i<16;++i) {CHECK(aperture[i]==0x5a && aperture[16+pitch*16+i]==0x5a);}
+    }
+    screen=saved;length=saved_length;console_initialized=false;framebuffer_console_clear();
     return 0;
 }

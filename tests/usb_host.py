@@ -23,3 +23,13 @@ line = library.validate_xhci_storage()
 if line:
     raise SystemExit(f'xHCI storage production adapter validation failed at xhci_topology_host.c:{line}')
 print('PASS: production xHCI storage bounce/split/partition reads, busy serialization, retained mount/root removal, disconnect, timeout quarantine, reset order and partial initialization cleanup.')
+
+line=library.validate_mouse()
+if line:
+    raise SystemExit(f'USB boot mouse parser validation failed at usb_host.c:{line}')
+print('PASS: production USB boot mouse selection, minimum packet, protocol and truncated/malformed descriptor rejection.')
+
+line=library.validate_xhci_mouse()
+if line:
+    raise SystemExit(f'xHCI boot mouse transport validation failed at xhci_topology_host.c:{line}')
+print('PASS: production xHCI mouse enumeration, endpoint-sized TDs, 3/4/8-byte boot reports, signed movement, buttons, malformed/short/residual reports, singleton rejection and DMA retirement/reuse.')

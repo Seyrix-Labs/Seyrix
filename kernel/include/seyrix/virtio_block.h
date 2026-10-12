@@ -14,4 +14,7 @@ void virtio_block_init(void);
 void virtio_block_tick(void);
 struct shutdown_result virtio_block_shutdown(void);
 void virtio_block_report(void);
+#ifdef SEYRIX_PHASE8A
+bool virtio_block_sxfs_identity(struct block_device *);
+#endif
 #endif

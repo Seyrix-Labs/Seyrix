@@ -174,7 +174,7 @@ static int64_t read_node(const struct vnode *node,uint64_t offset,void *buffer,s
 struct directory_request { const struct vnode *node; uint64_t offset; struct seyrix_dirent *entry; };
 static int64_t directory_work(void *argument) { struct directory_request *r=argument; return directory((uint32_t)(uintptr_t)r->node->data,r->offset,0,r->entry,0); }
 static int enumerate(const struct vnode *node,uint64_t offset,struct seyrix_dirent *out) { struct directory_request r={node,offset,out}; return (int)vfs_io(directory_work,&r); }
-static const struct filesystem driver={lookup,read_node,enumerate};
+static const struct filesystem driver={.lookup=lookup,.read=read_node,.readdir=enumerate};
 int fat32_prepare(struct block_device *d,const struct filesystem **out)
 {
     if (!d || !out || vol.mounted) { return -SEYRIX_ERR_INVAL; }

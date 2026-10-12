@@ -24,7 +24,8 @@ struct thread {
 static struct thread threads[LIMIT];
 static unsigned int current, quantum;
 static uint64_t next_id = 1, switches, preemptions, yields, halts;
-static bool initialized, preemptive, pending;
+static bool initialized, preemptive, pending, event_pending;
+static uint64_t event_target;
 static uint64_t idle_deadline, user_switches, kernel_switches, space_switches;
 static void check(void)
 {
@@ -53,6 +54,14 @@ static void schedule(enum thread_state state, bool timer)
     current = next;
     threads[next].state = RUNNING;
     quantum = 0; pending = false;
+    /* Keep the request through intervening READY peers. They still receive
+     * one PIT tick and retain round-robin order. Clear on execution/cancel. */
+    bool target_ready=false;
+    for(unsigned int i=0;i<LIMIT;++i) {
+        if(threads[i].id==event_target && threads[i].state==READY) { target_ready=true; break; }
+    }
+    event_pending=event_pending && target_ready;
+    if(!event_pending) { event_target=0; }
     if (old != next) {
         ++switches;
         if (timer) { ++preemptions; }
@@ -184,6 +193,21 @@ bool thread_wake(uint64_t id)
     }
     arch_irq_restore(flags); return ok;
 }
+bool thread_wake_event(uint64_t id)
+{
+    irq_state flags = arch_irq_save();
+    bool ok = thread_wake(id);
+    /* Request a normal round-robin decision at IRQ return, never switch in
+     * a device callback or while its locks are held. Every non-idle slice
+     * gets at least one delivered PIT tick; repeated reports cannot force
+     * zero-length slices or promote one consumer ahead of READY peers. */
+    if (ok && initialized && preemptive) {
+        event_pending = true;
+        event_target = id;
+        if (quantum >= 1) { pending = true; }
+    }
+    arch_irq_restore(flags); return ok;
+}
 _Noreturn void thread_exit(void)
 {
     (void)arch_irq_save();
@@ -207,7 +231,7 @@ void preempt_enable(void)
 void scheduler_tick(void)
 {
     if (idle_deadline && kernel_ticks() >= idle_deadline) { idle_deadline = 0; (void)thread_wake(1); }
-    if (initialized && preemptive && ++quantum >= 4) { pending = true; }
+    if (initialized && preemptive && (++quantum >= 4 || event_pending)) { pending = true; }
 }
 void scheduler_irq_return(void)
 {
@@ -294,11 +318,13 @@ void scheduler_self_test(void)
 
 static void unused_user_entry(void *arg) { (void)arg; kernel_panic("User entered kernel trampoline"); }
 uint64_t thread_create_user(struct process *p, uint64_t rip)
+{ return thread_create_user_args(p, rip, 0); }
+uint64_t thread_create_user_args(struct process *p, uint64_t rip, const struct process_args *args)
 {
     irq_state flags = arch_irq_save(); uint64_t id = 0, top;
     struct page_mapping entry_mapping;
     if (p && p->pid && !p->terminated && vmm_user_query(p->cr3, rip, &entry_mapping) && entry_mapping.executable &&
-        p->members < PROCESS_THREADS && process_stack(p, &top)) {
+        p->members < PROCESS_THREADS && process_stack(p, &top) && process_startup(p, &top, args)) {
         id = thread_create(unused_user_entry, 0);
         if (id) {
             for (unsigned int i = 2; i < LIMIT; ++i) {
@@ -315,6 +341,7 @@ struct process *thread_current_process(void) { return threads[current].process; 
 void thread_cancel_process(struct process *p)
 {
     if (arch_irq_enabled()) { kernel_panic("Cancellation requires IF clear"); }
+    if(p && p->io_references) { p->termination_pending=true; return; }
     for (unsigned int i = 2; i < LIMIT; ++i) {
         if (threads[i].process == p && i != current) { threads[i].state = TERMINATED; }
     }

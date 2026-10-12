@@ -1,3 +1,4 @@
+param([switch]$Phase8A, [switch]$Phase8E,[switch]$Phase8F,[switch]$Phase8G)
 . "$PSScriptRoot/Common.ps1"
 $entries = @(
     @{Path='/bin'; Type=1; Data=[byte[]]@()},
@@ -8,6 +9,20 @@ foreach ($app in @('hello','filetest','fatfiletest','sh','abihello','ttytest','t
     $path = "$script:Build/$app.elf"
     if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing required executable: $path" }
     $entries += @{Path="/bin/$app"; Type=0; Data=[IO.File]::ReadAllBytes($path)}
+}
+if ($Phase8A) { $entries+=@{Path='/bin/sxfstest';Type=0;Data=[IO.File]::ReadAllBytes("$script:Build/sxfstest.elf")} }
+if ($Phase8F) { $entries += @{Path='/bin/graphicsdemo';Type=0;Data=[IO.File]::ReadAllBytes("$script:Build/graphicsdemo.elf")} }
+if ($Phase8G) {
+    $entries += @{Path='/bin/ipcbad';Type=0;Data=[Text.Encoding]::ASCII.GetBytes('invalid ELF')}
+    foreach ($app in @('ipcserver','ipcclient')) {
+        $entries += @{Path="/bin/$app";Type=0;Data=[IO.File]::ReadAllBytes("$script:Build/$app.elf")}
+    }
+}
+if ($Phase8E) {
+    $native = [IO.File]::ReadAllBytes("$script:Build/nativehello.elf")
+    $entries += @{Path='/bin/nativehello';Type=0;Data=$native}
+    $entries += @{Path='/bin/badelf';Type=0;Data=[Text.Encoding]::ASCII.GetBytes('invalid ELF')}
+    $entries += @{Path='/test/noexec';Type=0;Data=$native}
 }
 $entries += @{Path='/etc/seyrix-release'; Type=0; Data=[Text.Encoding]::ASCII.GetBytes("Seyrix Phase 5B`n")}
 $entries += @{Path='/test/readme.txt'; Type=0; Data=[Text.Encoding]::ASCII.GetBytes("Read-only native file I/O works.`n")}

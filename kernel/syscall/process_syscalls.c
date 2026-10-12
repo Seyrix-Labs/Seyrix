@@ -4,8 +4,11 @@
 #include <seyrix/elf.h>
 #include <seyrix/usercopy.h>
 #include <seyrix/scheduler.h>
+#include <seyrix/sync.h>
 int64_t native_syscall(struct syscall_frame *f, struct process *p)
 {
+    bool inherit = f->rax == SEYRIX_SYS_SPAWN_IPC;
+    if (inherit && !ipc_owned(p,f->r10)) { return -SEYRIX_ERR_BADF; }
     if (f->rax == SEYRIX_SYS_WAIT) { return process_wait(f->rdi); }
     if (f->rax == SEYRIX_SYS_READDIR) {
         struct file *file = fd_get(p,f->rdi); struct seyrix_dirent entry;
@@ -27,14 +30,45 @@ int64_t native_syscall(struct syscall_frame *f, struct process *p)
         }
         return -SEYRIX_ERR_MFILE;
     }
+    struct process_args args = {0};
+    if (f->rsi > SEYRIX_ARG_MAX) { return -SEYRIX_ERR_2BIG; }
+    args.count = (unsigned int)f->rsi;
+    for (unsigned int i = 0; i < args.count; ++i) {
+        uint64_t pointer;
+        if (f->rdx > UINT64_MAX - i * sizeof(pointer) ||
+            !usercopy_from(&pointer, f->rdx + i * sizeof(pointer), sizeof(pointer))) { return -SEYRIX_ERR_FAULT; }
+        args.offset[i] = args.bytes;
+        for (;;) {
+            if (args.bytes == SEYRIX_ARG_BYTES) { return -SEYRIX_ERR_2BIG; }
+            char c;
+            if (!usercopy_from(&c, pointer, 1)) { return -SEYRIX_ERR_FAULT; }
+            args.text[args.bytes++] = c;
+            if (!c) { break; }
+            if (pointer == UINT64_MAX) { return -SEYRIX_ERR_FAULT; }
+            ++pointer;
+        }
+    }
     struct file *file = 0; int error = vfs_open(path,&file);
     if (error) { return error; }
+    if (file->node->fs->executable && !file->node->fs->executable(file->node)) {
+        vfs_close(file); return -SEYRIX_ERR_ACCESS;
+    }
     struct process *child = process_create(); uint64_t entry;
     if (!child) { vfs_close(file); return -SEYRIX_ERR_NOMEM; }
     bool loaded = elf_load_file(child,file,&entry); vfs_close(file);
-    if (!loaded || !thread_create_user(child,entry)) {
-        process_terminate(child); thread_reap(); process_reap(); return loaded ? -SEYRIX_ERR_NOMEM : -SEYRIX_ERR_NOEXEC;
+    if (p->termination_pending || p->terminated) { loaded = false; }
+    irq_state flags = arch_irq_save();
+    bool authorized = !inherit || ipc_owned(p,f->r10);
+    uint64_t thread = loaded && authorized ? thread_create_user_args(child,entry,&args) : 0;
+    if (thread && inherit && !ipc_move(p,child,f->r10)) {
+        process_terminate(child); thread = 0;
     }
-    child->parent_pid = p->pid;
-    return (int64_t)child->pid;
+    if (thread) { child->parent_pid = p->pid; }
+    uint64_t pid = child->pid;
+    arch_irq_restore(flags);
+    if (!loaded || !thread) {
+        process_terminate(child); thread_reap(); process_reap();
+        return !authorized ? -SEYRIX_ERR_BADF : loaded ? -SEYRIX_ERR_NOMEM : -SEYRIX_ERR_NOEXEC;
+    }
+    return (int64_t)pid;
 }

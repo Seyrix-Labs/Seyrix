@@ -28,11 +28,14 @@ static void topology_worker(void *argument)
 {
     (void)argument;
     topology_worker_id = thread_current_id(); /* also valid if preempted before creator returns */
+    unsigned int diagnostic_ticks=0;
     for (;;) {
         for (unsigned int i = 0; i < controller_count; ++i) {
             struct xhci_controller *c = &controllers[i];
             if (c->topology_ready && !c->failed) { xhci_topology_service(c); }
+            if (diagnostic_ticks==20 && c->topology_ready) { xhci_mouse_diagnostics(c); }
         }
+        diagnostic_ticks=diagnostic_ticks==20 ? 0 : diagnostic_ticks+1;
         xhci_delay(25); /* 250ms sleeping poll fallback; keyboard worker remains independent. */
     }
 }
@@ -562,7 +565,7 @@ struct shutdown_result xhci_shutdown(void)
         struct xhci_controller *c=&controllers[i]; result.identity=i;
         c->stopping=true;c->topology_ready=false;
         for (unsigned int j=0;j<XHCI_DEVICES;++j) {
-            c->devices[j].active=false;
+            c->devices[j].active=false; xhci_input_disconnect(&c->devices[j]);
             if (c->devices[j].storage) { c->devices[j].bot.online=false; }
         }
         if (!c->published || !c->capabilities_valid) {
@@ -591,15 +594,15 @@ void xhci_stats(void)
 {
     for (unsigned int i = 0; i < controller_count; ++i) {
         struct xhci_controller *c = &controllers[i];
-        unsigned int active = 0, hubs = 0, keyboards = 0, storage = 0, quarantined = 0;
+        unsigned int active = 0, hubs = 0, keyboards = 0, mice=0, storage = 0, quarantined = 0;
         for (unsigned int j = 0; j < XHCI_DEVICES; ++j) {
             struct xhci_device *d = &c->devices[j];
-            if (d->active) { ++active; if (d->hub) { ++hubs; } else if (d->storage) { ++storage; } else { ++keyboards; } }
+            if (d->active) { ++active; if (d->hub) { ++hubs; } else if (d->storage) { ++storage; } else if (d->mouse) { ++mice; } else { ++keyboards; } }
             if (d->quarantined) { ++quarantined; }
         }
         log_hex("Phase6B4 active USB devices: ",active); log_hex("Phase6B4 active USB hubs: ",hubs);
         log_hex("Phase6B4 active USB keyboards: ",keyboards); log_hex("Phase6B4 quarantined USB devices: ",quarantined);
-        log_hex("Phase7C2 active USB storage: ",storage);
+        log_hex("Phase7C2 active USB storage: ",storage); log_hex("Phase8F active USB mice: ",mice);
         log_hex("Phase6A xHCI ISR calls: ",c->isr_calls); log_hex("Phase6A polled events: ",c->poll_events);
         log_hex("Phase6A USB IRQs: ",c->interrupts); log_hex("Phase6A HID reports: ",c->reports);
         log_hex("Phase6A unexpected events: ",c->unexpected); log_hex("Phase6A USB errors: ",c->errors);

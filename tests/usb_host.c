@@ -59,3 +59,18 @@ __declspec(dllexport) int validate_usb(void)
     hc[21] = 2; CHECK(usb_configuration(hc,sizeof(hc),9,&k) && !k.endpoint);
     return 0;
 }
+
+__declspec(dllexport) int validate_mouse(void)
+{
+    uint8_t c[]={9,2,25,0,1,1,0,128,50,9,4,0,0,1,3,1,2,0,7,5,0x81,3,3,0,10};
+    struct usb_keyboard_interface interface;
+    CHECK(usb_mouse_configuration(c,sizeof(c),&interface) && interface.endpoint==0x81 && interface.packet==3);
+    CHECK(!usb_keyboard_configuration(c,sizeof(c),&interface));
+    for(size_t n=0;n<sizeof(c);++n) {CHECK(!usb_mouse_configuration(c,n,&interface));}
+    c[22]=2;CHECK(!usb_mouse_configuration(c,sizeof(c),&interface));c[22]=3;
+    c[16]=1;CHECK(usb_mouse_configuration(c,sizeof(c),&interface) && !interface.endpoint);c[16]=2;
+    c[15]=0;CHECK(usb_mouse_configuration(c,sizeof(c),&interface) && !interface.endpoint);c[15]=1;
+    c[21]=2;CHECK(usb_mouse_configuration(c,sizeof(c),&interface) && !interface.endpoint);c[21]=3;
+    c[18]=0;CHECK(!usb_mouse_configuration(c,sizeof(c),&interface));
+    return 0;
+}

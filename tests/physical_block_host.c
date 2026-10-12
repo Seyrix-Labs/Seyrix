@@ -1,4 +1,11 @@
 #include <seyrix/block.h>
+#include <seyrix/sync.h>
+/* Single-threaded host fixture: model the IRQ critical sections used by the
+ * production block synchronization layer without privileged instructions. */
+static bool interrupts_enabled=true;
+irq_state arch_irq_save(void)
+{ irq_state f=interrupts_enabled ? 0x200 : 0; interrupts_enabled=false; return f; }
+void arch_irq_restore(irq_state f) { interrupts_enabled=(f&0x200)!=0; }
 #define CHECK(x) do { if (!(x)) { return __LINE__; } } while (0)
 static unsigned int writes,flushes;
 static enum block_result read_stub(void *c,uint64_t l,uint32_t n,void *b,size_t z)

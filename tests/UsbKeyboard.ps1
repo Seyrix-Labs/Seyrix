@@ -1,5 +1,6 @@
 param([switch]$DualController, [switch]$IntxShared, [ValidateRange(0,2)][int]$BridgeDepth=0, [string]$RoutingFixture='', [switch]$PollExpected, [ValidateSet('INTx','MSI','MSIX','Both')][string]$IrqMode='INTx', [int]$MemoryMiB=128, [switch]$Uefi, [switch]$Trace, [switch]$UsbDisk,
-    [ValidateSet(1,2)][int]$UsbVersion=2, [ValidateRange(0,2)][int]$HubDepth=0, [switch]$TwoKeyboards, [switch]$KeyboardOnSecond, [switch]$Hotplug, [switch]$ConnectAfterBoot, [switch]$HubHotplug)
+    [ValidateSet(1,2)][int]$UsbVersion=2, [ValidateRange(0,2)][int]$HubDepth=0, [switch]$TwoKeyboards, [switch]$KeyboardOnSecond, [switch]$Hotplug, [switch]$ConnectAfterBoot, [switch]$HubHotplug,
+    [ValidatePattern('^[a-z0-9-]*$')][string]$EvidenceSuffix='')
 . "$PSScriptRoot/../scripts/Common.ps1"
 $tag=[string]$MemoryMiB
 if ($IrqMode -ne 'INTx') { $tag+='-'+$IrqMode }
@@ -17,6 +18,7 @@ if ($KeyboardOnSecond) { $tag+='-second' }
 if ($Hotplug) { $tag+='-hotplug' }
 if ($ConnectAfterBoot) { $tag+='-afterboot' }
 if ($HubHotplug) { $tag+='-hubhotplug' }
+if ($EvidenceSuffix) { $tag+="-$EvidenceSuffix" }
 $serial="$script:Build/phase6a-usb-$tag-serial.log"
 $qemuLog="$script:Build/phase6a-usb-$tag-qemu.log"
 if (Test-Path $serial) { Remove-Item -LiteralPath $serial -Force }

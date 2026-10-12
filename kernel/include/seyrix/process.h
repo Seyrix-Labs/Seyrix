@@ -3,27 +3,45 @@
 #include <seyrix/cpu.h>
 #include <stdbool.h>
 #include <seyrix/abi.h>
+#include <seyrix/ipc.h>
 struct file;
+struct process;
+struct process_args { unsigned int count, bytes; unsigned int offset[SEYRIX_ARG_MAX]; char text[SEYRIX_ARG_BYTES]; };
+bool process_startup(struct process *, uint64_t *top, const struct process_args *);
 #define PROCESS_THREADS 8u
-#define PROCESS_MAPS 128u
+#define PROCESS_MAPS 1024u
+#define PROCESS_REGIONS 32u
 #define USER_CODE UINT64_C(0x400000)
 #define USER_DATA UINT64_C(0x600000)
 #define USER_STACK UINT64_C(0x70000000)
 struct owned_mapping { uint64_t address, physical; };
+struct user_region { uint64_t address, length; bool writable; };
 struct process {
+    struct ipc_handle ipc[IPC_HANDLES];
+    uint64_t inherited_ipc;
     struct file *fds[SEYRIX_FD_LIMIT];
     uint64_t pid, cr3;
     int64_t exit_status;
-    bool terminated;
+    bool terminated, termination_pending;
+    unsigned int io_references;
     bool stdio;
     uint64_t parent_pid, waiter;
     unsigned int mappings, members, stacks;
     struct owned_mapping owned[PROCESS_MAPS];
+    unsigned int regions;
+    struct user_region region[PROCESS_REGIONS];
     uint64_t entries, fault_vector, fault_address, fault_error;
 };
 struct process *process_create(void);
 bool process_map(struct process *p, uint64_t address, bool writable, bool executable, const void *image, unsigned int size);
 bool process_stack(struct process *p, uint64_t *top);
+/* Whole-region eager anonymous NX mappings. No stack slots, splitting or aliases.
+ * Mutations serialize with IF clear and refuse outstanding worker I/O. */
+bool process_region_map(struct process *p, uint64_t address, uint64_t length, bool writable);
+bool process_region_unmap(struct process *p, uint64_t address, uint64_t length);
+bool process_region_protect(struct process *p, uint64_t address, uint64_t length, bool writable);
+void process_memory_test(void);
+void process_memory_usercopy_test(struct process *p);
 void process_terminate(struct process *p);
 void process_reap(void);
 int64_t process_wait(uint64_t pid);

@@ -49,7 +49,33 @@ Phase 7C.1 adds read-only AHCI/SATA controllers to the existing block/GPT/VFS
 stack, with IRQ completion, DMA ownership/quarantine, and BIOS/UEFI host/guest
 validation. Physical SATA acceptance remains pending. See
 [the AHCI report](phase7c1-ahci-report.md).
+Physical identity/GPT evidence was subsequently supplied; physical SATA write,
+flush/readback and reboot-persistence acceptance remain pending under Phase 7D.
 Desktop/windowing follows kernel/platform completion under a separately scoped phase.
+
+Phase 7D — writable block transports and isolated physical acceptance workflow
+implemented. Automated host/QEMU write/flush/readback, protected-device/range
+rejection, uncertain-completion containment and separate virtual reboot persistence
+are verified. The fixed disposable Patriot Burst profile requires fresh identity,
+both GPTs, scratch clearance and two manual confirmations. Physical write/flush/
+readback and physical reboot persistence remain **PENDING**; emulation cannot
+complete either gate. The legacy writer remains fenced. See
+[the final readiness review](phase7d-final-readiness-review.md) for current image,
+test evidence and manual procedure; older Phase 7D reports are historical evidence.
+
+Phase 7E — native power coordinator, storage synchronization, bounded controller
+quiescence and BIOS/UEFI reset/shutdown implemented and automatically verified.
+Physical reboot and shutdown were confirmed by the user, as recorded in the later
+Phase 7F report; the earlier Phase 7E PENDING statements predate that confirmation.
+UEFI runtime services/direct firmware setup and filesystem writeback remain
+unimplemented. See phase7e-report.md and phase7f-report.md.
+
+Phase 7F — boot instrumentation/stabilization and automated BIOS/UEFI, keyboard,
+shell and injected-fault coverage delivered. User-confirmed physical boot sequence:
+**PASS**, 20 consecutive boots (10 cold, 10 warm), no black screen observed.
+Per-cycle keyboard, `power status` and power-operation evidence remain unverified;
+the original intermittent blank-screen cause remains unresolved. This boot result
+does not establish physical Phase 7D storage acceptance. See phase7f-report.md.
 
 Phase 8 — planned: evidence-driven Wine feasibility and user-space port.
 
@@ -68,4 +94,68 @@ phase6b2-report.md, phase6b3-report.md and phase6b4-report.md for verification a
 limits. Broader Phase 6 subsystems remain deferred while kernel/platform storage
 completion proceeds in Phase 7A.
 
+Phase 8A — writable filesystem foundation: **COMPLETE for the bounded isolated
+QEMU subset**. SXFS supports explicit format/mount, files, directories,
+truncate/reclaim, flush and remount through kernel/VFS/native syscalls and shell.
+An exact VirtIO identity/geometry grant and exclusive root ownership protect
+disposable media. Host fault/metadata/handle tests, distinct-QEMU shutdown/boot
+persistence, VFS/scheduler/process/shell/FAT32/storage/power regressions and
+ordinary-kernel write rejection pass. The ordinary kernel excludes SXFS;
+physical scratch authorization remains unchanged. Limits are 15 non-root objects
+and 512 bytes per file; recovery repair and general production writable mounts
+remain outside this subset. See [final acceptance](phase8a-final-acceptance.md),
+[the design](phase8a-filesystem-design.md) and [the report](phase8a-report.md).
+Phase 8B — **COMPLETE for the bounded isolated QEMU scope**. SXFS v2 adds 1 MiB files, 511 non-root
+objects, a 16 MiB virtual profile, nested directories, dynamic sector allocation,
+zero extension, truncate/reclamation and recovery of the surviving committed bank.
+The existing VFS/native API and physical protection remain in force. Exact native
+data, separate-QEMU persistence/recovery, allocation/corruption/fault contracts,
+full Phase8A regressions and ordinary-kernel protection pass. V1 remains
+separately testable and is explicitly rejected by v2; no automatic migration.
+See [final acceptance](phase8b-final-acceptance.md), [the design](phase8b-filesystem-design.md)
+and [the report](phase8b-report.md). Broader desktop/network/package work remains
+unstarted.
 
+
+
+Phase 8C — **COMPLETE for the bounded isolated QEMU scope**. SXFS v3 uses
+incremental immutable radix metadata, sparse files and reconstructed ownership
+with changed-byte allocation deltas. Exact 64 MiB files, 4096 objects, sixteen
+directory levels and 256 MiB disposable geometry pass. Measured normal metadata
+writes are 5-10 sectors with two flushes. Host fault/corruption and full-volume
+recovery, native VFS/descriptor/usercopy/lifetime checks, distinct-QEMU
+persistence, three observed live commit-interruption stages, full Phase8A/8B
+regressions and ordinary-kernel protection pass. Existing 8A/8B artifacts were
+preserved before regression refresh. No physical writable mount, SMP or arbitrary
+power-loss safety is claimed. See [design](phase8c-filesystem-design.md),
+[report](phase8c-report.md) and [acceptance](phase8c-final-acceptance.md).
+Phase 8D — **COMPLETE for bounded single-vCPU QEMU acceptance**. Bounded eager
+anonymous regions extend existing process
+ownership, with whole-region protect/unmap, private table reclamation, allocation
+rollback, full-span usercopy validation and reserved-stack enforcement. No ABI
+change or new loader/GUI subsystem. See [audit](phase8d-memory-process-audit.md),
+[design](phase8d-design.md), [report](phase8d-report.md) and
+[acceptance](phase8d-final-acceptance.md). Broader desktop/network/
+Wine/package work remains unstarted.
+
+Phase 8E — **COMPLETE for bounded single-vCPU QEMU acceptance**. Independent
+native ELF64 ET_EXEC app builds, bounded argc/argv runtime startup, VFS launch,
+shell status/errors and explicit initramfs no-execute policy are implemented.
+Host validation and 64/128/256 MiB native QEMU matrix pass with exact recovery.
+See [audit](phase8e-executable-audit.md), [design](phase8e-design.md),
+[report](phase8e-report.md), [acceptance](phase8e-final-acceptance.md) and
+[application development](native-application-development.md).
+
+
+Phase 8F - **COMPLETE for bounded single-vCPU QEMU acceptance**. Exclusive display leases,
+bounded private software tiles, converted/clipped kernel presentation, ordered
+USB boot mouse/key events and a separately compiled Ring 3 graphics demo are
+implemented. The graphics QEMU matrix at 64/128/256 MiB passes with exact PMM
+recovery and sampled framebuffer evidence. See [audit](phase8f-graphics-input-audit.md),
+[design](phase8f-design.md), [report](phase8f-report.md),
+[acceptance](phase8f-final-acceptance.md) and [native API](native-graphics-api.md).
+Physical graphics/mouse portability is unverified. Phase 8G is **COMPLETE** within its single-vCPU QEMU scope: explicit spawn
+capability inheritance, bounded IPC and native/security/lifecycle/regression
+acceptance passed (see [report](phase8g-report.md) and
+[acceptance](phase8g-final-acceptance.md)). Phase 8H and Phase 9A remain unstarted; compositor, window manager,
+Aero and Chroma remain deferred.

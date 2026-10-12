@@ -1,6 +1,7 @@
 #include <seyrix/scheduler.h>
 #include <seyrix/time.h>
 #include <seyrix/process.h>
+#include <seyrix/graphics.h>
 #include <seyrix/fd.h>
 #include <seyrix/boot.h>
 #include <seyrix/vmm.h>
@@ -57,7 +58,7 @@ bool process_map(struct process *p, uint64_t address, bool writable, bool execut
     irq_state flags = arch_irq_save(); bool ok = false;
     bool stack_guard = address >= USER_STACK && address < USER_STACK + PROCESS_THREADS * UINT64_C(0x10000) &&
                        (address - USER_STACK) % UINT64_C(0x10000) != PAGE_SIZE;
-    if (!stack_guard && p && p->pid && !p->terminated && p->mappings < PROCESS_MAPS && size <= PAGE_SIZE && (!size || image)) {
+    if (!stack_guard && p && p->pid && !p->terminated && !p->termination_pending && !p->io_references && p->mappings < PROCESS_MAPS && size <= PAGE_SIZE && (!size || image)) {
         uint64_t physical = pmm_alloc_page();
         if (physical) {
             unsigned char *target = (unsigned char *)(boot_info.hhdm + physical);
@@ -80,9 +81,14 @@ void process_terminate(struct process *p)
 {
     if (!p || !p->pid) { kernel_panic("Invalid process termination"); }
     irq_state flags = arch_irq_save();
+    /* A disk worker may still use this process's blocked syscall stack and
+     * copied request. Defer teardown until the syscall has unwound its guards. */
+    ipc_cleanup(p);
+    if(p->io_references) { p->termination_pending=true; arch_irq_restore(flags); return; }
+    p->termination_pending=false;
     if (!p->terminated) {
         p->terminated = true; ++terminated; (void)thread_wake(p->waiter);
-        tty_cancel(p->pid);
+        graphics_cleanup(p->pid); tty_cancel(p->pid);
         for (unsigned int i = 0; i < LIMIT; ++i) {
             if (processes[i].parent_pid == p->pid) { processes[i].parent_pid = 0; processes[i].waiter = 0; }
         }
@@ -95,7 +101,7 @@ void process_reap(void)
     irq_state flags = arch_irq_save();
     for (unsigned int i = 0; i < LIMIT; ++i) {
         struct process *p = &processes[i];
-        if (!p->pid || p->parent_pid || !p->terminated || p->members || p->cr3 == vmm_active_root()) { continue; }
+        if (!p->pid || p->parent_pid || !p->terminated || p->members || p->io_references || p->cr3 == vmm_active_root()) { continue; }
         for (unsigned int m = 0; m < p->mappings; ++m) {
             if (!vmm_user_unmap(p->cr3, p->owned[m].address) || !pmm_free_page(p->owned[m].physical)) { kernel_panic("Process mapping reap"); }
         }
@@ -151,7 +157,15 @@ _Noreturn void process_fault(const struct exception_frame *f)
     ++faults; p->fault_vector = f->vector; p->fault_error = f->error;
     log_hex("Contained user fault vector: ", f->vector); log_hex("Contained user fault RIP: ", f->rip);
     log_hex("Contained user fault RAX: ", f->rax);
-    if (f->vector == 14) { __asm__ volatile ("mov %%cr2, %0" : "=r"(p->fault_address)); }
+    if (f->vector == 14) {
+        __asm__ volatile ("mov %%cr2, %0" : "=r"(p->fault_address));
+        log_text((f->error & 1) ? "Page fault: protection " : "Page fault: absent ");
+        log_text((f->error & 2) ? "write " : "read ");
+        log_text((f->error & 4) ? "user " : "supervisor ");
+        if (f->error & 8) { log_text("reserved-bit "); }
+        if (f->error & 16) { log_text("instruction-fetch "); }
+        log_text("\n");
+    }
     log_hex("Contained user fault PID: ", p->pid);
     log_hex("User fault address: ", p->fault_address); log_hex("User fault error: ", p->fault_error);
     process_terminate(p); thread_cancel_process(p); thread_exit();
@@ -210,6 +224,9 @@ static void fault_test(uint64_t address, unsigned int operation, uint64_t error,
     else { image[10] = 0xff; image[11] = 0xe7; image[12] = 0x90; }
     image[13] = 0x0f; image[14] = 0x0b;
     struct process *p = image_process(image, 15);
+    if (address == UINT64_C(0x21000000)) {
+        if (!process_region_map(p, address, PAGE_SIZE, false)) { kernel_panic("Anonymous fault setup"); }
+    }
     if (address == 0x900000 || address == 0x800000) {
         if (!process_map(p, address == 0x900000 ? 0x800000 : 0x900000, true, false, 0, 0)) { kernel_panic("Attacker private setup"); }
     }
@@ -227,6 +244,7 @@ static void mixed_kernel(void *arg)
 }
 void process_self_test(void)
 {
+    process_memory_test();
     /* Phase3 has populated the shared kernel stack subtree before roots are copied. */
     uint64_t baseline = pmm_free_count(), start = kernel_ticks(), previous = kernel_time_ns();
     irq_state test_flags = arch_irq_save();
@@ -235,6 +253,15 @@ void process_self_test(void)
     if (process_create()) { kernel_panic("PID exhaustion wrapped"); }
     next_pid = saved_pid;
     arch_irq_restore(test_flags);
+    struct process *held=process_create();
+    if(!held) { kernel_panic("I/O lifetime process setup"); }
+    held->io_references=1; process_terminate(held);
+    if(held->terminated || !held->termination_pending) { kernel_panic("I/O process teardown was not deferred"); }
+    process_reap();
+    if(!held->pid) { kernel_panic("I/O process was reaped while held"); }
+    held->io_references=0; process_terminate(held); process_reap();
+    if(held->pid || pmm_free_count()!=baseline) { kernel_panic("I/O lifetime deferred teardown leak"); }
+    log_text("PASS: Process termination deferred through outstanding filesystem I/O ownership.\n");
     struct process *cancelled = image_process(user_worker_start, (unsigned int)(user_worker_end - user_worker_start));
     scheduler_process_teardown_test(cancelled);
     if (process_map(cancelled, USER_DATA, true, false, 0, 0)) { kernel_panic("Map terminated process"); }
@@ -287,6 +314,8 @@ void process_self_test(void)
     fault_test(USER_DATA, 2, 21, "PASS: Phase4 user data NX.");
     fault_test(USER_STACK + PAGE_SIZE, 2, 21, "PASS: Phase4 user stack NX.");
     fault_test(USER_CODE, 1, 7, "PASS: Phase4 executable user code write rejected.");
+    fault_test(UINT64_C(0x21000000), 1, 7, "PASS: Phase8D anonymous read-only write fault contained.");
+    fault_test(UINT64_C(0x21000000), 2, 21, "PASS: Phase8D anonymous NX execution fault contained.");
     fault_test(USER_STACK + PAGE_SIZE, 3, 6, "PASS: Phase4 user stack lower guard.");
     fault_test(USER_STACK + 2 * PAGE_SIZE, 1, 6, "PASS: Phase4 user stack upper guard.");
     for (unsigned int n = 0; n < 100; ++n) {

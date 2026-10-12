@@ -26,6 +26,16 @@ RAX. The first table is version 1:
 | 4 | `SEYRIX_SYS_CLOSE` | arg0 descriptor; return zero |
 | 5 | `SEYRIX_SYS_READ` | arg0 descriptor, arg1 destination, arg2 requested byte length; return delivered bytes or zero at EOF |
 | 6 | `SEYRIX_SYS_SEEK` | arg0 descriptor, arg1 signed 64-bit offset, arg2 whence; return new absolute offset |
+| 7 | `SEYRIX_SYS_WRITE` | arg0 descriptor, arg1 source, arg2 byte length; return bytes written |
+| 11 | `SEYRIX_SYS_SPAWN` | arg0 absolute executable path, arg1 argc, arg2 user argv pointer vector; return child PID |
+| 12 | `SEYRIX_SYS_WAIT` | arg0 owned child PID; return signed exit status |
+
+Phase 8E defines spawn's previously unused arguments. Path-only callers pass
+zero argc/argv, as the existing wrapper does. At most 16 arguments and 1,024
+aggregate NUL-terminated bytes are copied before process creation. Oversized
+vectors return -2BIG (7), invalid pointers -FAULT (14), executable-policy denial
+-ACCESS (13), and malformed/unsupported ELF -NOEXEC (8). The complete current
+number/error list remains in `kernel/include/seyrix/abi.h`.
 
 Errors currently defined are `SEYRIX_ERR_NOSYS` (38), `SEYRIX_ERR_FAULT` (14),
 `SEYRIX_ERR_INVAL` (22), and `SEYRIX_ERR_NOMEM` (12). Unknown numbers return
@@ -72,7 +82,7 @@ supervisor HHDM alias only after those checks. `write_debug` copies to a bounded
 kernel buffer before logging, so malformed pointers return FAULT instead of
 faulting the kernel.
 
-SMEP and SMAP are deferred. Phase5C supplies shell/libc and spawn/wait. There is no fork/exec replacement, signals, IPC, networking, dynamic linker or POSIX layer.
+SMEP and SMAP are deferred. Phase5C supplies shell/libc and spawn/wait. There is no fork/exec replacement, signals, networking, dynamic linker or POSIX layer. Phase 8G adds bounded capability IPC below.
 
 ## Phase 5B files
 
@@ -134,3 +144,20 @@ paths FAULT. No fork, exec replacement, arguments or environment are supported.
 wait accepts only a direct child and consumes its status once. A fault produces
 128 + exception vector; normal exit returns its signed status. Reaped/nonchild
 PIDs return CHILD. Parent death orphans retained children for deferred cleanup.
+
+## Graphics and input (Phase 8F)
+
+Syscall 22 uses RDI=operation, RSI=display lease and RDX=argument. It supports
+query, acquire/release, create/destroy surface, bounded presentation and event
+polling. User buffers remain private RAM; no framebuffer physical address is
+exposed. See [the native graphics ABI](native-graphics-api.md) for exact layouts,
+limits, errors and lifetime rules. Existing syscall numbers remain unchanged.
+
+## Phase 8G IPC
+
+ABI version 1 is extended additively with syscall 23 (`SEYRIX_SYS_IPC`) and 24
+(`SEYRIX_SYS_SPAWN_IPC`). IPC arguments are operation, owned handle, record
+pointer and flags. IPC spawn arguments are path, argc, argv and one owned handle
+to move. The dispatch table has 25 entries. All existing numbers remain intact.
+Both send and receive can suspend through the existing IF-clear GS-aware atomic
+block. See [native IPC API](native-ipc-api.md) for exact operations and errors.

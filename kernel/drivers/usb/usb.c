@@ -31,7 +31,7 @@ bool usb_device_descriptor(const uint8_t *d, size_t n, unsigned int speed, uint1
     else { return false; }
     *packet = (uint16_t)p; return true;
 }
-bool usb_configuration(const uint8_t *d, size_t size, unsigned int desired_class, struct usb_keyboard_interface *result)
+static bool configuration(const uint8_t *d, size_t size, unsigned int desired_class, unsigned int protocol, struct usb_keyboard_interface *result)
 {
     if (!d || !result || size < 9 || size > USB_CONFIG_MAX || d[0] != 9 || d[1] != 2 || !d[4] || !d[5]) { return false; }
     size_t total = (size_t)d[2] | (size_t)d[3] << 8;
@@ -57,7 +57,7 @@ bool usb_configuration(const uint8_t *d, size_t size, unsigned int desired_class
                 seen_interfaces[number_index] |= (uint8_t)bit; ++interfaces;
             }
             candidate = d[at+3] == 0 && d[at+5] == desired_class &&
-                (desired_class == 9 ? d[at+6] == 0 && d[at+7] <= 2 : desired_class == 3 && d[at+6] == 1 && d[at+7] == 1);
+                (desired_class == 9 ? d[at+6] == 0 && d[at+7] <= 2 : desired_class == 3 && d[at+6] == 1 && d[at+7] == protocol);
             number = d[at+2];
         } else if (type == 5) {
             if (!have_interface || ++endpoints > expected_endpoints || len != 7 || !(d[at+2] & 15) || (d[at+2] & 0x70)) { return false; }
@@ -68,7 +68,7 @@ bool usb_configuration(const uint8_t *d, size_t size, unsigned int desired_class
             uint16_t packet = (uint16_t)((uint16_t)d[at+4] | (uint16_t)d[at+5] << 8);
             if (!packet || (packet & 0xe000)) { return false; }
             if (candidate && (d[at+2] & 128) && (d[at+3] & 3) == 3 && !found) {
-                if ((packet & 0x1800) || packet < (desired_class == 9 ? 1u : 8u) || packet > 1024 || !d[at+6]) { return false; }
+                if ((packet & 0x1800) || packet < (desired_class == 9 ? 1u : protocol==2 ? 3u : 8u) || packet > 1024 || !d[at+6]) { return false; }
                 keyboard = (struct usb_keyboard_interface){d[5],number,d[at+2],d[at+6],packet}; found = true;
             }
         } else if (type == 1 || type == 2) { return false; }
@@ -79,6 +79,10 @@ bool usb_configuration(const uint8_t *d, size_t size, unsigned int desired_class
     if (found) { *result = keyboard; }
     return true;
 }
+bool usb_configuration(const uint8_t *d,size_t n,unsigned int cls,struct usb_keyboard_interface *out)
+{ return configuration(d,n,cls,1,out); }
+bool usb_mouse_configuration(const uint8_t *d,size_t n,struct usb_keyboard_interface *out)
+{ return configuration(d,n,3,2,out); }
 bool usb_keyboard_configuration(const uint8_t *d, size_t size, struct usb_keyboard_interface *result)
 {
     return usb_configuration(d,size,3,result) && result->endpoint != 0;

@@ -46,7 +46,17 @@ bool initramfs_validate(const void *image, size_t size)
 static int lookup(const char *path, const struct vnode **out);
 static int64_t read_node(const struct vnode *node, uint64_t offset, void *buffer, size_t size);
 static int enumerate(const struct vnode *, uint64_t, struct seyrix_dirent *);
-static const struct filesystem driver = {lookup, read_node, enumerate};
+static bool executable(const struct vnode *node)
+{
+    for (unsigned int i = 0; i < count; ++i) {
+        if (node == &nodes[i] && !nodes[i].directory) {
+            const char *path = records[i].path;
+            return !(path[0]=='/' && path[1]=='t' && path[2]=='e' && path[3]=='s' && path[4]=='t' && path[5]=='/');
+        }
+    }
+    return false;
+}
+static const struct filesystem driver = {.lookup=lookup,.read=read_node,.readdir=enumerate,.executable=executable};
 static const struct vnode root_node = {&driver, 0, 0, true};
 static int lookup(const char *path, const struct vnode **out)
 {

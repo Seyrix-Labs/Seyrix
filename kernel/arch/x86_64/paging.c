@@ -388,18 +388,45 @@ bool vmm_user_map(uint64_t space, uint64_t address, uint64_t physical, bool writ
     if (space == vmm_active_root()) { __asm__ volatile ("invlpg (%0)" : : "r"(address) : "memory"); }
     return true;
 }
-bool vmm_user_unmap(uint64_t space, uint64_t address)
+/* Prune only privately owned lower-half tables; caller owns the leaf frame. */
+static uint64_t *user_leaf(uint64_t space, uint64_t address, uint64_t **parents, uint64_t *frames)
 {
-    if (!space || space == root || address < USER_MIN || address >= USER_END || (address & 4095)) { return false; }
+    if (!space || space == root || address < USER_MIN || address >= USER_END || (address & 4095)) { return 0; }
     uint64_t *table = table_pointer(space);
-    for (int shift = 39; shift > 12; shift -= 9) {
-        uint64_t entry = table[(address >> shift) & 511];
-        if ((entry & (PRESENT | USER | HUGE)) != (PRESENT | USER)) { return false; }
-        table = table_pointer(entry & ADDRESS);
+    for (unsigned int i = 0; i < 3; ++i) {
+        uint64_t *entry = &table[(address >> (39 - 9 * i)) & 511];
+        if ((*entry & (PRESENT | USER | HUGE)) != (PRESENT | USER)) { return 0; }
+        parents[i] = entry; frames[i] = *entry & ADDRESS;
+        table = table_pointer(frames[i]);
     }
     uint64_t *leaf = &table[(address >> 12) & 511];
-    if (!(*leaf & PRESENT)) { return false; }
+    return (*leaf & (PRESENT | USER)) == (PRESENT | USER) ? leaf : 0;
+}
+bool vmm_user_unmap(uint64_t space, uint64_t address)
+{
+    uint64_t *parents[3], frames[3];
+    uint64_t *leaf = user_leaf(space, address, parents, frames);
+    if (!leaf) { return false; }
     *leaf = 0;
+    if (space == vmm_active_root()) { __asm__ volatile ("invlpg (%0)" : : "r"(address) : "memory"); }
+    for (unsigned int n = 3; n > 0; --n) {
+        unsigned int i = n - 1; bool empty = true;
+        for (unsigned int j = 0; j < 512; ++j) {
+            if (table_pointer(frames[i])[j] & PRESENT) { empty = false; break; }
+        }
+        if (!empty) { break; }
+        *parents[i] = 0;
+        if (!pmm_free_page(frames[i])) { kernel_panic("User empty table free"); }
+    }
+    return true;
+}
+bool vmm_user_protect(uint64_t space, uint64_t address, bool writable, bool executable)
+{
+    if (writable && executable) { return false; }
+    uint64_t *parents[3], frames[3];
+    uint64_t *leaf = user_leaf(space, address, parents, frames);
+    if (!leaf) { return false; }
+    *leaf = (*leaf & ~(WRITE | NX)) | (writable ? WRITE : 0) | (executable ? 0 : NX);
     if (space == vmm_active_root()) { __asm__ volatile ("invlpg (%0)" : : "r"(address) : "memory"); }
     return true;
 }

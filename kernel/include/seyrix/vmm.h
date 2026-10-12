@@ -4,7 +4,7 @@
 #include <stdint.h>
 struct page_mapping { uint64_t physical; bool writable, executable, user; };
 /* Supervisor 4 KiB mappings. No replacement or W+X. Caller owns mapped frames.
- * Active page tables remain permanently owned by VMM, never free their frames.
+ * Kernel page tables remain permanently owned by VMM, never free their frames.
  * Single CPU/IF=0 only; SMP needs locks and TLB shootdowns. */
 bool vmm_map_page(uint64_t virtual_address, uint64_t physical, bool writable, bool executable);
 /* Supervisor writable/NX uncached device page; single CPU, IF=0. */
@@ -18,7 +18,10 @@ void vmm_self_test(void);
 uint64_t vmm_stack_init(void);
 uint64_t vmm_space_create(void);
 bool vmm_user_map(uint64_t space, uint64_t address, uint64_t physical, bool writable, bool executable);
+/* User unmap releases empty private tables; caller still owns the leaf frame.
+ * Protect is privileged and rejects W+X. Both require single CPU/IF=0. */
 bool vmm_user_unmap(uint64_t space, uint64_t address);
+bool vmm_user_protect(uint64_t space, uint64_t address, bool writable, bool executable);
 bool vmm_user_query(uint64_t space, uint64_t address, struct page_mapping *mapping);
 void vmm_space_destroy(uint64_t space);
 void vmm_activate(uint64_t space);

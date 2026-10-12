@@ -39,7 +39,17 @@ struct block_device {
     uint32_t outstanding_writes;
     bool uncertain_write, sync_frozen;
     struct block_error error;
+#ifdef SEYRIX_PHASE8A
+    const void *writer_owner;
+#endif
 };
+#ifdef SEYRIX_PHASE8A
+/* Registry control, IF clear. This reserves ownership; the SXFS adapter must
+ * separately verify the actual VirtIO GET_ID/topology before granting writes. */
+bool block_writer_claim(struct block_device *,const void *);
+bool block_writer_release(struct block_device *,const void *);
+enum block_result block_write_owned(struct block_device *,const void *,uint64_t,uint32_t,const void *,size_t);
+#endif
 /* Kernel buffers only; synchronous, exact buffer length, no partial success.
  * Registry mutations: boot/control thread, IF clear. IDs never reused.
  * Retain a device under IF clear when borrowing it across reads/yields, and

@@ -99,6 +99,9 @@ void block_offline(struct block_device *d)
 }
 struct block_device *block_partition(struct block_device *parent,const char *name,uint64_t first,uint64_t count)
 {
+#ifdef SEYRIX_PHASE8A
+    if (live(parent) && parent->writer_owner) { return 0; }
+#endif
     if (!live(parent) || parent->offline || !count || first>=parent->blocks || count>parent->blocks-first) { return 0; }
     struct block_device *d=block_register(name,parent->sector_size,count,child_read,0);
     if (d) { d->context=d; d->parent=parent; d->first=first; d->readable=parent->readable;
@@ -140,8 +143,12 @@ enum block_result block_read(struct block_device *d,uint64_t lba,uint32_t count,
     return r!=BLOCK_OK ? r : (!d->readable ? BLOCK_UNSUPPORTED : d->read(d->context,lba,count,buffer,length));
 }
 #if !defined(SEYRIX_STORAGE_IDENTITY) || defined(SEYRIX_PHYSICAL_ACCEPTANCE)
-enum block_result block_write(struct block_device *d,uint64_t lba,uint32_t count,const void *buffer,size_t length)
+static enum block_result write_with_owner(struct block_device *d,const void *owner,uint64_t lba,uint32_t count,const void *buffer,size_t length)
 {
+    (void)owner;
+#ifdef SEYRIX_PHASE8A
+    if (!owner) { return BLOCK_UNSUPPORTED; }
+#endif
 #if defined(SEYRIX_PHYSICAL_WRITE) || defined(SEYRIX_PHYSICAL_ACCEPTANCE)
     if (!physical_write_target || d!=physical_write_target) { return BLOCK_UNSUPPORTED; }
     if (!count || lba<UINT64_C(468861000) || lba>UINT64_C(468861031) || count>UINT64_C(468861032)-lba) { return BLOCK_RANGE; }
@@ -151,6 +158,9 @@ enum block_result block_write(struct block_device *d,uint64_t lba,uint32_t count
     if (!d->writable || !d->write) { return BLOCK_UNSUPPORTED; }
     struct block_device *root=d; uint64_t root_lba=lba;
     while (root->parent) { if (root_lba>UINT64_MAX-root->first) { return BLOCK_RANGE; } root_lba+=root->first; root=root->parent; }
+#ifdef SEYRIX_PHASE8A
+    if (root->writer_owner!=owner) { return BLOCK_BUSY; }
+#endif
     if (root_lba>=root->blocks || count>root->blocks-root_lba) { return BLOCK_RANGE; }
     if (!root->writable || !root->write) { return BLOCK_UNSUPPORTED; }
     irq_state f=arch_irq_save();
@@ -164,6 +174,37 @@ enum block_result block_write(struct block_device *d,uint64_t lba,uint32_t count
     if (r!=BLOCK_OK && root->error.result==BLOCK_OK) { root->error=(struct block_error){BLOCK_OP_WRITE,r,0,0,0,"block write failed"}; }
     arch_irq_restore(f); return r;
 }
+enum block_result block_write(struct block_device *d,uint64_t lba,uint32_t count,const void *buffer,size_t length)
+{ return write_with_owner(d,0,lba,count,buffer,length); }
+#ifdef SEYRIX_PHASE8A
+bool block_writer_claim(struct block_device *d,const void *owner)
+{
+#ifdef SEYRIX_PHASE8C
+    const uint64_t sectors=524288;
+#elif defined(SEYRIX_PHASE8B)
+    const uint64_t sectors=32768;
+#else
+    const uint64_t sectors=38;
+#endif
+    if (!owner || !live(d) || d->driver!=BLOCK_DRIVER_VIRTIO || d->blocks!=sectors || d->sector_size!=512 ||
+        !d->writable || !d->flushable || d->parent || d->writer_owner || d->references || d->offline ||
+        d->outstanding_writes || d->uncertain_write || d->sync_frozen) { return false; }
+    for (unsigned int i=0;i<BLOCK_LIMIT;++i) {
+        struct block_device *p=&devices[i];
+        if (!p->id || p==d) { continue; }
+        while (p->parent) { p=p->parent; }
+        if (p==d) { return false; }
+    }
+    if (!block_retain(d)) { return false; } d->writer_owner=owner; return true;
+}
+bool block_writer_release(struct block_device *d,const void *owner)
+{
+    if (!live(d) || !owner || d->writer_owner!=owner || d->outstanding_writes) { return false; }
+    d->writer_owner=0; block_release(d); return true;
+}
+enum block_result block_write_owned(struct block_device *d,const void *owner,uint64_t lba,uint32_t count,const void *buffer,size_t length)
+{ return !owner ? BLOCK_INVALID : write_with_owner(d,owner,lba,count,buffer,length); }
+#endif
 enum block_result block_flush(struct block_device *d) {
 #if defined(SEYRIX_PHYSICAL_WRITE) || defined(SEYRIX_PHYSICAL_ACCEPTANCE)
     if (!physical_write_target || d!=physical_write_target) { return BLOCK_UNSUPPORTED; }

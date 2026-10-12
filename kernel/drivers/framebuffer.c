@@ -20,6 +20,7 @@ static bool owned_mapping;
 static uint64_t selected_index;
 static void checkpoint(char stage, uint8_t r, uint8_t g, uint8_t b);
 static volatile uint8_t *pixels;
+static bool graphics_mode, graphics_writer;
 #if SEYRIX_CONSOLE_VISIBILITY >= 6
 /* RAM-only evidence; never rendered over the console or serial dependent. */
 struct visibility_evidence {
@@ -229,7 +230,7 @@ static const struct glyph { char character; uint8_t rows[7]; } font[] = {
 
 static void pixel(uint64_t x, uint64_t y, uint32_t color)
 {
-    if (!pixels || x >= screen.width || y >= screen.height) { return; }
+    if ((graphics_mode && !graphics_writer) || !pixels || x >= screen.width || y >= screen.height) { return; }
     volatile uint8_t *p = pixels + y * screen.pitch + x * (screen.bpp / 8);
 #if SEYRIX_CONSOLE_VISIBILITY < 6
     if (screen.bpp==32 && !((uintptr_t)p&3)) { *(volatile uint32_t *)p=color; metrics.bytes+=4; return; }
@@ -389,7 +390,7 @@ static bool equal_cell(struct console_cell a,struct console_cell b)
 { return a.character==b.character && a.foreground==b.foreground && a.background==b.background && a.attributes==b.attributes; }
 static void flush_console(void)
 {
-    if (!console_initialized) { return; }
+    if (graphics_mode || !console_initialized) { return; }
     unsigned int dirty_rows=0;
     uint64_t before_cells=metrics.cells;
     for (unsigned int r=0;r<console.rows;++r) {
@@ -800,3 +801,44 @@ void framebuffer_visibility_tick(void)
 }
 #endif
 #endif
+
+
+bool framebuffer_graphics_info(struct gfx_display *out)
+{
+    if (!owned_mapping || !pixels || !length) { return false; }
+    *out=(struct gfx_display){(uint32_t)screen.width,(uint32_t)screen.height,GFX_XRGB8888,GFX_WIDTH_MAX,GFX_HEIGHT_MAX,0};
+    return true;
+}
+void framebuffer_graphics_mode(bool enabled)
+{
+    irq_state f=spin_lock_irqsave(&console_lock);
+    graphics_mode=enabled;
+    if (!enabled) {
+        for (uint64_t y=0;y<screen.height;++y) {
+            for (uint64_t x=0;x<screen.width;++x) { pixel(x,y,0); }
+        }
+        for (unsigned int r=0;r<console.rows;++r) { display_valid[r]=false; console.dirty[r]=true; }
+        flush_console();
+        __asm__ volatile("sfence":::"memory");
+    }
+    spin_unlock_irqrestore(&console_lock,f);
+}
+void framebuffer_graphics_present(const uint32_t *data,unsigned int width,unsigned int height,int32_t x,int32_t y)
+{
+    irq_state f=spin_lock_irqsave(&console_lock);
+    if (graphics_mode && width<=GFX_WIDTH_MAX && height<=GFX_HEIGHT_MAX) {
+        graphics_writer=true;
+        for (unsigned int row=0;row<height;++row) {
+            int64_t dy=(int64_t)y+row;
+            if (dy<0 || (uint64_t)dy>=screen.height) { continue; }
+            for (unsigned int column=0;column<width;++column) {
+                int64_t dx=(int64_t)x+column;
+                if (dx<0 || (uint64_t)dx>=screen.width) { continue; }
+                uint32_t c=data[row*width+column];
+                pixel((uint64_t)dx,(uint64_t)dy,fb_pack(&screen,(uint8_t)(c>>16),(uint8_t)(c>>8),(uint8_t)c));
+            }
+        }
+        graphics_writer=false; __asm__ volatile("sfence":::"memory");
+    }
+    spin_unlock_irqrestore(&console_lock,f);
+}

@@ -310,5 +310,9 @@ try {
     $process.Refresh()
     if (!$process.HasExited) { Stop-Process -Id $process.Id -Force }
     $process.WaitForExit()
+    @{ executable=$qemu; arguments=$arguments; pid=$process.Id; exitCode=$process.ExitCode;
+       termination='host stops QEMU after guest marker/register verification'; passed=$passed;
+       memoryMiB=$MemoryMiB; test=$Test } | ConvertTo-Json -Depth 4 |
+        Set-Content -LiteralPath "$script:Build/smoke-result.json"
     $process.Dispose()
 }

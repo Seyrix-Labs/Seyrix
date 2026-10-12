@@ -11,6 +11,9 @@
 #include <seyrix/xhci.h>
 #include <seyrix/framebuffer.h>
 #include <seyrix/abi.h>
+#ifdef SEYRIX_PHASE8A
+#include <seyrix/sxfs_kernel.h>
+#endif
 #include "../arch/x86_64/io.h"
 #define POWER_MMIO UINT64_C(0xffffffffaa000000)
 static bool requested;
@@ -43,9 +46,16 @@ static void report_result(struct shutdown_result r)
 static bool quiesce(void)
 {
     checkpoint("AHCI","shutdown","begin");struct shutdown_result a=ahci_shutdown();report_result(a);if(!shutdown_safe(a))return false;
+#ifndef SEYRIX_STORAGE_IDENTITY
+    /* Isolated identity/acceptance images do not compile these drivers. */
     checkpoint("NVMe","shutdown","begin");struct shutdown_result n=nvme_shutdown();report_result(n);if(!shutdown_safe(n))return false;
     checkpoint("VirtIO Block","shutdown","begin");struct shutdown_result v=virtio_block_shutdown();report_result(v);if(!shutdown_safe(v))return false;
+#endif
+#if !defined(SEYRIX_STORAGE_IDENTITY) || defined(SEYRIX_AUTH_DIAGNOSTIC)
     checkpoint("xHCI","shutdown","begin");struct shutdown_result x=xhci_shutdown();report_result(x);return shutdown_safe(x);
+#else
+    return true;
+#endif
 }
 static void pause(void){for(volatile unsigned int i=0;i<10000000u;++i)__asm__ volatile("pause");}
 static bool acpi_reset(void){const struct acpi_platform*p=acpi_get_platform();if(!p||!p->has_reset||p->reset.width!=8||(p->reset.access!=0&&p->reset.access!=1)||bytes(&p->reset)!=1)return false;uint32_t v=p->reset_value;return register_io(&p->reset,&v,true);}
@@ -74,7 +84,15 @@ int power_request(bool shutdown,bool firmware)
 {
     irq_state f=arch_irq_save();if(requested){arch_irq_restore(f);say("Power operation already in progress.\n");return -SEYRIX_ERR_BUSY;}requested=true;arch_irq_restore(f);
     if(firmware){requested=false;say(boot_info.uefi?"UEFI firmware setup unavailable: runtime variable services are not safely mapped.\n":"UEFI firmware setup requires UEFI boot.\n");return -SEYRIX_ERR_NOSYS;}
-    say("Power: synchronizing writable storage.\n");if(!power_storage_sync()){requested=false;say("Power operation refused: writable storage synchronization failed; see per-device diagnostics above.\n");return -SEYRIX_ERR_IO;}
+#ifdef SEYRIX_PHASE8A
+    if (!vfs_power_begin()) { requested=false; say("Power refused: filesystem operation in progress.\n"); return -SEYRIX_ERR_BUSY; }
+    if (!sxfs_power_ready()) { vfs_power_end(); requested=false; say("Power refused: unmount SXFS cleanly before power transition.\n"); return -SEYRIX_ERR_BUSY; }
+#endif
+    say("Power: synchronizing writable storage.\n");if(!power_storage_sync()){
+#ifdef SEYRIX_PHASE8A
+        vfs_power_end();
+#endif
+        requested=false;say("Power operation refused: writable storage synchronization failed; see per-device diagnostics above.\n");return -SEYRIX_ERR_IO;}
     say("Power: storage synchronized; quiescing devices. Filesystem dirty-page durability is not implemented.\n");
     if(!quiesce()){checkpoint("power","unsafe controller quiescence","halt");say("Power operation refused: controller quiescence was not confirmed; DMA quarantined where required. Writes remain frozen.\n");arch_disable_interrupts();arch_halt();}
     arch_disable_interrupts();

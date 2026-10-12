@@ -1,6 +1,7 @@
 #include "xhci_internal.h"
 #include <seyrix/sync.h>
 #include <seyrix/keyboard.h>
+#include <seyrix/graphics.h>
 #include <seyrix/time.h>
 #include <seyrix/log.h>
 #include <seyrix/pmm.h>
@@ -84,11 +85,52 @@ static bool allocate_device(struct xhci_controller *c, struct xhci_device *d)
     xhci_ring_init(&d->control,xhci_dma_pointer(control),control);
     xhci_ring_init(&d->interrupt,xhci_dma_pointer(interrupt),interrupt); return true;
 }
+static struct xhci_device *pointer_device;
+static void count_report(uint32_t *value) { if (*value != UINT32_MAX) { ++*value; } }
+static void device_diagnostic(struct xhci_device *d)
+{
+    xhci_diagnostic(d->mouse ? "USB DIAG: mouse\n" : d->hub ? "USB DIAG: hub\n" : d->storage ? "USB DIAG: storage\n" : "USB DIAG: keyboard/unsupported\n");
+    xhci_diagnostic_hex(" controller PCI: ",((uint64_t)d->controller->pci.bus<<16)|((uint64_t)d->controller->pci.device<<8)|d->controller->pci.function);
+    xhci_diagnostic_hex(" VID/PID: ",((uint32_t)d->vid<<16)|d->pid);
+    xhci_diagnostic_hex(" slot: ",d->slot); xhci_diagnostic_hex(" root port: ",d->port);
+    xhci_diagnostic_hex(" route: ",d->route); xhci_diagnostic_hex(" interface: ",d->interface.interface);
+    xhci_diagnostic_hex(" endpoint: ",d->interface.endpoint);
+    xhci_diagnostic_hex(" PORTSC: ",xhci_read(d->controller,d->controller->op+0x400+(d->port-1)*16));
+    xhci_diagnostic_hex(" active: ",d->active);
+    xhci_diagnostic_hex(" report completions: ",d->report_completions);
+    xhci_diagnostic_hex(" report valid: ",d->report_valid); xhci_diagnostic_hex(" report invalid: ",d->report_invalid);
+    xhci_diagnostic_hex(" report arms: ",d->report_arms); xhci_diagnostic_hex(" completion code: ",d->report_code);
+    xhci_diagnostic_hex(" residual bytes: ",d->report_remaining);
+    xhci_diagnostic_hex(" armed bytes: ",d->report_length);
+    xhci_diagnostic_hex(" last boot prefix (buttons/X/Y): ",d->report_prefix);
+    xhci_diagnostic_hex(" report intervals: ",d->report_intervals);
+    xhci_diagnostic_hex(" report interval min ns: ",d->report_interval_min_ns);
+    xhci_diagnostic_hex(" report interval max ns: ",d->report_interval_max_ns);
+    xhci_diagnostic_hex(" report parse/queue/rearm max ns: ",d->report_service_max_ns);
+    if (d->slot && d->dci) { xhci_diagnostic_hex(" endpoint state: ",d->output[d->dci*(d->controller->context_size/4)]&7u); }
+    xhci_diagnostic_hex(" ISR calls: ",d->controller->isr_calls); xhci_diagnostic_hex(" polled events: ",d->controller->poll_events);
+}
+void xhci_mouse_diagnostics(struct xhci_controller *c)
+{
+    /* Called by the sleeping worker, never by the ISR. Three snapshots per
+     * attachment, including a zero-report snapshot, bound output and cost. */
+    for (unsigned int i=0;i<XHCI_DEVICES;++i) {
+        struct xhci_device *d=&c->devices[i];
+        if (d->occupied && d->mouse) {
+            bool sample=d->diagnostic_samples<3;
+            if (sample) { ++d->diagnostic_samples; }
+            if (d->report_valid && !d->valid_logged) { d->valid_logged=true; sample=true; }
+            if (d->report_invalid && !d->invalid_logged) { d->invalid_logged=true; sample=true; }
+            if (sample) { device_diagnostic(d); }
+        }
+    }
+}
 static void submit_report(struct xhci_device *d)
 {
-    /* Exactly one outstanding 8-byte report TD. Buffer owned by HC until its
+    /* Exactly one outstanding report TD. Buffer owned by HC until its
      * matching Transfer Event; ISR copies/translates before submitting again. */
-    unsigned int length = d->hub ? (d->hub_descriptor.ports+8u)/8u : 8u;
+    unsigned int length = d->hub ? (d->hub_descriptor.ports+8u)/8u : d->mouse ? d->interface.packet : 8u;
+    d->report_length=length; count_report(&d->report_arms);
     d->report_trb = xhci_ring_push(&d->interrupt,d->report_phys,length,(1u << 10) | (1u << 5) | (1u << 2));
     xhci_doorbell(d->controller,d->slot,d->dci);
 }
@@ -327,6 +369,8 @@ static bool enumerate_device(struct xhci_device *d)
     unsigned int device_class = d->buffer[4], protocol = d->buffer[6], configurations = d->buffer[17];
     log_hex("USB VID: ",d->buffer[8] | (unsigned int)d->buffer[9] << 8);
     log_hex("USB PID: ",d->buffer[10] | (unsigned int)d->buffer[11] << 8);
+    d->vid=(uint16_t)(d->buffer[8]|(unsigned int)d->buffer[9]<<8);
+    d->pid=(uint16_t)(d->buffer[10]|(unsigned int)d->buffer[11]<<8);
     if (configurations > USB_CONFIGURATIONS) { return false; }
     xhci_diagnostic("USB PHASE: device descriptor validated.\n");
     bool found = false;
@@ -339,6 +383,10 @@ static bool enumerate_device(struct xhci_device *d)
         if (total < 9 || total > USB_CONFIG_MAX || !d->buffer[5]) { return false; }
         if (!control_transfer(d,128,6,(uint16_t)(0x200u | config),0,(uint16_t)total,&actual) || actual != total) { return false; }
         if (!usb_configuration(d->buffer,actual,device_class == 9 ? 9 : 3,&d->interface)) { return false; }
+        if (device_class!=9 && !d->interface.endpoint) {
+            if (!usb_mouse_configuration(d->buffer,actual,&d->interface)) { return false; }
+            d->mouse=d->interface.endpoint!=0;
+        }
 #ifndef SEYRIX_AUTH_DIAGNOSTIC
         if (device_class!=9 && !d->interface.endpoint) {
             struct usb_storage_interface storage;
@@ -354,7 +402,10 @@ static bool enumerate_device(struct xhci_device *d)
     if (!found && storage_found) { return configure_storage(d); }
 #endif
     if (!found) { xhci_diagnostic("USB: unsupported interface or malformed configuration.\n"); return false; }
-    xhci_diagnostic("USB PHASE: HID keyboard interface found.\n");
+    if (d->mouse) {
+        if (pointer_device && pointer_device!=d) { return false; }
+    }
+    xhci_diagnostic(d->mouse ? "USB PHASE: HID mouse interface found.\n" : "USB PHASE: HID keyboard interface found.\n");
     if (d->speed==4 || (d->speed == 2 && d->interface.packet > 8) || (d->speed == 1 && d->interface.packet > 64)) { return false; }
     if (!control_transfer(d,0,9,d->interface.configuration,0,0,0)) { return false; }
     xhci_diagnostic("USB PHASE: configuration selected.\n");
@@ -381,8 +432,8 @@ static bool enumerate_device(struct xhci_device *d)
     endpoint_context(input_context(d,d->dci+1),7,d->interface.packet,interval,d->interrupt.physical);
     if (!xhci_command(c,d->input_phys,(12u << 10) | (d->slot << 24),0)) { return false; }
     xhci_diagnostic("USB PHASE: endpoint configured.\n");
-    irq_state flags = arch_irq_save(); d->active = true; submit_report(d); arch_irq_restore(flags);
-    xhci_diagnostic("USB PHASE: HID boot keyboard configured, interrupt IN armed.\n"); return true;
+    irq_state flags = arch_irq_save(); d->active = true; if (d->mouse) { pointer_device=d; } submit_report(d); arch_irq_restore(flags);
+    xhci_diagnostic(d->mouse ? "USB PHASE: HID boot mouse configured, interrupt IN armed.\n" : "USB PHASE: HID boot keyboard configured, interrupt IN armed.\n"); return true;
 }
 static void reset_device(struct xhci_device *d)
 {
@@ -391,19 +442,40 @@ static void reset_device(struct xhci_device *d)
     *d = (struct xhci_device){0};
     for (unsigned int i = 0; i < 6; ++i) { d->dma[i] = dma[i]; }
 }
+static void discard_character(char c,void *context) { (void)c; (void)context; }
+void xhci_input_disconnect(struct xhci_device *d)
+{
+    irq_state flags=arch_irq_save();
+    if (!d->input_notified && !d->storage && !d->hub && d->report_trb) {
+        if (!d->mouse) {
+            const uint8_t empty[8]={0};
+            (void)hid_keyboard_events(&d->keyboard,empty,sizeof(empty),discard_character,graphics_key,0);
+        }
+        if (pointer_device==d) { pointer_device=0; }
+        graphics_disconnect(d->mouse ? GFX_MOUSE : GFX_KEYBOARD); d->input_notified=true;
+    }
+    arch_irq_restore(flags);
+}
 static void quarantine_controller(struct xhci_controller *c)
 {
     c->failed = true;
     for (unsigned int i = 0; i < XHCI_DEVICES; ++i) {
-        if (c->devices[i].occupied) { c->devices[i].active = false; c->devices[i].quarantined = true; }
+        if (c->devices[i].occupied) { c->devices[i].active = false; xhci_input_disconnect(&c->devices[i]); c->devices[i].quarantined = true; }
     }
 }
 static void detach(struct xhci_device *d)
 {
     struct xhci_controller *c = d->controller;
+    if (!d->retirement_logged) {
+        d->retirement_logged=true;
+        xhci_diagnostic("USB DIAG: retiring device (inactive/error, topology change, unplug or failed enumeration; identity follows)\n");
+        device_diagnostic(d);
+    }
     /* Invalidate producer before issuing Disable Slot. DMA is retained until
      * that command completes; on uncertainty retain object/slot/pages forever. */
-    irq_state flags = arch_irq_save(); d->active = false; d->retiring = true; arch_irq_restore(flags);
+    irq_state flags = arch_irq_save(); d->active = false; d->retiring = true;
+    xhci_input_disconnect(d);
+    arch_irq_restore(flags);
     d->bot.online=false; if (d->block) { block_offline(d->block); }
     for (unsigned int i = 0; i < XHCI_DEVICES; ++i) {
         if (c->devices[i].occupied && c->devices[i].parent == d) { detach(&c->devices[i]); }
@@ -559,6 +631,7 @@ void xhci_topology_service(struct xhci_controller *c)
         bool connected = (value & 1u) != 0;
         irq_state flags = arch_irq_save(); bool changed = root->changed; root->changed = false; arch_irq_restore(flags);
         if (!connected || changed || (value & (1u << 17)) || (d && !(value & 2u))) {
+            if (d && !d->retirement_logged) { xhci_diagnostic_hex("USB DIAG: root topology retirement PORTSC: ",value); xhci_diagnostic_hex(" root event flag: ",changed); }
             if (d) { detach(d); if (d->occupied) { continue; } }
             root->attempted = false;
         }
@@ -616,7 +689,7 @@ void xhci_ports(struct xhci_controller *c)
 static void emit(char c, void *context)
 {
     struct xhci_controller *controller = context;
-    controller->first_input = true; keyboard_push(c);
+    controller->first_input = true; if (!graphics_active()) { keyboard_push(c); }
 }
 bool xhci_retire_event(struct xhci_controller *c, const struct xhci_trb *e)
 {
@@ -638,6 +711,18 @@ void xhci_report_event(struct xhci_controller *c, const struct xhci_trb *e)
         struct xhci_device *d = &c->devices[i];
         if (!d->occupied || d->slot != slot || d->dci != endpoint || (e->parameter & ~UINT64_C(15)) != d->report_trb) { continue; }
         if (!d->active) { return; }
+        count_report(&d->report_completions);
+        uint64_t report_start=latency_time_ns();
+        if(d->mouse) {
+            if(d->report_completions>1) {
+                uint64_t delta=report_start-d->report_last_ns;
+                if(!d->report_intervals || delta<d->report_interval_min_ns) { d->report_interval_min_ns=delta; }
+                if(delta>d->report_interval_max_ns) { d->report_interval_max_ns=delta; }
+                ++d->report_intervals;
+            }
+            d->report_last_ns=report_start;
+        }
+        d->report_code=e->status>>24; d->report_remaining=e->status&0xffffff;
         struct xhci_device *parent = d->parent;
         for (unsigned int depth = 0; parent && depth < USB_HUB_DEPTH; ++depth) {
             if (!parent->active) { d->suppressed = true; d->report_pending = true; return; }
@@ -645,7 +730,7 @@ void xhci_report_event(struct xhci_controller *c, const struct xhci_trb *e)
         }
         if (!(xhci_read(c,c->op+0x400+(d->port-1)*16) & 1u)) { d->active = false; return; }
         unsigned int code = e->status >> 24, remaining = e->status & 0xffffff;
-        if (code != 1 && code != 13) { ++c->errors; d->active = false; return; }
+        if (code != 1 && code != 13) { count_report(&d->report_invalid); ++c->errors; d->active = false; return; }
         if (d->hub) {
             unsigned int length = (d->hub_descriptor.ports+8u)/8u;
             unsigned int bits = (d->hub_descriptor.ports+1u) % 8u;
@@ -664,13 +749,32 @@ void xhci_report_event(struct xhci_controller *c, const struct xhci_trb *e)
             return;
         }
         if (d->suppressed) { d->report_pending = true; return; }
-        if (!remaining && hid_keyboard_report(&d->keyboard,d->report,8,emit,c)) {
+        int8_t dx=0,dy=0; uint8_t buttons=0;
+        if (d->mouse && remaining<=d->report_length && d->report_length-remaining>=3) {
+            d->report_prefix=(uint32_t)d->report[0]<<16|(uint32_t)d->report[1]<<8|d->report[2];
+        }
+        bool valid=d->mouse ? remaining<=d->report_length && hid_mouse_report(d->report,d->report_length-remaining,&dx,&dy,&buttons) :
+            !remaining && hid_keyboard_events(&d->keyboard,d->report,8,emit,graphics_key,c);
+        uint64_t parsed=d->mouse ? latency_time_ns() : 0;
+        if (valid) {
+            count_report(&d->report_valid);
+            if (d->mouse) {
+                graphics_latency_sample(GFX_STAGE_PARSE,parsed-report_start);
+                graphics_mouse(dx,dy,buttons);
+                graphics_latency_sample(GFX_STAGE_ENQUEUE,latency_time_ns()-parsed);
+            }
 #ifndef SEYRIX_AUTH_DIAGNOSTIC
             if (!c->reports) { xhci_diagnostic("USB PHASE: first HID report.\n"); }
 #endif
              ++c->reports; }
-        else { ++c->errors; }
-        submit_report(d); return;
+        else { count_report(&d->report_invalid); ++c->errors; }
+        uint64_t rearm=d->mouse ? latency_time_ns() : 0;
+        submit_report(d);
+        uint64_t finished=latency_time_ns();
+        if(d->mouse && valid) { graphics_latency_sample(GFX_STAGE_REARM,finished-rearm); }
+        uint64_t elapsed=finished-report_start;
+        if(elapsed>d->report_service_max_ns) { d->report_service_max_ns=elapsed; }
+        return;
     }
     ++c->unexpected;
 }

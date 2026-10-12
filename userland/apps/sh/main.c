@@ -1,8 +1,11 @@
 #include <seyrix/libc.h>
 #include <seyrix/syscall.h>
+#include <stdbool.h>
 #define LINE 256u
 #define ARGS 16u
 static void error(const char *s) { (void)write(2,s,strlen(s)); }
+static void fs_result(int64_t r)
+{ (void)print("Filesystem result: "); print_integer(r); (void)putchar('\n'); }
 static void list(const char *path, int info)
 {
     int64_t fd=opendir(path);
@@ -71,7 +74,7 @@ int main(void)
         if (bad) { error("Too many arguments.\n"); continue; }
         if (!argc) { continue; }
         if (!strcmp(args[0],"exit")) { return 0; }
-        if (!strcmp(args[0],"help")) { (void)puts("help clear echo pwd ls cat info stat checksum mount umount exit; hello filetest; storage [readtest|ahci]\nreboot [--firmware]; shutdown; poweroff; power status\nconsolebench consolehistory (no disk I/O); PgUp/PgDn Shift+Up/Down Home/End scrollback"); }
+        if (!strcmp(args[0],"help")) { (void)puts("help clear echo pwd ls cat info stat checksum mount umount exit; hello filetest; storage [readtest|ahci]\nfsformat device; fsmount device; fssync; create /file; mkdir /dir; rm /path; put /file text; truncate /file bytes\nreboot [--firmware]; shutdown; poweroff; power status\nconsolebench consolehistory (no disk I/O); PgUp/PgDn Shift+Up/Down Home/End scrollback"); }
         else if (!strcmp(args[0],"reboot")) { if(argc==1)(void)power(1);else if(argc==2&&!strcmp(args[1],"--firmware"))(void)power(3);else error("Usage: reboot [--firmware]\n"); }
         else if (!strcmp(args[0],"shutdown")||!strcmp(args[0],"poweroff")) { if(argc==1)(void)power(2);else error("Usage: shutdown\n"); }
         else if (!strcmp(args[0],"power")) { if(argc==2&&!strcmp(args[1],"status"))(void)power(0);else error("Usage: power status\n"); }
@@ -80,6 +83,24 @@ int main(void)
             else { int64_t r=mount(args[1],args[2]); if (r) { (void)print("Mount failed: "); print_integer(r); (void)putchar('\n'); } else { (void)puts("Mounted FAT32 read-only."); } }
         }
         else if (!strcmp(args[0],"umount")) { if (unmount()) { error("Unmount failed.\n"); } else { (void)puts("Initramfs root restored."); } }
+        else if (!strcmp(args[0],"fsformat") || !strcmp(args[0],"fsmount")) {
+            if (argc!=2) { error("Usage: fsformat device; fsmount device\n"); }
+            else { fs_result(fs_control(!strcmp(args[0],"fsformat") ? 1u : 2u,args[1])); }
+        }
+        else if (!strcmp(args[0],"fssync")) { fs_result(fs_control(3,0)); }
+        else if (!strcmp(args[0],"create") || !strcmp(args[0],"mkdir") || !strcmp(args[0],"rm")) {
+            if (argc!=2) { error("Usage: create /file; mkdir /dir; rm /path\n"); }
+            else { fs_result(!strcmp(args[0],"create") ? create(args[1]) : !strcmp(args[0],"mkdir") ? mkdir(args[1]) : remove_file(args[1])); }
+        }
+        else if (!strcmp(args[0],"truncate")) {
+            uint64_t size=0; bool valid=argc==3 && args[2][0];
+            if (valid) { for (const char *digit=args[2];*digit;++digit) { if (*digit<'0' || *digit>'9' || size>(UINT64_MAX-(unsigned int)(*digit-'0'))/10) { valid=false; break; } size=size*10+(unsigned int)(*digit-'0'); } }
+            if (!valid) { error("Usage: truncate /file bytes\n"); } else { fs_result(truncate_file(args[1],size)); }
+        }
+        else if (!strcmp(args[0],"put")) {
+            if (argc!=3) { error("Usage: put /file text-without-spaces\n"); }
+            else { int64_t fd=open_write(args[1]); if (fd<0) { fs_result(fd); } else { fs_result(write(fd,args[2],strlen(args[2]))); (void)close(fd); } }
+        }
         else if (!strcmp(args[0],"checksum")) { if (argc==2) { checksum(args[1]); } else { error("Usage: checksum /file\n"); } }
         else if (!strcmp(args[0],"storage")) {
             if (argc==1) { (void)storage_info(); }
@@ -101,8 +122,8 @@ int main(void)
             char path[128]; const char *name=args[0]; size_t n=strlen(name);
             if (name[0]=='/') { if (n>=sizeof(path)) { error("Path too long.\n"); continue; } memcpy(path,name,n+1); }
             else { if (n+5>=sizeof(path)) { error("Path too long.\n"); continue; } memcpy(path,"/bin/",5); memcpy(path+5,name,n+1); }
-            int64_t pid=spawn(path);
-            if (pid<0) { error("Unknown command or executable unavailable.\n"); continue; }
+            int64_t pid=spawn_args(path,(unsigned int)argc,(const char *const *)args);
+            if (pid<0) { error("Unknown command or executable unavailable.\n"); (void)print("Launch error: "); print_integer(pid); (void)putchar('\n'); continue; }
             int64_t status=wait(pid);
             if (status) { (void)print("Child status: "); print_integer(status); (void)putchar('\n'); }
         }

@@ -17,6 +17,8 @@ void thread_block_locked(void);
 uint64_t thread_current_id(void);
 unsigned int thread_live_count(void);
 bool thread_wake(uint64_t id);
+/* Graphics event wake: bounded early round-robin request, no inline switch. */
+bool thread_wake_event(uint64_t id);
 _Noreturn void thread_exit(void);
 void thread_reap(void);
 void preempt_disable(void);
@@ -25,6 +27,8 @@ void scheduler_tick(void);
 void scheduler_irq_return(void);
 void scheduler_self_test(void);
 struct process;
+struct process_args;
+uint64_t thread_create_user_args(struct process *, uint64_t rip, const struct process_args *);
 uint64_t thread_create_user(struct process *p, uint64_t rip);
 struct process *thread_current_process(void);
 bool thread_gateway_step(unsigned int expected);

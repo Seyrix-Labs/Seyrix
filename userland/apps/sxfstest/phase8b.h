@@ -1,0 +1,66 @@
+/* Native acceptance uses only the existing filesystem ABI. */
+#define CHECK(x) do { if (!(x)) { (void)print("SXFS8B assertion line: "); print_integer(__LINE__); (void)putchar('\n'); return 1; } } while (0)
+static unsigned char bytes[4096],expected[4096];
+static int same(const unsigned char *a,const unsigned char *b,size_t n)
+{ for(size_t i=0;i<n;++i) { if(a[i]!=b[i]) { return 0; } } return 1; }
+static unsigned char pattern(unsigned int i) { return (unsigned char)(i*37u+i/512u); }
+int main(void)
+{
+    const char *path="/a/b/c/d/large";
+    int64_t file=open(path); int writer=file<0;
+    if(writer) {
+        CHECK(file==-SEYRIX_ERR_NOENT);
+        CHECK(!mkdir("/a")); CHECK(!mkdir("/a/b")); CHECK(!mkdir("/a/b/c")); CHECK(!mkdir("/a/b/c/d"));
+        CHECK(!create(path)); file=open_write(path); CHECK(file>=3);
+        CHECK(write(file,(const void *)1,600)==-SEYRIX_ERR_FAULT);
+        CHECK(write(file,bytes,4097)==-SEYRIX_ERR_NOSPC);
+        for(unsigned int at=0;at<1048576;at+=4096) {
+            for(unsigned int i=0;i<sizeof(bytes);++i) { bytes[i]=pattern(at+i); }
+            CHECK(write(file,bytes,sizeof(bytes))==4096);
+        }
+        CHECK(write(file,"x",1)==-SEYRIX_ERR_NOSPC);
+        CHECK(!close(file));
+        for(unsigned int i=0;i<256;++i) {
+            char name[]="/object000"; name[7]=(char)('0'+i/100); name[8]=(char)('0'+(i/10)%10); name[9]=(char)('0'+i%10);
+            CHECK(!create(name));
+        }
+        CHECK(!create("/temporary")); file=open_write("/temporary"); CHECK(file>=3);
+        CHECK(write(file,"abcdef",6)==6); CHECK(!truncate_file("/temporary",3));
+        CHECK(seek(file,0,2)==3); CHECK(write(file,"append",6)==6);
+        CHECK(!seek(file,0,0)); CHECK(read(file,bytes,20)==9 && same(bytes,(const unsigned char *)"abcappend",9));
+        CHECK(!truncate_file("/temporary",1000)); CHECK(seek(file,990,0)==990);
+        CHECK(read(file,bytes,20)==10); for(unsigned int i=0;i<10;++i) { CHECK(!bytes[i]); }
+        CHECK(remove_file("/temporary")==-SEYRIX_ERR_BUSY); CHECK(!close(file)); CHECK(!remove_file("/temporary"));
+    } else { CHECK(!close(file)); }
+    file=open(path); CHECK(file>=3); CHECK(seek(file,0,2)==1048576); CHECK(!seek(file,0,0));
+    uint32_t checksum=2166136261u,wanted=2166136261u;
+    for(unsigned int at=0;at<1048576;at+=4096) {
+        CHECK(read(file,bytes,sizeof(bytes))==4096);
+        for(unsigned int i=0;i<sizeof(bytes);++i) {
+            expected[i]=pattern(at+i); checksum=(checksum^bytes[i])*16777619u; wanted=(wanted^expected[i])*16777619u;
+        }
+        CHECK(same(bytes,expected,sizeof(bytes)));
+    }
+    CHECK(checksum==wanted); CHECK(read(file,bytes,1)==0);
+    CHECK(unmount()==-SEYRIX_ERR_BUSY); CHECK(!close(file));
+    int64_t directory=opendir("/a/b/c/d"); CHECK(directory>=3); struct seyrix_dirent item;
+    CHECK(readdir(directory,&item)==1 && !strcmp(item.name,"large") && item.size==1048576);
+    CHECK(readdir(directory,&item)==0); CHECK(!close(directory));
+    directory=opendir("/"); CHECK(directory>=3); unsigned int count=0;
+    while(readdir(directory,&item)==1) { ++count; }
+    /* Recovery may select the committed state before /temporary was deleted. */
+    CHECK(count==257 || (!writer && count==258)); CHECK(!close(directory));
+    if(count==258) {
+        file=open("/temporary"); CHECK(file>=3 && seek(file,0,2)==1000); CHECK(!close(file));
+    }
+    for(unsigned int i=0;i<256;++i) {
+        char name[]="/object000"; name[7]=(char)('0'+i/100); name[8]=(char)('0'+(i/10)%10); name[9]=(char)('0'+i%10);
+        file=open(name); CHECK(file>=3 && seek(file,0,2)==0); CHECK(!close(file));
+    }
+    CHECK(!fs_control(3,0)); CHECK(!unmount()); CHECK(!fs_control(2,"virtio0"));
+    file=open(path); CHECK(file>=3 && seek(file,0,2)==1048576); CHECK(!close(file));
+    CHECK(create("/initramfs/forbidden")==-SEYRIX_ERR_ROFS);
+    (void)print(writer ? "PASS: SXFS8B writer " : "PASS: SXFS8B reader ");
+    (void)print("1048576 exact bytes, 256 objects, depth 4, checksum "); print_integer(checksum); (void)putchar('\n');
+    return 0;
+}

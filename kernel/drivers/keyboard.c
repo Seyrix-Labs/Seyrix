@@ -1,4 +1,5 @@
 #include <seyrix/keyboard.h>
+#include <seyrix/graphics.h>
 #include <seyrix/tty.h>
 #include <seyrix/scheduler.h>
 #include <seyrix/sync.h>
@@ -22,6 +23,7 @@ char keyboard_translate(char c, bool shift, bool caps)
 }
 void keyboard_push(char c)
 {
+    if (graphics_active()) { return; }
     /* IRQ producer: drop newest, retain FIFO order, never allocate. */
     if (used == CAPACITY) { ++dropped; return; }
     queue[tail] = c; tail = (tail + 1) % CAPACITY; ++used;
@@ -35,6 +37,7 @@ static void worker(void *arg)
         while (!used) { thread_block_locked(); }
         char c = queue[head]; head = (head + 1) % CAPACITY; --used;
         arch_irq_restore(flags);
+        if (graphics_active()) { continue; }
         int event=(int8_t)c;
         if (event<0 && event>=-(int)CONSOLE_END) { framebuffer_console_navigate((enum console_navigation)-event); }
 #if !defined(SEYRIX_AUTH_DIAGNOSTIC) || defined(SEYRIX_PHYSICAL_ACCEPTANCE)

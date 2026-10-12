@@ -97,6 +97,7 @@ static _Noreturn void phase1_on_stack(void)
     framebuffer_boot_trace(44);
     boot_checkpoint(BOOT_TIMER,BOOT_DONE);
     log_text("Timer initialized.\n");
+    latency_clock_init();
     if (arch_irq_enabled()) { kernel_panic("Interrupts enabled before timer ready"); }
     log_text("PASS: IF clear through Phase 2 initialization.\n");
     arch_irq_enable();
@@ -315,6 +316,7 @@ static _Noreturn void phase1_on_stack(void)
     log_hex("Phase5C process slots final: ",process_live_count());
     log_hex("Phase5C thread slots final: ",thread_live_count());
     process_interactive_stats();
+    ipc_report();
     log_hex("Phase5C invariant failures: ",0);
     if (shell_status || pmm_free_count()!=interactive_baseline || vfs_open_count() || process_live_count()) { kernel_panic("Interactive lifecycle recovery"); }
     log_text("Phase5C interactive session recovered.\n");
@@ -373,6 +375,10 @@ static _Noreturn void phase1_on_stack(void)
         log_hex("Phase5B syscall count: ", syscall_count() - file_calls_before);
         log_hex("Phase5B contained user faults: ", process_user_fault_count() - faults_before);
     }
+#ifdef SEYRIX_REGRESSION
+    syscall_worker_lifetime_test();
+    ipc_lifecycle_test();
+#endif
     framebuffer_boot_message();
     log_text("Entering kernel idle loop.\n");
     thread_block();

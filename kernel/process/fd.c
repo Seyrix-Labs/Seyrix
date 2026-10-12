@@ -1,10 +1,12 @@
 #include <seyrix/fd.h>
 #include <seyrix/vfs.h>
 int fd_open(struct process *p, const char *path)
+{ return fd_open_mode(p,path,false); }
+int fd_open_mode(struct process *p,const char *path,bool writable)
 {
     for (unsigned int i = 3; i < SEYRIX_FD_LIMIT; ++i) {
         if (!p->fds[i]) {
-            struct file *f = 0; int error = vfs_open(path, &f);
+            struct file *f = 0; int error = vfs_open_mode(path, &f,writable);
             if (error) { return error; }
             p->fds[i] = f; return (int)i;
         }

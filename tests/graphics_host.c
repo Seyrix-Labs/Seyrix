@@ -1,0 +1,243 @@
+#include <seyrix/graphics.h>
+#include <seyrix/usb.h>
+#include <seyrix/process.h>
+#include <seyrix/syscall.h>
+#include <seyrix/sync.h>
+#include <seyrix/usercopy.h>
+#include <seyrix/framebuffer.h>
+#include <seyrix/fb_layout.h>
+int64_t seyrix_syscall6(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t);
+#include "../userland/libc/include/seyrix/graphics.h"
+static uint64_t now;
+void *memset(void *pointer,int value,size_t length)
+{ uint8_t *p=pointer; for(size_t i=0;i<length;++i) {p[i]=(uint8_t)value;} return pointer; }
+uint64_t kernel_time_ns(void) { return now; }
+uint64_t latency_time_ns(void) { return now; }
+uint64_t latency_clock_tsc_hz(void) { return 0; }
+uint64_t latency_clock_resolution_ns(void) { return 10000000; }
+uint64_t timer_period_ns(void) { return 10000000; }
+uint64_t thread_current_id(void) { return 1; }
+bool thread_wake_event(uint64_t id) { (void)id; return true; }
+bool thread_wake(uint64_t id) { (void)id; return true; }
+void arch_syscall_block(void) { graphics_key(42,true,0); }
+static uint8_t ram[65536];
+static bool mode,available=true,fail_copy;
+static unsigned int presentations,restores;
+static uint32_t first;
+static int32_t dest_x,dest_y;
+void log_hex(const char *label,uint64_t value) { (void)label; (void)value; }
+irq_state arch_irq_save(void) { return 0; }
+void arch_irq_restore(irq_state f) { (void)f; }
+bool usercopy_from(void *dst,uint64_t src,size_t n)
+{
+    if(fail_copy || src<0x400000 || src-0x400000>sizeof(ram) || n>sizeof(ram)-(src-0x400000)) { return false; }
+    uint8_t *d=dst; for(size_t i=0;i<n;++i) { d[i]=ram[src-0x400000+i]; } return true;
+}
+bool usercopy_to(uint64_t dst,const void *src,size_t n)
+{
+    if(fail_copy || dst<0x400000 || dst-0x400000>sizeof(ram) || n>sizeof(ram)-(dst-0x400000)) { return false; }
+    const uint8_t *s=src; for(size_t i=0;i<n;++i) { ram[dst-0x400000+i]=s[i]; } return true;
+}
+bool framebuffer_graphics_info(struct gfx_display *d)
+{ *d=(struct gfx_display){1024,768,GFX_XRGB8888,GFX_WIDTH_MAX,GFX_HEIGHT_MAX,0}; return available; }
+void framebuffer_graphics_mode(bool enabled) { mode=enabled; restores+=!enabled; }
+void framebuffer_graphics_present(const uint32_t *p,unsigned int w,unsigned int h,int32_t x,int32_t y)
+{ (void)w;(void)h; ++presentations; first=p[0];dest_x=x;dest_y=y; }
+static struct process p={.pid=11,.stdio=true},other={.pid=12,.stdio=true};
+static int64_t call(struct process *process,uint64_t op,uint64_t token,uint64_t argument)
+{ struct syscall_frame f={.rdi=op,.rsi=token,.rdx=argument};return graphics_syscall(&f,process); }
+/* Same deterministic producer/consumer workload for retained original and
+ * current production queue implementations. Return observed dequeues. */
+static uint64_t burst_drops;
+static int32_t burst_first,burst_final;
+__declspec(dllexport) int graphics_burst_first(void) {return burst_first;}
+__declspec(dllexport) int graphics_burst_final(void) {return burst_final;}
+__declspec(dllexport) int graphics_burst_drops(void) {return (int)burst_drops;}
+__declspec(dllexport) int graphics_burst_measure(void)
+{
+    int64_t lease=call(&p,GFX_ACQUIRE,0,0);
+    if(lease<0) {return -1;}
+    (void)call(&p,GFX_EVENT,(uint64_t)lease,0x400100);
+    for(unsigned int i=0;i<500;++i) {now+=10000000; graphics_mouse(1,0,0);}
+    int count=0;
+    struct gfx_event e;
+    while(call(&p,GFX_EVENT,(uint64_t)lease,0x400100)==1) {
+        if(!usercopy_from(&e,0x400100,sizeof(e))) {return -2;}
+        if(!count) {burst_first=e.x;} burst_final=e.x; burst_drops=e.dropped; ++count;
+    }
+    (void)call(&p,GFX_RELEASE,(uint64_t)lease,0);
+    return count;
+}
+#define CHECK(x) do { if(!(x)) { return __LINE__; } } while(0)
+#define PUT(address,value) CHECK(usercopy_to(address,&value,sizeof(value)))
+__declspec(dllexport) int graphics_host_test(void)
+{
+    CHECK(call(&p,GFX_QUERY,0,1)==-SEYRIX_ERR_FAULT);
+    available=false; CHECK(call(&p,GFX_ACQUIRE,0,0)==-SEYRIX_ERR_NOENT); available=true;
+    other.stdio=false;CHECK(call(&other,GFX_ACQUIRE,0,0)==-SEYRIX_ERR_ACCESS);other.stdio=true;
+    int64_t lease=call(&p,GFX_ACQUIRE,0,0); CHECK(lease>0 && mode && graphics_active());
+    CHECK(call(&other,GFX_ACQUIRE,0,0)==-SEYRIX_ERR_BUSY);
+    CHECK(call(&other,GFX_RELEASE,(uint64_t)lease,0)==-SEYRIX_ERR_ACCESS);
+    CHECK(call(&p,GFX_RELEASE,(uint64_t)lease+1,0)==-SEYRIX_ERR_ACCESS);
+    CHECK(call(&p,GFX_CREATE,(uint64_t)lease,1)==-SEYRIX_ERR_FAULT);
+    struct gfx_surface s={0x401000,128,64,512,GFX_XRGB8888};
+    struct gfx_surface bad=s;
+    for(unsigned int i=0;i<7;++i) {
+        bad=s;
+        switch(i) {case 0:bad.width=UINT32_MAX;break;case 1:bad.height=UINT32_MAX;break;case 2:bad.stride=UINT32_MAX;break;
+        case 3:bad.width=0;break;case 4:bad.buffer=UINT64_MAX-4;break;case 5:bad.buffer=0x7ffffffc;break;case 6:bad.format=2;break;}
+        PUT(0x400000,bad);CHECK(call(&p,GFX_CREATE,(uint64_t)lease,0x400000)==-SEYRIX_ERR_INVAL);
+    }
+    PUT(0x400000,s);uint64_t handles[4];
+    for(unsigned int i=0;i<4;++i) { int64_t id=call(&p,GFX_CREATE,(uint64_t)lease,0x400000);CHECK(id>0);handles[i]=(uint64_t)id; }
+    CHECK(call(&p,GFX_CREATE,(uint64_t)lease,0x400000)==-SEYRIX_ERR_NOSPC);
+    CHECK(call(&p,GFX_DESTROY,(uint64_t)lease,999)==-SEYRIX_ERR_BADF);
+    struct gfx_present present={handles[0],INT32_MIN,INT32_MAX};PUT(0x400040,present);
+    ((uint32_t *)(void *)(ram+4096))[0]=0x123456;
+    CHECK(call(&p,GFX_PRESENT,(uint64_t)lease,0x400040)==0 && presentations==1 && first==0x123456 && dest_x==INT32_MIN && dest_y==INT32_MAX);
+    fail_copy=true;CHECK(call(&p,GFX_PRESENT,(uint64_t)lease,0x400040)==-SEYRIX_ERR_FAULT && presentations==1);fail_copy=false;
+    CHECK(call(&p,GFX_DESTROY,(uint64_t)lease,handles[0])==0);
+    CHECK(call(&p,GFX_PRESENT,(uint64_t)lease,0x400040)==-SEYRIX_ERR_BADF);
+    PUT(0x400000,s);int64_t replacement=call(&p,GFX_CREATE,(uint64_t)lease,0x400000);CHECK(replacement>0 && (uint64_t)replacement!=handles[0]);
+    CHECK(call(&p,GFX_EVENT,(uint64_t)lease,0x400100)==1);
+    struct gfx_event e;CHECK(usercopy_from(&e,0x400100,sizeof(e)) && e.type==GFX_RESYNC);
+    uint64_t last=e.sequence;
+    graphics_mouse(127,-128,7);
+    CHECK(call(&p,GFX_EVENT,(uint64_t)lease,1)==-SEYRIX_ERR_FAULT);
+    CHECK(call(&p,GFX_EVENT,(uint64_t)lease,0x400100)==1);CHECK(usercopy_from(&e,0x400100,sizeof(e)));
+    CHECK(e.type==GFX_MOVE && e.x==639 && e.y==256 && e.sequence>last);last=e.sequence;
+    for(unsigned int i=0;i<3;++i) {
+        CHECK(call(&p,GFX_EVENT,(uint64_t)lease,0x400100)==1);CHECK(usercopy_from(&e,0x400100,sizeof(e)));
+        CHECK(e.type==GFX_BUTTON && e.code==i && e.value==1 && e.buttons==7 && e.sequence>last);last=e.sequence;
+    }
+    for(unsigned int i=0;i<20;++i) { graphics_mouse(-128,127,7); }
+    while(call(&p,GFX_EVENT,(uint64_t)lease,0x400100)==1) { CHECK(usercopy_from(&e,0x400100,sizeof(e))); CHECK(e.sequence>last);last=e.sequence; }
+    CHECK(e.x==0 && e.y==767);
+    for(unsigned int i=0;i<GFX_QUEUE+5;++i) { graphics_key(20,(i&1)!=0,0); }
+    for(unsigned int i=0;i<GFX_QUEUE;++i) {
+        CHECK(call(&p,GFX_EVENT,(uint64_t)lease,0x400100)==1);CHECK(usercopy_from(&e,0x400100,sizeof(e)));CHECK(e.type==GFX_KEY && e.sequence>last);last=e.sequence;
+    }
+    CHECK(call(&p,GFX_EVENT,(uint64_t)lease,0x400100)==1);CHECK(usercopy_from(&e,0x400100,sizeof(e)));CHECK(e.type==GFX_RESYNC && e.dropped==5 && e.sequence>last);
+    /* Hundreds of absolute moves collapse, without crossing transitions. */
+    for(unsigned int i=0;i<500;++i) { now+=10000000; graphics_mouse(1,0,7); }
+    CHECK(call(&p,GFX_EVENT,(uint64_t)lease,0x400100)==1);
+    CHECK(usercopy_from(&e,0x400100,sizeof(e)) && e.type==GFX_MOVE && e.x==500);
+    CHECK(call(&p,GFX_EVENT,(uint64_t)lease,0x400100)==0);
+    graphics_mouse(1,0,7); graphics_mouse(1,0,6); graphics_mouse(1,0,6);
+    graphics_key(4,true,0); graphics_mouse(1,0,6);
+    uint32_t types[]={GFX_MOVE,GFX_BUTTON,GFX_MOVE,GFX_KEY,GFX_MOVE};
+    for(unsigned int i=0;i<5;++i) {
+        CHECK(call(&p,GFX_EVENT,(uint64_t)lease,0x400100)==1);
+        CHECK(usercopy_from(&e,0x400100,sizeof(e)) && e.type==types[i]);
+        if(i==1) { CHECK(e.code==0 && e.value==0 && e.buttons==6); }
+    }
+    CHECK(call(&p,GFX_WAIT,(uint64_t)lease,0)==0);
+    CHECK(call(&p,GFX_EVENT,(uint64_t)lease,0x400100)==1);
+    graphics_mouse(0,0,7);
+    CHECK(call(&p,GFX_EVENT,(uint64_t)lease,0x400100)==1);
+    graphics_disconnect(GFX_MOUSE);
+    for(unsigned int i=0;i<3;++i) {
+        CHECK(call(&p,GFX_EVENT,(uint64_t)lease,0x400100)==1);CHECK(usercopy_from(&e,0x400100,sizeof(e)));CHECK(e.type==GFX_BUTTON && !e.value && !e.buttons);
+    }
+    CHECK(call(&p,GFX_EVENT,(uint64_t)lease,0x400100)==1);CHECK(usercopy_from(&e,0x400100,sizeof(e)));CHECK(e.type==GFX_DISCONNECT && e.code==GFX_MOUSE);
+    graphics_cleanup(other.pid);CHECK(mode);graphics_cleanup(p.pid);CHECK(!mode && !graphics_active() && restores==1);
+    CHECK(call(&p,GFX_EVENT,(uint64_t)lease,0x400100)==-SEYRIX_ERR_ACCESS);
+    int64_t newlease=call(&p,GFX_ACQUIRE,0,0);CHECK(newlease>0 && newlease!=lease);
+    CHECK(call(&p,GFX_DESTROY,(uint64_t)newlease,(uint64_t)replacement)==-SEYRIX_ERR_BADF);
+    CHECK(call(&p,GFX_RELEASE,(uint64_t)newlease,0)==0 && restores==2);
+    p.termination_pending=true;CHECK(call(&p,GFX_ACQUIRE,0,0)==-SEYRIX_ERR_ACCESS);p.termination_pending=false;
+    return 0;
+}
+static unsigned int key_count,press_count,release_count;
+static void key_emit(uint8_t key,bool pressed,void *context)
+{ (void)key;(void)context;++key_count;if(pressed) {++press_count;}else{++release_count;} }
+static void emit(char c,void *context) { (void)c;(void)context; }
+char keyboard_translate(char c,bool shift,bool caps) { (void)shift;(void)caps;return c; }
+char keyboard_navigation(unsigned int usage,bool shift) { (void)usage;(void)shift;return 0; }
+__declspec(dllexport) int graphics_hid_test(void)
+{
+    int8_t x=0,y=0;uint8_t buttons=0;uint8_t report[8]={7,128,127};
+    CHECK(hid_mouse_report(report,3,&x,&y,&buttons) && x==-128 && y==127 && buttons==7);
+    for(unsigned int size=0;size<9;++size) { CHECK(hid_mouse_report(report,size,&x,&y,&buttons)==(size>=3)); }
+    report[0]=8;CHECK(!hid_mouse_report(report,3,&x,&y,&buttons));CHECK(!hid_mouse_report(0,3,&x,&y,&buttons));
+    struct hid_keyboard k={{0}};uint8_t r[8]={2,0,20,20};
+    CHECK(hid_keyboard_events(&k,r,8,emit,key_emit,0) && key_count==2 && press_count==2);
+    CHECK(hid_keyboard_events(&k,r,8,emit,key_emit,0) && key_count==2);
+    r[2]=1;CHECK(!hid_keyboard_events(&k,r,8,emit,key_emit,0) && key_count==2);
+    r[2]=0;r[3]=0;r[0]=0;CHECK(hid_keyboard_events(&k,r,8,emit,key_emit,0) && release_count==2);
+    r[1]=1;CHECK(!hid_keyboard_events(&k,r,8,emit,key_emit,0));
+    return 0;
+}
+__declspec(dllexport) int graphics_latency_test(void)
+{
+    int64_t lease=call(&p,GFX_ACQUIRE,0,0); CHECK(lease>0);
+    CHECK(call(&p,GFX_EVENT,(uint64_t)lease,0x400100)==1);
+    CHECK(call(&other,GFX_DIAGNOSTICS,(uint64_t)lease,0x400200)==-SEYRIX_ERR_ACCESS);
+    CHECK(call(&p,GFX_DIAGNOSTICS,(uint64_t)lease,1)==-SEYRIX_ERR_FAULT);
+    for(unsigned int i=0;i<GFX_QUEUE-1;++i) {graphics_key(4,(i&1)!=0,0);}
+    graphics_mouse(1,0,0); graphics_mouse(1,0,0); /* Full tail still coalesces. */
+    graphics_mouse(1,0,1); /* Move coalesces, button cannot fit. */
+    graphics_mouse(1,0,1); /* Never replace across dropped button barrier. */
+    struct gfx_diagnostics d;
+    CHECK(call(&p,GFX_DIAGNOSTICS,(uint64_t)lease,0x400200)==0);
+    CHECK(usercopy_from(&d,0x400200,sizeof(d)) && d.queue_peak==GFX_QUEUE && d.coalesced==2 && d.dropped==2);
+    struct gfx_event e;
+    for(unsigned int i=0;i<GFX_QUEUE-1;++i) {
+        CHECK(call(&p,GFX_EVENT,(uint64_t)lease,0x400100)==1);
+        CHECK(usercopy_from(&e,0x400100,sizeof(e)) && e.type==GFX_KEY && e.value==(i&1));
+    }
+    now+=30000000;
+    CHECK(call(&p,GFX_EVENT,(uint64_t)lease,0x400100)==1);
+    CHECK(usercopy_from(&e,0x400100,sizeof(e)) && e.type==GFX_MOVE && e.x==515 && !e.buttons);
+    CHECK(call(&p,GFX_EVENT,(uint64_t)lease,0x400100)==1);
+    CHECK(usercopy_from(&e,0x400100,sizeof(e)) && e.type==GFX_RESYNC && e.x==516 && e.buttons==1 && e.dropped==2);
+    CHECK(call(&p,GFX_DIAGNOSTICS,(uint64_t)lease,0x400200)==0);
+    CHECK(usercopy_from(&d,0x400200,sizeof(d)) && d.event_age_max_ns>=30000000);
+    graphics_mouse(1,0,1); graphics_key(4,false,0);
+    graphics_cleanup(p.pid);
+    int64_t next=call(&p,GFX_ACQUIRE,0,0); CHECK(next>lease);
+    CHECK(call(&p,GFX_DIAGNOSTICS,(uint64_t)next,0x400200)==0);
+    CHECK(usercopy_from(&d,0x400200,sizeof(d)) && !d.coalesced && !d.dropped && !d.event_age_max_ns && !d.presentations);
+    CHECK(call(&p,GFX_EVENT,(uint64_t)next,0x400100)==1);
+    CHECK(usercopy_from(&e,0x400100,sizeof(e)) && e.type==GFX_RESYNC && !e.buttons && e.x==512);
+    CHECK(call(&p,GFX_EVENT,(uint64_t)next,0x400100)==0);
+    CHECK(call(&p,GFX_RELEASE,(uint64_t)next,0)==0);
+    next=call(&p,GFX_ACQUIRE,0,0);CHECK(next>0);
+    CHECK(call(&p,GFX_EVENT,(uint64_t)next,0x400100)==1);
+    CHECK(call(&other,GFX_LATENCY_DIAGNOSTICS,(uint64_t)next,0x400300)==-SEYRIX_ERR_ACCESS);
+    CHECK(call(&p,GFX_LATENCY_DIAGNOSTICS,(uint64_t)next,1)==-SEYRIX_ERR_FAULT);
+    graphics_mouse(1,0,0);now+=12000000;
+    CHECK(call(&p,GFX_EVENT,(uint64_t)next,1)==-SEYRIX_ERR_FAULT);
+    CHECK(call(&p,GFX_EVENT,(uint64_t)next,0x400100)==1);
+    now+=1000;CHECK(call(&p,GFX_EVENT_RECEIVED,(uint64_t)next,0)==0);
+    now+=2000000;CHECK(call(&p,GFX_CURSOR_DONE,(uint64_t)next,0)==0);
+    struct gfx_latency_diagnostics latency;
+    CHECK(call(&p,GFX_LATENCY_DIAGNOSTICS,(uint64_t)next,0x400300)==0);
+    CHECK(usercopy_from(&latency,0x400300,sizeof(latency)));
+    CHECK(!latency.tsc_hz && latency.resolution_ns==10000000);
+    CHECK(latency.stages[GFX_STAGE_AGE].count==1 && latency.stages[GFX_STAGE_AGE].max_ns==12000000);
+    CHECK(latency.stages[GFX_STAGE_AGE].p95_upper_ns==UINT64_MAX);
+    CHECK(latency.stages[GFX_STAGE_RECEIVE].count==1 && latency.stages[GFX_STAGE_RECEIVE].max_ns==1000);
+    CHECK(latency.stages[GFX_STAGE_CURSOR].count==1 && latency.stages[GFX_STAGE_CURSOR].max_ns==14001000);
+    CHECK(call(&p,GFX_CURSOR_DONE,(uint64_t)next,0)==0);
+    CHECK(call(&p,GFX_LATENCY_DIAGNOSTICS,(uint64_t)next,0x400300)==0);
+    CHECK(usercopy_from(&latency,0x400300,sizeof(latency)) && latency.stages[GFX_STAGE_CURSOR].count==1);
+    CHECK(call(&p,GFX_RELEASE,(uint64_t)next,0)==0);
+    return 0;
+}
+__declspec(dllexport) int graphics_pixels_test(void)
+{
+    uint32_t guard[18];for(unsigned int i=0;i<18;++i) {guard[i]=0xdeadbeef;}
+    gfx_rect(guard+1,4,4,-2,-2,4,4,0xff);
+    CHECK(guard[0]==0xdeadbeef && guard[17]==0xdeadbeef && guard[1]==0xff && guard[6]==0xff && guard[7]==0xdeadbeef);
+    gfx_rect(guard+1,4,4,INT32_MIN,INT32_MIN,UINT32_MAX,UINT32_MAX,0x44);
+    for(unsigned int i=1;i<=16;++i) {CHECK(guard[i]==0x44);}
+    gfx_pixel(guard+1,4,4,4,4,0);gfx_pixel(guard+1,4,4,-1,-1,0);
+    gfx_rect(guard+1,UINT32_MAX,UINT32_MAX,0,0,1,1,0);
+    CHECK(guard[0]==0xdeadbeef && guard[1]==0x44 && guard[17]==0xdeadbeef);
+    struct limine_framebuffer f={.red_mask_size=5,.red_mask_shift=11,.green_mask_size=6,.green_mask_shift=5,.blue_mask_size=5,.blue_mask_shift=0};
+    CHECK(fb_pack(&f,255,0,0)==0xf800 && fb_pack(&f,0,255,0)==0x7e0 && fb_pack(&f,0,0,255)==31 && fb_pack(&f,255,255,255)==65535);
+    f.red_mask_size=f.green_mask_size=f.blue_mask_size=8;f.red_mask_shift=0;f.green_mask_shift=8;f.blue_mask_shift=16;
+    CHECK(fb_pack(&f,0x12,0x34,0x56)==0x563412);
+    return 0;
+}

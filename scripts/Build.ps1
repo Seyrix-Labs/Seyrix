@@ -1,15 +1,20 @@
-param([switch]$NoFramebuffer, [switch]$PhysicalAcceptance, [switch]$PhysicalPartitionPreflight, [switch]$PhysicalBootTrace, [ValidateRange(0,8)][int]$ConsoleVisibility=0, [ValidateRange(0,24)][int]$StartupCheckpoint=0, [ValidateRange(0,20)][int]$DescriptorCheckpoint=0, [switch]$EarlyFramebufferDiagnostic, [ValidateRange(0,11)][int]$BootCheckpoint=11, [switch]$NvmeDiagnostic, [switch]$DisableNvme, [switch]$PanicTest, [switch]$Regression, [switch]$UsbPoll, [switch]$Phase6B1, [switch]$Phase6B2, [switch]$Phase7A, [switch]$PciLegacy, [switch]$PciIrqDeliveryTest,
+param([switch]$GraphicsTest, [switch]$NoFramebuffer, [switch]$PhysicalAcceptance, [switch]$PhysicalPartitionPreflight, [switch]$PhysicalBootTrace, [ValidateRange(0,8)][int]$ConsoleVisibility=0, [ValidateRange(0,24)][int]$StartupCheckpoint=0, [ValidateRange(0,20)][int]$DescriptorCheckpoint=0, [switch]$EarlyFramebufferDiagnostic, [ValidateRange(0,11)][int]$BootCheckpoint=11, [switch]$NvmeDiagnostic, [switch]$DisableNvme, [switch]$PanicTest, [switch]$Regression, [switch]$UsbPoll, [switch]$Phase6B1, [switch]$Phase6B2, [switch]$Phase7A, [switch]$PciLegacy, [switch]$PciIrqDeliveryTest,
     [ValidateSet('None','Bar','Reset','Cnr','Capability','CommandError','CompletionTimeout')]
     [string]$UsbFault='None',
     [ValidateSet('Default','MSI','INTx')][string]$NvmeIrq='Default',
     [ValidateSet('Default','MSI','INTx')][string]$AhciIrq='Default',
-    [switch]$Phase7C1, [switch]$Phase7C3, [switch]$Phase7D, [switch]$PhysicalStorageWriteTest, [switch]$PhysicalStorageIdentity, [switch]$PhysicalAuthorizationDiagnostic,
+    [switch]$Phase7C1, [switch]$Phase7C3, [switch]$Phase7D, [switch]$Phase8A, [switch]$Phase8B, [switch]$Phase8C, [ValidateRange(0,3)][int]$Phase8CInterruptionStage=0, [switch]$PhysicalStorageWriteTest, [switch]$PhysicalStorageIdentity, [switch]$PhysicalAuthorizationDiagnostic,
     [string]$PhysicalStorageWriteTarget='', [string]$PhysicalStorageWriteConfirmation='',
     [string]$PhysicalStorageWriteSerial='', [string]$PhysicalStorageWriteWwn='',
     [string]$PhysicalStorageWriteController='', [ValidateRange(-1,31)][int]$PhysicalStorageWritePort=-1,
     [ValidateSet('Normal', 'Divide', 'InvalidOpcode', 'PageFault', 'Guard', 'MissingResponse', 'MalformedResponse', 'Memory', 'StackOverflow', 'WriteProtect', 'NoExecute', 'Timer', 'Unrouted')]
     [string]$Test = 'Normal')
 . "$PSScriptRoot/Common.ps1"
+if ($GraphicsTest -and ($Regression -or $PhysicalAcceptance -or $PhysicalAuthorizationDiagnostic -or $PhysicalStorageWriteTest -or $PhysicalStorageIdentity -or $PhysicalPartitionPreflight -or $Phase8A -or $Phase8B -or $Phase8C -or $NoFramebuffer -or $Test -ne 'Normal')) { throw 'GraphicsTest requires an isolated framebuffer QEMU fixture.' }
+if ($Phase8CInterruptionStage -and !$Phase8C) { throw 'Interruption fixture requires Phase8C.' }
+if (($Phase8C -and ($Phase8A -or $Phase8B)) -or ($Phase8B -and $Phase8A)) { throw 'Select one SXFS format version.' }
+if ($Phase8B -or $Phase8C) { $Phase8A=[switch]::new($true) }
+if ($Phase8A -and ($PhysicalAcceptance -or $PhysicalStorageIdentity -or $PhysicalStorageWriteTest -or $PhysicalAuthorizationDiagnostic -or $PhysicalPartitionPreflight -or $Phase7D -or $Regression -or $Phase7A -or $Phase7C1 -or $Phase7C3 -or $Phase6B1 -or $Phase6B2 -or $Test -ne 'Normal')) { throw 'Phase8A requires an isolated virtual-filesystem build; physical and other test modes are forbidden.' }
 $temporaryBuild = Join-Path $script:Build '.tmp/build'
 if (Test-Path -LiteralPath $temporaryBuild) { Remove-Item -LiteralPath $temporaryBuild -Recurse -Force }
 New-Item -ItemType Directory -Path $temporaryBuild -Force | Out-Null
@@ -49,7 +54,7 @@ if ($DescriptorCheckpoint -and (!$EarlyFramebufferDiagnostic -or $BootCheckpoint
 if ($StartupCheckpoint -and (!$EarlyFramebufferDiagnostic -or $BootCheckpoint -ne 0 -or $DescriptorCheckpoint -or !$DisableNvme -or $NvmeDiagnostic -or $Regression -or $Phase7A -or $Phase6B1 -or $Phase6B2 -or $PanicTest -or $Test -ne 'Normal')) { throw 'StartupCheckpoint requires EarlyFramebufferDiagnostic, BootCheckpoint 0, DisableNvme and the normal startup path.' }
 # A failed build must leave no usable stale deliverable.
 if ($ConsoleVisibility -and ($EarlyFramebufferDiagnostic -or $StartupCheckpoint -or $DescriptorCheckpoint -or !$DisableNvme -or $NvmeDiagnostic -or $Regression -or $Phase7A -or $Phase6B1 -or $Phase6B2 -or $PanicTest -or $Test -ne 'Normal')) { throw 'ConsoleVisibility requires DisableNvme and ordinary startup without early fills, startup checkpoints or alternate test modes.' }
-foreach ($name in @('seyrix-kernel.elf','libseyrix.o','hello.elf','abihello.elf','filetest.elf','fatfiletest.elf','sh.elf','ttytest.elf','ttyfault.elf','ttyprogress.elf','initramfs.sxr','seyrix.iso')) {
+foreach ($name in @('seyrix-kernel.elf','libseyrix.o','hello.elf','abihello.elf','filetest.elf','fatfiletest.elf','sh.elf','ttytest.elf','ttyfault.elf','ttyprogress.elf','sxfstest.elf','initramfs.sxr','seyrix.iso')) {
     $outputPath = Join-Path $script:Build $name
     if (Test-Path -LiteralPath $outputPath) { Remove-Item -LiteralPath $outputPath -Force }
 }
@@ -62,11 +67,16 @@ $sources = @('kernel/arch/x86_64/boot.c', 'kernel/arch/x86_64/serial.c',
     'kernel/core/main.c', 'kernel/core/boot_checkpoint.c', 'kernel/core/panic.c', 'kernel/core/log.c',
     'kernel/core/string.c', 'kernel/memory/pmm.c', 'kernel/memory/vmm_test.c',
     'kernel/interrupts/exceptions.c', 'kernel/interrupts/irq.c', 'kernel/interrupts/irq_test.c',
-    'kernel/arch/x86_64/irq_state.c', 'kernel/arch/x86_64/pic.c', 'kernel/arch/x86_64/pit.c', 'kernel/arch/x86_64/context.S', 'kernel/scheduler/scheduler.c', 'kernel/process/process.c', 'kernel/arch/x86_64/user.S')
+    'kernel/arch/x86_64/irq_state.c', 'kernel/arch/x86_64/pic.c', 'kernel/arch/x86_64/pit.c', 'kernel/arch/x86_64/context.S', 'kernel/scheduler/scheduler.c', 'kernel/process/process.c', 'kernel/process/regions.c', 'kernel/process/startup.c', 'kernel/memory/process_memory_test.c', 'kernel/arch/x86_64/user.S')
 $sources += @('kernel/arch/x86_64/syscall.c', 'kernel/arch/x86_64/syscall.S', 'kernel/syscall/syscall.c', 'kernel/memory/usercopy.c', 'kernel/process/elf.c')
+$sources += 'kernel/ipc/ipc.c'
+if ($Regression) { $sources += @('kernel/ipc/ipc_test.c','kernel/ipc/ipc_test.S') }
 $sources += @('kernel/fs/vfs.c', 'kernel/fs/fat32.c', 'kernel/fs/io.c', 'kernel/fs/initramfs.c', 'kernel/fs/fs_test.c', 'kernel/process/fd.c', 'kernel/syscall/file_syscalls.c')
+if ($Phase8C) { $sources += @('kernel/fs/snapshotfs_v3.c','kernel/fs/sxfs_kernel.c') }
+elseif ($Phase8B) { $sources += @('kernel/fs/snapshotfs_v2.c','kernel/fs/sxfs_kernel.c') }
+elseif ($Phase8A) { $sources += @('kernel/fs/snapshotfs.c','kernel/fs/sxfs_kernel.c') }
 $testMode = @('Normal', 'Divide', 'InvalidOpcode', 'PageFault', 'Guard', 'MissingResponse', 'MalformedResponse', 'Memory', 'StackOverflow', 'WriteProtect', 'NoExecute', 'Timer', 'Unrouted').IndexOf($Test)
-$sources += @('kernel/drivers/framebuffer.c','kernel/drivers/console.c','kernel/drivers/console_benchmark.c','kernel/drivers/tty.c','kernel/drivers/keyboard.c','kernel/drivers/ps2_keyboard.c','kernel/syscall/tty_syscalls.c','kernel/syscall/process_syscalls.c')
+$sources += @('kernel/drivers/graphics.c','kernel/drivers/framebuffer.c','kernel/drivers/console.c','kernel/drivers/console_benchmark.c','kernel/drivers/tty.c','kernel/drivers/keyboard.c','kernel/drivers/ps2_keyboard.c','kernel/syscall/tty_syscalls.c','kernel/syscall/process_syscalls.c')
 $sources += @('kernel/arch/x86_64/lapic.c','kernel/arch/x86_64/pci.c','kernel/drivers/pci.c','kernel/drivers/pci_irq.c','kernel/drivers/pci_mapping.c','kernel/drivers/phase6b2_test.c','kernel/drivers/usb/usb.c','kernel/drivers/usb/xhci_irq.c','kernel/drivers/usb/xhci.c','kernel/drivers/usb/xhci_ring.c','kernel/drivers/usb/xhci_device.c','kernel/drivers/usb/hid_keyboard.c')
 $sources += @('kernel/firmware/acpi.c','kernel/firmware/acpi_boot.c','kernel/firmware/acpi_routing.c','kernel/firmware/power.c','kernel/firmware/power_sync.c','kernel/drivers/pci_routing.c')
 $sources += @('kernel/arch/x86_64/ioapic.c','kernel/arch/x86_64/physical.c','kernel/interrupts/ioapic_model.c','kernel/interrupts/phase6b1_test.c')
@@ -82,6 +92,7 @@ $flags = @('--target=x86_64-unknown-none-elf', '-ffreestanding', '-fno-stack-pro
     '-fno-pic', '-fno-pie', '-mno-red-zone', '-mcmodel=kernel', '-mgeneral-regs-only',
     '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '-g', '-O2',
     '-I', "$script:Root/kernel/include", '-I', "$script:Root/kernel/include/third_party")
+if ($GraphicsTest) { $flags += '-DSEYRIX_GRAPHICS_TEST' }
 foreach ($source in $sources) {
     $object = Join-Path $temporaryBuild (($source -replace '[/\\.]', '_') + '.o')
     $arguments = $flags
@@ -91,6 +102,10 @@ foreach ($source in $sources) {
     $arguments += "-DSEYRIX_TEST_MODE=$testMode"
     if ($PhysicalAcceptance) { $arguments += '-DSEYRIX_PHYSICAL_ACCEPTANCE=1' }
     if ($Phase7D) { $arguments += "-DSEYRIX_PHASE7D=1" }
+    if ($Phase8A) { $arguments += '-DSEYRIX_PHASE8A=1' }
+    if ($Phase8B) { $arguments += '-DSEYRIX_PHASE8B=1' }
+    if ($Phase8C) { $arguments += '-DSEYRIX_PHASE8C=1' }
+    if ($Phase8CInterruptionStage) { $arguments += "-DSEYRIX_PHASE8C_INTERRUPT=$Phase8CInterruptionStage" }
     if ($PhysicalPartitionPreflight) { $arguments += '-DSEYRIX_PARTITION_PREFLIGHT=1' }
     if ($PhysicalStorageIdentity) { $arguments += '-DSEYRIX_STORAGE_IDENTITY=1' }
     if ($PhysicalAuthorizationDiagnostic) { $arguments += '-DSEYRIX_AUTH_DIAGNOSTIC=1' }
@@ -140,6 +155,8 @@ Write-Host "Built $script:Build/seyrix-kernel.elf (PanicTest=$PanicTest, Test=$T
 
 $userFlags = @('--target=x86_64-unknown-none-elf', '-std=c17', '-Wall', '-Wextra', '-Werror', '-Wpedantic', '-ffreestanding', '-fno-builtin', '-fno-stack-protector', '-fno-pic', '-fno-pie', '-mno-red-zone', '-mgeneral-regs-only', '-mcmodel=small', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '-O2', '-I', "$script:Root/userland/libc/include", '-I', "$script:Root/userland/include", '-I', "$script:Root/kernel/include")
 $library = @()
+if ($Phase8B) { $userFlags += '-DSEYRIX_PHASE8B=1' }
+if ($Phase8C) { $userFlags += '-DSEYRIX_PHASE8C=1' }
 foreach ($source in @('userland/libc/string.c','userland/libc/syscalls.c','userland/libc/stdio.c','userland/lib/syscall.S')) {
     $object = Join-Path $temporaryBuild (($source -replace '[/\\.]','_') + '.o')
     Invoke-Tool $tools.Clang ($userFlags + @('-c', "$script:Root/$source", '-o', $object))
@@ -148,14 +165,16 @@ foreach ($source in @('userland/libc/string.c','userland/libc/syscalls.c','userl
 Invoke-Tool $tools.Lld (@('-r','-m','elf_x86_64','-o',"$script:Build/libseyrix.o") + $library)
 $crt = "$temporaryBuild/userland_crt_start.o"
 Invoke-Tool $tools.Clang @('--target=x86_64-unknown-none-elf','-c',"$script:Root/userland/crt/start.S",'-o',$crt)
-foreach ($app in @('hello','filetest','fatfiletest','sh','abihello','ttytest','ttyfault','ttyprogress')) {
+$apps=@('hello','filetest','fatfiletest','sh','abihello','ttytest','ttyfault','ttyprogress')
+if ($Phase8A) { $apps+='sxfstest' }
+foreach ($app in $apps) {
     $object = "$temporaryBuild/userland_apps_${app}_main.o"
     Invoke-Tool $tools.Clang ($userFlags + @('-c', "$script:Root/userland/apps/$app/main.c", '-o', $object))
     $inputs = @($crt,$object,"$script:Build/libseyrix.o")
     if ($app -eq 'abihello') { $inputs = @($object,"$script:Build/libseyrix.o") }
     Invoke-Tool $tools.Lld (@('-m','elf_x86_64','-static','--no-undefined','--fatal-warnings','-z','max-page-size=0x1000','-z','noexecstack','-T',"$script:Root/userland/linker.ld",'-o',"$script:Build/$app.elf") + $inputs)
 }
-& "$PSScriptRoot/New-Initramfs.ps1"
+& "$PSScriptRoot/New-Initramfs.ps1" -Phase8A:$Phase8A
 Remove-Item -LiteralPath $temporaryBuild -Recurse -Force
 $temporaryRoot = Split-Path -Parent $temporaryBuild
 if ((Test-Path -LiteralPath $temporaryRoot) -and !(Get-ChildItem -LiteralPath $temporaryRoot -Force)) {

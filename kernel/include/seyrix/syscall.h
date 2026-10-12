@@ -11,4 +11,5 @@ void syscall_dispatch(struct syscall_frame *frame);
 void process_syscall_enter(struct syscall_frame *frame);
 void syscall_return(struct syscall_frame *frame);
 uint64_t syscall_count(void);
+void syscall_worker_lifetime_test(void);
 #endif

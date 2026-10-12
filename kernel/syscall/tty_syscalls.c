@@ -5,6 +5,7 @@
 #include <seyrix/vfs.h>
 #include <seyrix/usercopy.h>
 #include <seyrix/vmm.h>
+int64_t file_syscall(struct syscall_frame *,struct process *);
 int64_t tty_syscall(struct syscall_frame *f, struct process *p)
 {
     if (f->rax == SEYRIX_SYS_TTY_CLEAR) {
@@ -15,7 +16,7 @@ int64_t tty_syscall(struct syscall_frame *f, struct process *p)
         if (!p->stdio || (f->rax == SEYRIX_SYS_READ ? f->rdi != 0 : f->rdi == 0)) { return -SEYRIX_ERR_BADF; }
     } else {
         if (!fd_get(p,f->rdi)) { return -SEYRIX_ERR_BADF; }
-        return -SEYRIX_ERR_ROFS;
+        return file_syscall(f,p);
     }
     uint64_t size = f->rdx, at = f->rsi;
     if (!size) { return 0; }

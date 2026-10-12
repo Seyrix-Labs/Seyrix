@@ -69,7 +69,7 @@ void virtio_block_tick(void)
         if (d->ready && !d->failed && d->outstanding && kernel_ticks()>=d->deadline) { fail(d,BLOCK_TIMEOUT); }
     }
 }
-static enum block_result transfer_blocks(void *context,uint64_t lba,uint32_t count,void *buffer,size_t bytes,bool writing,bool flushing)
+static enum block_result transfer_blocks(void *context,uint64_t lba,uint32_t count,void *buffer,size_t bytes,bool writing,bool flushing,bool identity)
 {
     struct vblk *d=context;
     if (!arch_irq_enabled() || irq_in_dispatch()) { return BLOCK_INVALID; }
@@ -81,10 +81,11 @@ static enum block_result transfer_blocks(void *context,uint64_t lba,uint32_t cou
     enum block_result result=BLOCK_OK; bool submitted=false;
     while ((count || flushing) && !d->failed) {
         uint32_t n=count>VBLK_TRANSFER/d->sector ? VBLK_TRANSFER/d->sector : count;
-        uint32_t length=n*d->sector;
+        uint32_t length=identity ? 20 : n*d->sector;
+        if (identity) { memset(d->bounce.address,0,20); }
         if (writing && length) { memcpy(d->bounce.address,buffer,length); }
         if (R8(d,0,20)!=15 || !vblk_build(d->ring.address,d->request.physical,d->bounce.physical,flushing ? 512 : length)) { fail(d,BLOCK_IO); break; }
-        uint64_t *header=d->request.address; header[0]=flushing ? 4 : writing ? 1 : 0;
+        uint64_t *header=d->request.address; header[0]=identity ? 8 : flushing ? 4 : writing ? 1 : 0;
         struct vblk_desc *desc=d->ring.address;
         if (writing) { desc[1].flags=1; }
         if (flushing) { desc[0].next=2; } header[1]=lba*(d->sector/512);
@@ -99,18 +100,45 @@ static enum block_result transfer_blocks(void *context,uint64_t lba,uint32_t cou
         d->waiter=0; result=d->result;
         if (result!=BLOCK_OK) { if (writing || flushing) { result=BLOCK_WRITE_UNKNOWN; } break; }
         if (!writing && !flushing) { memcpy(buffer,d->bounce.address,length); }
-        if (flushing) { break; }
+        if (flushing || identity) { break; }
         buffer=(uint8_t *)buffer+length; lba+=n; count-=n;
     }
     if (d->failed) { result=(writing || flushing) && submitted ? BLOCK_WRITE_UNKNOWN : d->result; }
     d->busy=false; arch_irq_restore(f); return result;
 }
 static enum block_result read_blocks(void *c,uint64_t l,uint32_t n,void *b,size_t z)
-{ return transfer_blocks(c,l,n,b,z,false,false); }
+{ return transfer_blocks(c,l,n,b,z,false,false,false); }
 static enum block_result write_blocks(void *c,uint64_t l,uint32_t n,const void *b,size_t z)
-{ return transfer_blocks(c,l,n,(void *)b,z,true,false); }
+{ return transfer_blocks(c,l,n,(void *)b,z,true,false,false); }
 static enum block_result flush_blocks(void *c)
-{ struct vblk*d=c;enum block_result r=transfer_blocks(c,0,0,0,0,false,true);if(r!=BLOCK_OK)block_error_set(d->block,BLOCK_OP_VIRTIO_FLUSH,r,*((volatile uint8_t *)d->request.address+16),0,r==BLOCK_WRITE_UNKNOWN?500:0,r==BLOCK_WRITE_UNKNOWN?"VirtIO flush completion failed or timed out":"VirtIO flush failed before submission");return r; }
+{ struct vblk*d=c;enum block_result r=transfer_blocks(c,0,0,0,0,false,true,false);if(r!=BLOCK_OK)block_error_set(d->block,BLOCK_OP_VIRTIO_FLUSH,r,*((volatile uint8_t *)d->request.address+16),0,r==BLOCK_WRITE_UNKNOWN?500:0,r==BLOCK_WRITE_UNKNOWN?"VirtIO flush completion failed or timed out":"VirtIO flush failed before submission");return r; }
+#ifdef SEYRIX_PHASE8A
+bool virtio_block_sxfs_identity(struct block_device *block)
+{
+#ifdef SEYRIX_PHASE8C
+    static const char expected[20]="SEYRIX-SXFS-8C";
+    const uint64_t sectors=524288;
+#elif defined(SEYRIX_PHASE8B)
+    static const char expected[20]="SEYRIX-SXFS-8B";
+    const uint64_t sectors=32768;
+#else
+    static const char expected[20]="SEYRIX-SXFS-8A";
+    const uint64_t sectors=38;
+#endif
+    for (unsigned int i=0;i<DEVICES;++i) {
+        struct vblk *d=&devices[i];
+        if (d->block!=block || !d->ready || d->failed || d->stopping ||
+            d->pci.segment!=0 || d->pci.bus!=0 || d->pci.device!=6 || d->pci.function!=0 ||
+            block->parent || block->sector_size!=512 || block->blocks!=sectors ||
+            !block->writable || !block->flushable || block->driver!=BLOCK_DRIVER_VIRTIO) { continue; }
+        unsigned char id[512]={0};
+        if (transfer_blocks(d,0,1,id,512,false,false,true)!=BLOCK_OK) { return false; }
+        for (unsigned int j=0;j<20;++j) { if (id[j]!=(unsigned char)expected[j]) { return false; } }
+        return true;
+    }
+    return false;
+}
+#endif
 static void cleanup(struct vblk *d)
 {
     if (d->cleaned) { return; } d->stopping=true; d->ready=false;

@@ -1,4 +1,5 @@
 #include <seyrix/syscall.h>
+#include <seyrix/graphics.h>
 #include <seyrix/abi.h>
 #include <seyrix/process.h>
 #include <seyrix/scheduler.h>
@@ -17,6 +18,32 @@
 #include <seyrix/ahci.h>
 #include <seyrix/vfs.h>
 #include <seyrix/power.h>
+#include <seyrix/time.h>
+#ifdef SEYRIX_REGRESSION
+static struct process *diagnostic_cancel_owner;
+static struct process *stack_cancel_owner;
+struct stack_cancel_request { struct process *owner; uint64_t sentinel; };
+static int64_t stack_cancel_work(void *argument)
+{
+    struct stack_cancel_request *r = argument;
+    irq_state flags = arch_irq_save(); process_terminate(r->owner);
+    if (!r->owner->io_references || r->owner->terminated || !r->owner->termination_pending) { kernel_panic("VFS worker stack pin"); }
+    arch_irq_restore(flags); thread_yield();
+    if (r->sentinel != UINT64_C(0x8d123456)) { kernel_panic("Blocked syscall stack changed"); }
+    r->sentinel = UINT64_C(0x8dabcdef); return 0x8d;
+}
+static bool diagnostic_cancel_checkpoint(void)
+{
+    if (!diagnostic_cancel_owner) { return false; }
+    irq_state flags = arch_irq_save();
+    struct process *p = diagnostic_cancel_owner;
+    process_terminate(p);
+    if (!p->io_references || p->terminated || !p->termination_pending) { kernel_panic("Diagnostic worker lifetime pin"); }
+    arch_irq_restore(flags); return true;
+}
+#else
+static bool diagnostic_cancel_checkpoint(void) { return false; }
+#endif
 static void sys_mount(struct syscall_frame *f,struct process *p)
 {
     if (!p->stdio) { f->rax=(uint64_t)-(int64_t)SEYRIX_ERR_BADF; return; }
@@ -57,7 +84,7 @@ static uint64_t storage_test_waiter;
 static void storage_test_worker(void *argument)
 {
     (void)argument;
-    bool passed=storage_readtest();
+    bool passed=diagnostic_cancel_checkpoint() ? false : storage_readtest();
     (void)arch_irq_save();
     storage_test_pass=passed; storage_test_done=true;
     (void)thread_wake(storage_test_waiter);
@@ -67,22 +94,31 @@ static void storage_test_worker(void *argument)
 static void sys_storage_info(struct syscall_frame *f, struct process *p)
 {
     if (!p->stdio) { f->rax=(uint64_t)-(int64_t)SEYRIX_ERR_BADF; return; }
+#ifdef SEYRIX_REGRESSION
+    if (stack_cancel_owner == p) {
+        struct stack_cancel_request r = {p, UINT64_C(0x8d123456)};
+        int64_t result = vfs_io(stack_cancel_work, &r);
+        if (result != 0x8d || r.sentinel != UINT64_C(0x8dabcdef) || p->io_references || !p->termination_pending) { kernel_panic("VFS worker cancellation unwind"); }
+        f->rax = 0; return;
+    }
+#endif
     if (!f->rdi) { storage_report(); f->rax=0; return; }
     if (f->rdi==2) { ahci_diagnostic_report(); f->rax=0; return; }
     if (f->rdi!=1) { f->rax=(uint64_t)-(int64_t)SEYRIX_ERR_INVAL; return; }
-    if (storage_test_busy) {
+    if (storage_test_busy || p->io_references == UINT32_MAX) {
         const char message[]="READ TEST FAIL: another read test is running\n";
         tty_write(message,sizeof(message)-1); f->rax=(uint64_t)-(int64_t)SEYRIX_ERR_INVAL; return;
     }
     storage_test_busy=true; storage_test_done=false; storage_test_waiter=thread_current_id();
+    ++p->io_references;
     if (!thread_create(storage_test_worker,0)) {
-        storage_test_busy=false;
+        storage_test_busy=false; --p->io_references;
         const char message[]="READ TEST FAIL: worker thread allocation failed\n";
         tty_write(message,sizeof(message)-1);
         f->rax=(uint64_t)-(int64_t)SEYRIX_ERR_INVAL; return;
     }
     while (!storage_test_done) { arch_syscall_block(); }
-    thread_reap(); storage_test_busy=false;
+    thread_reap(); storage_test_busy=false; --p->io_references;
     f->rax=storage_test_pass ? 0 : (uint64_t)-(int64_t)SEYRIX_ERR_INVAL;
 }
 int64_t file_syscall(struct syscall_frame *f, struct process *p);
@@ -91,31 +127,65 @@ int64_t native_syscall(struct syscall_frame *f, struct process *p);
 static void sys_tty(struct syscall_frame *f, struct process *p) { f->rax = (uint64_t)tty_syscall(f,p); }
 static void sys_native(struct syscall_frame *f, struct process *p) { f->rax = (uint64_t)native_syscall(f,p); }
 static void sys_file(struct syscall_frame *f, struct process *p) { f->rax = (uint64_t)file_syscall(f, p); }
+static void sys_graphics(struct syscall_frame *f, struct process *p) { f->rax=(uint64_t)graphics_syscall(f,p); }
+static void sys_ipc(struct syscall_frame *f, struct process *p) { f->rax=(uint64_t)ipc_syscall(f,p); }
 static bool console_test_busy,console_test_done;
 static uint64_t console_test_waiter;
 static void console_test_worker(void *argument)
 {
-    (void)argument; console_benchmark(); (void)arch_irq_save();
+    (void)argument;
+    if (!diagnostic_cancel_checkpoint()) { console_benchmark(); }
+    (void)arch_irq_save();
     console_test_done=true; (void)thread_wake(console_test_waiter); thread_exit();
 }
 static void sys_console_bench(struct syscall_frame *f, struct process *p)
 {
     if (!p->stdio) { f->rax=(uint64_t)-(int64_t)SEYRIX_ERR_BADF; return; }
-    if (console_test_busy) { f->rax=(uint64_t)-(int64_t)SEYRIX_ERR_BUSY; return; }
+    if (console_test_busy || p->io_references == UINT32_MAX) { f->rax=(uint64_t)-(int64_t)SEYRIX_ERR_BUSY; return; }
     console_test_busy=true; console_test_done=false; console_test_waiter=thread_current_id();
-    if (!thread_create(console_test_worker,0)) { console_test_busy=false; f->rax=(uint64_t)-(int64_t)SEYRIX_ERR_NOMEM; return; }
+    ++p->io_references;
+    if (!thread_create(console_test_worker,0)) { console_test_busy=false; --p->io_references; f->rax=(uint64_t)-(int64_t)SEYRIX_ERR_NOMEM; return; }
     while (!console_test_done) { arch_syscall_block(); }
-    thread_reap(); console_test_busy=false; f->rax=0;
+    thread_reap(); console_test_busy=false; --p->io_references; f->rax=0;
 }
+#ifdef SEYRIX_PHASE8A
+static int64_t power_work(void *argument)
+{ uint64_t operation=*(uint64_t *)argument; return power_request(operation==2,operation==3); }
+#endif
 static void sys_power(struct syscall_frame *f,struct process *p)
 {
     if(!p->stdio){f->rax=(uint64_t)-(int64_t)SEYRIX_ERR_BADF;return;}
     if(f->rdi==0){power_status();f->rax=0;return;}
     if(f->rdi>3){f->rax=(uint64_t)-(int64_t)SEYRIX_ERR_INVAL;return;}
+#ifdef SEYRIX_PHASE8A
+    uint64_t operation=f->rdi; f->rax=(uint64_t)vfs_io(power_work,&operation);
+#else
     f->rax=(uint64_t)(int64_t)power_request(f->rdi==2,f->rdi==3);
+#endif
+}
+static void sys_fs(struct syscall_frame *f,struct process *p)
+{
+    (void)p;
+    if (f->rax==SEYRIX_SYS_FS_CONTROL && f->rdi==3) { f->rax=(uint64_t)(int64_t)vfs_sync(); return; }
+    uint64_t address=f->rax==SEYRIX_SYS_FS_CONTROL ? f->rsi : f->rdi;
+    char path[VFS_PATH_MAX]; bool ended=false;
+    for (unsigned int i=0;i<sizeof(path);++i) {
+        if (address>UINT64_MAX-i || !usercopy_from(path+i,address+i,1)) { f->rax=(uint64_t)-(int64_t)SEYRIX_ERR_FAULT; return; }
+        if (!path[i]) { ended=true; break; }
+    }
+    if (!ended) { f->rax=(uint64_t)-(int64_t)SEYRIX_ERR_NAMETOOLONG; return; }
+    int result;
+    if (f->rax==SEYRIX_SYS_FS_CONTROL) {
+        result=f->rdi==1 || f->rdi==2 ? vfs_test_volume(path,f->rdi==1) : -SEYRIX_ERR_INVAL;
+    } else {
+        enum vfs_change op=f->rax==SEYRIX_SYS_CREATE ? VFS_CREATE : f->rax==SEYRIX_SYS_MKDIR ? VFS_MKDIR :
+            f->rax==SEYRIX_SYS_REMOVE ? VFS_REMOVE : VFS_TRUNCATE;
+        result=vfs_change_path(path,op,f->rsi);
+    }
+    f->rax=(uint64_t)(int64_t)result;
 }
 static const struct { uint32_t version; size_t count; const syscall_handler *entries; } syscall_table = {
-    SEYRIX_ABI_VERSION, 17, (const syscall_handler[]){sys_exit, sys_write_debug, sys_getpid, sys_file, sys_file, sys_file, sys_file, sys_tty, sys_tty, sys_native, sys_native, sys_native, sys_native, sys_storage_info,sys_mount,sys_console_bench,sys_power}
+    SEYRIX_ABI_VERSION, 25, (const syscall_handler[]){sys_exit, sys_write_debug, sys_getpid, sys_file, sys_file, sys_file, sys_file, sys_tty, sys_tty, sys_native, sys_native, sys_native, sys_native, sys_storage_info,sys_mount,sys_console_bench,sys_power,sys_fs,sys_fs,sys_fs,sys_fs,sys_fs,sys_graphics,sys_ipc,sys_native}
 };
 void syscall_dispatch(struct syscall_frame *f)
 {
@@ -126,6 +196,7 @@ void syscall_dispatch(struct syscall_frame *f)
     if (!p || p->terminated) { kernel_panic("Syscall without live process"); }
 #ifdef SEYRIX_REGRESSION
     if (!calls) {
+        process_memory_usercopy_test(p);
         uint64_t writable = UINT64_MAX, executable = UINT64_MAX;
         for (unsigned int i = 0; i < p->mappings; ++i) {
             struct page_mapping mapping;
@@ -162,9 +233,36 @@ void process_syscall_enter(struct syscall_frame *f)
         p->fault_vector = 13; process_terminate(p); thread_cancel_process(p); arch_syscall_abandon_user_gs(); thread_exit();
     }
     syscall_dispatch(f);
+    if(p->termination_pending) { process_terminate(p); arch_syscall_abandon_user_gs(); thread_exit(); }
     if (!canonical_user(f->rip) || !canonical_user(f->rsp)) { kernel_panic("Syscall return validation"); }
     /* IRET fallback handles TF/DF/AC and flags whose SYSRET behavior is unsuitable. */
     f->iret = (f->rflags & (UINT64_C(1) | UINT64_C(1) << 8 | UINT64_C(1) << 10 | UINT64_C(1) << 16 | UINT64_C(1) << 18)) != 0;
 }
 void syscall_return(struct syscall_frame *frame) { (void)frame; }
 uint64_t syscall_count(void) { return calls; }
+#ifdef SEYRIX_REGRESSION
+void syscall_worker_lifetime_test(void)
+{
+    uint64_t baseline = pmm_free_count();
+    for (unsigned int mode = 0; mode < 4; ++mode) {
+        /* Invoke the real native wait; UD2 must never be reached after cancel. */
+        unsigned char image[] = {0xb8,0,0,0,0,0xbf,1,0,0,0,0x0f,0x05,0x0f,0x0b};
+        image[1] = mode == 1 ? SEYRIX_SYS_CONSOLE_BENCH : SEYRIX_SYS_STORAGE_INFO;
+        struct process *p = process_create();
+        if (!p || !process_map(p, USER_CODE, false, true, image, sizeof(image))) { kernel_panic("Diagnostic lifetime setup"); }
+        p->stdio = true;
+        if (mode >= 2) { stack_cancel_owner = p; } else { diagnostic_cancel_owner = p; }
+        if (!thread_create_user(p, USER_CODE)) { kernel_panic("Diagnostic lifetime thread"); }
+        uint64_t deadline = kernel_ticks() + 300;
+        while (!p->terminated) {
+            if (kernel_ticks() > deadline) { kernel_panic("Diagnostic lifetime timeout"); }
+            thread_yield();
+        }
+        if (p->fault_vector || p->entries != 1 || p->io_references || storage_test_busy || console_test_busy) { kernel_panic("Diagnostic lifetime unwind"); }
+        diagnostic_cancel_owner = 0; stack_cancel_owner = 0; thread_reap(); process_reap();
+        if (pmm_free_count() != baseline) { kernel_panic("Diagnostic lifetime recovery"); }
+    }
+    log_text("PASS: Phase8D real blocked diagnostic worker cancellation, busy-state unwind and exact PMM recovery.\n");
+    log_text("PASS: Phase8D VFS worker retains cancelled blocked syscall request/argument stacks through yield and repeated exact recovery.\n");
+}
+#endif

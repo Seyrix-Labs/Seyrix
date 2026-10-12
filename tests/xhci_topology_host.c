@@ -3,6 +3,15 @@
 #include "../kernel/drivers/usb/xhci_device.c"
 #define CHECK(x) do { if (!(x)) { return __LINE__; } } while (0)
 static struct xhci_controller fixture;
+static bool mouse_fixture;
+static unsigned int mouse_calls,mouse_disconnects,raw_presses,raw_releases;
+static int8_t mouse_dx,mouse_dy;
+static uint8_t mouse_buttons;
+bool graphics_active(void) { return false; }
+void graphics_key(uint8_t key,bool pressed,void *context) { (void)key;(void)context;if(pressed) {++raw_presses;}else {++raw_releases;} }
+void graphics_mouse(int8_t dx,int8_t dy,uint8_t buttons) { ++mouse_calls;mouse_dx=dx;mouse_dy=dy;mouse_buttons=buttons; }
+void graphics_disconnect(unsigned int kind) { if(kind==GFX_MOUSE) {++mouse_disconnects;} }
+
 static _Alignas(4096) uint8_t memory[64][4096];
 static unsigned int allocated, next_slot, emitted_keys, disables, stops;
 static uint64_t ticks;
@@ -29,6 +38,9 @@ bool irq_in_dispatch(void) { return false; }
 uint64_t thread_current_id(void) { return 1; }
 void arch_irq_restore(irq_state flags) { (void)flags; }
 uint64_t kernel_ticks(void) { return ticks; }
+void graphics_latency_sample(unsigned int stage,uint64_t ns) { (void)stage;(void)ns; }
+uint64_t latency_time_ns(void) { return ticks*10000000; }
+uint64_t kernel_time_ns(void) { return ticks*10000000; }
 void xhci_delay(unsigned int duration) { ticks += duration; }
 void keyboard_push(char c) { if (c) { ++emitted_keys; } }
 char keyboard_translate(char c, bool shift, bool caps) { (void)caps; return shift && c >= 'a' && c <= 'z' ? (char)(c-'a'+'A') : c; }
@@ -139,6 +151,7 @@ void xhci_doorbell(struct xhci_controller *c, unsigned int slot, unsigned int en
         for (unsigned int i = 0; i < length && i < 18; ++i) { d->buffer[i] = descriptor[i]; }
     } else if (request == 6 && type == 128 && (value >> 8) == 2) {
         uint8_t configuration[25] = {9,2,25,0,1,1,0,128,0,9,4,0,0,1,3,1,1,0,7,5,0x81,3,8,0,10};
+        if (mouse_fixture && !hub) { configuration[16]=2; /* eight-byte endpoint, three-byte boot prefix */ }
         if (composite_config && !(value & 255u)) { configuration[14] = 255; }
         if (hub) { configuration[14] = 9; configuration[15] = 0; configuration[16] = d->speed == 3 ? 1 : 0; }
         if (malformed_config) { configuration[9] = 0; }
@@ -177,6 +190,7 @@ void xhci_doorbell(struct xhci_controller *c, unsigned int slot, unsigned int en
 bool xhci_request_wait(struct xhci_controller *c) { c->request.done=c->request.code!=0; return c->request.code == 1 || c->request.code==13; }
 static void reset_fixture(void)
 {
+    pointer_device=0;mouse_fixture=false;mouse_calls=mouse_disconnects=raw_presses=raw_releases=0;
     fixture = (struct xhci_controller){0}; allocated = 0; next_slot = 1; ticks = 0; disables = 0; stops = 0; emitted_keys = 0;
     root_timeout = disappear = disable_timeout = malformed_config = hub_timeout = composite_config = stop_timeout = stop_race = false; hub_tiers = 0; hub_speed = 1; full_packet = 8;
     selected_configuration = selected_protocol_interface = 0;
@@ -332,5 +346,37 @@ __declspec(dllexport) int validate_xhci_storage(void)
     struct block_device *p=block_partition(d->block,"retained-hub-child",1,98); CHECK(p && block_retain(p));
     detach(hub); CHECK(hub->occupied && hub->slot && !hub->active && d->occupied && d->storage_retired && d->parent==hub);
     block_release(p); detach(hub); CHECK(!occupied_count() && allocated==48 && !block_at(0));
+    return 0;
+}
+
+__declspec(dllexport) int validate_xhci_mouse(void)
+{
+    reset_fixture();xhci_ports(&fixture);
+    struct xhci_device *keys=&fixture.devices[0];keys->report[0]=2;keys->report[2]=keys->report[3]=20;
+    struct xhci_trb keys_event={keys->report_trb,1u<<24,(32u<<10)|(keys->dci<<16)|(keys->slot<<24)};
+    xhci_report_event(&fixture,&keys_event);CHECK(raw_presses==2 && !raw_releases);
+    detach(keys);CHECK(raw_releases==2);
+    reset_fixture();mouse_fixture=true;xhci_ports(&fixture);
+    struct xhci_device *d=&fixture.devices[0];
+    CHECK(occupied_count()==1 && d->active && d->mouse && pointer_device==d && allocated==48);
+    CHECK(((struct xhci_trb *)(uintptr_t)d->report_trb)->status==8);
+    d->report[0]=7;d->report[1]=128;d->report[2]=127;
+    struct xhci_trb event={d->report_trb,(13u<<24)|5u,(32u<<10)|(d->dci<<16)|(d->slot<<24)};
+    xhci_report_event(&fixture,&event);
+    CHECK(mouse_calls==1 && mouse_dx==-128 && mouse_dy==127 && mouse_buttons==7 && !emitted_keys);
+    d->report[0]=8;event.parameter=d->report_trb;xhci_report_event(&fixture,&event);CHECK(mouse_calls==1 && fixture.errors==1);
+    d->report[0]=0;event.parameter=d->report_trb;event.status=(13u<<24)|6u;xhci_report_event(&fixture,&event);CHECK(mouse_calls==1 && fixture.errors==2);
+    /* Appended wheel/vendor bytes must not halt a valid boot-prefix packet. */
+    d->report[0]=1;d->report[3]=255;event.parameter=d->report_trb;event.status=(13u<<24)|4u;
+    xhci_report_event(&fixture,&event);CHECK(mouse_calls==2 && d->active && mouse_buttons==1);
+    event.parameter=d->report_trb;event.status=1u<<24;xhci_report_event(&fixture,&event);
+    CHECK(mouse_calls==3 && d->active && d->report_valid==3 && d->report_completions==5 && d->report_arms==6);
+    event.parameter=d->report_trb;event.status=(13u<<24)|9u;xhci_report_event(&fixture,&event);
+    CHECK(mouse_calls==3 && d->report_invalid==3 && d->active);
+    fixture.ports=2;attach(&fixture,0,2,1,1);CHECK(occupied_count()==1 && pointer_device==d);
+    detach(d);CHECK(!occupied_count() && !pointer_device && mouse_disconnects==1 && allocated==48);
+    event.status=1u<<24;xhci_report_event(&fixture,&event);CHECK(mouse_calls==3);
+    attach(&fixture,0,1,1,1);CHECK(occupied_count()==1 && pointer_device==d && allocated==48);
+    detach(d);CHECK(mouse_disconnects==2 && allocated==48);
     return 0;
 }

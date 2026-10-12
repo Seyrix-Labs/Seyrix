@@ -29,7 +29,16 @@ struct xhci_device {
     struct block_device *block;
     struct xhci_ring bulk_out;
     bool storage, storage_retired;
+    bool mouse, input_notified;
     uint64_t report_trb;
+    uint16_t vid, pid;
+    uint32_t report_length, report_completions, report_valid, report_invalid, report_arms;
+    uint32_t report_code, report_remaining;
+    unsigned int diagnostic_samples;
+    bool retirement_logged, valid_logged, invalid_logged;
+    uint32_t report_prefix;
+    uint64_t report_last_ns, report_interval_min_ns, report_interval_max_ns;
+    uint64_t report_intervals, report_service_max_ns;
     bool active;
     bool occupied, hub, quarantined, multi_tt, hub_pending, suppressed, report_pending, retiring;
     struct xhci_device *parent;
@@ -84,6 +93,8 @@ void xhci_doorbell(struct xhci_controller *c, unsigned int slot, unsigned int en
 bool xhci_command(struct xhci_controller *c, uint64_t parameter, uint32_t control, unsigned int *slot);
 bool xhci_request_wait(struct xhci_controller *c);
 void xhci_delay(unsigned int ticks);
+void xhci_input_disconnect(struct xhci_device *);
+void xhci_mouse_diagnostics(struct xhci_controller *);
 void xhci_ports(struct xhci_controller *c);
 void xhci_topology_service(struct xhci_controller *c);
 void xhci_report_event(struct xhci_controller *c, const struct xhci_trb *event);

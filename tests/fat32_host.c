@@ -22,7 +22,7 @@ static enum block_result read_disk(void *ctx,uint64_t lba,uint32_t count,void *b
 static int lookup(const char *p,const struct vnode **out);
 static int64_t read_empty(const struct vnode *n,uint64_t at,void *b,size_t s) { (void)n; (void)at; (void)b; (void)s; return 0; }
 static int enum_empty(const struct vnode *n,uint64_t at,struct seyrix_dirent *e) { (void)n; (void)at; (void)e; return 0; }
-static const struct filesystem bootstrap={lookup,read_empty,enum_empty};
+static const struct filesystem bootstrap={.lookup=lookup,.read=read_empty,.readdir=enum_empty};
 static const struct vnode root={&bootstrap,0,0,true};
 static int lookup(const char *p,const struct vnode **out) { if (p[0]=='/' && !p[1]) { *out=&root; return 0; } return -SEYRIX_ERR_NOENT; }
 EXPORT int fs_attach(const void *data,uint64_t length,uint32_t sector_size)

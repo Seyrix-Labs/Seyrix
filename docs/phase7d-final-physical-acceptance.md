@@ -1,5 +1,11 @@
 # Phase 7D final physical SATA acceptance candidate
 
+2026-10-11 follow-up: the current-source candidate, hash, regression results and
+operator procedure are in [the final readiness review](phase7d-final-readiness-review.md).
+The 20261010 image and results below are preserved historical evidence; use the
+new review's exact image for both manual stages. Physical write and reboot
+persistence remain PENDING.
+
 2026-10-10. This session built and tested a candidate. It did not flash a USB,
 access a physical disk through a raw-disk interface, or execute physical writes.
 

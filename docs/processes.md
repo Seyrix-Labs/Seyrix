@@ -7,7 +7,8 @@ allocation stops before UINT64_MAX and never wraps. The exhaustion path is teste
 by temporarily moving the allocator to its terminal value under disabled IRQs.
 Kernel threads have no process reference. Each user thread carries its process,
 entry RIP, user RSP, dedicated guarded kernel stack and gateway handshake state.
-A process can own up to eight user threads and 128 user mappings.
+A process can own up to eight user threads and 1024 user mappings (Phase8D),
+including up to 32 eager anonymous regions. Phase4 originally used 128 mappings.
 
 ## Address spaces and ownership
 
@@ -164,3 +165,14 @@ idle cleanup after their termination. Wait runs with interrupts disabled,
 atomically publishes its waiter, and suspends via the scheduler. Before
 suspension a syscall restores ordinary GS state, then restores kernel syscall
 GS on resume. Deferred thread reap precedes process frame/address-space reap.
+
+## Phase 8G endpoint ownership
+
+Each process has eight private IPC handle slots and an optional inherited handle.
+Explicit `spawn_ipc` moves one side after fallible ELF/startup/thread allocation
+and before the child can run. Ordinary spawn inherits none; argv and the existing
+startup stack layout are unchanged. PID relationships do not authorize IPC.
+The common termination path revokes all IPC sides at cancellation request,
+including when worker I/O delays final teardown. Peer waits wake immediately;
+process/mapping reap still follows the existing lifetime guards. See
+[IPC design](phase8g-design.md) and [native API](native-ipc-api.md).
