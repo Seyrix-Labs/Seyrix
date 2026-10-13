@@ -1,9 +1,21 @@
-param([switch]$SkipRegression, [ValidatePattern('^phase8d(?:-[a-z0-9]+)?$')][string]$EvidenceName='phase8d')
+param([switch]$SkipRegression, [ValidatePattern('^phase8d(?:-[a-z0-9]+)?$')][string]$EvidenceName='phase8d', [switch]$SnapshotPriorEvidence)
 . "$PSScriptRoot/../scripts/Common.ps1"
 $directory = "$script:Build/verification/$EvidenceName"
 New-Item -ItemType Directory -Force $directory | Out-Null
-if (!$SkipRegression -and !(Test-Path "$directory/prior-phase8c")) {
-    Copy-Item -LiteralPath "$script:Build/verification/phase8c" -Destination "$directory/prior-phase8c" -Recurse
+if (!$SkipRegression -and !(Test-Path -LiteralPath "$directory/prior-phase8c")) {
+    $prior = Join-Path $directory 'prior-phase8c'
+    if ($SnapshotPriorEvidence) {
+        Copy-Item -LiteralPath "$script:Build/verification/phase8c" -Destination $prior -Recurse
+    } else {
+        $files = @(Get-ChildItem -LiteralPath "$script:Build/verification/phase8c" -File -Force -Recurse)
+        [pscustomobject]@{
+            mode='reference-only'
+            path='build/verification/phase8c'
+            files=$files.Count
+            bytes=[int64](($files | Measure-Object -Property Length -Sum).Sum)
+            lastWriteUtc=(Get-Item -LiteralPath "$script:Build/verification/phase8c").LastWriteTimeUtc.ToString('o')
+        } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath "$directory/prior-phase8c-manifest.json"
+    }
 }
 Start-Transcript -Path "$directory/suite.log" -Force | Out-Null
 $results = @()

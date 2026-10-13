@@ -226,10 +226,12 @@ the worker boundary to exercise a cache-independent lifetime interleaving.
 
 Artifacts reside under build/verification/phase8c: host-results.json,
 vfs-results.json, results.json, suite.log, supplemental-host.log,
-regression-host.log, regression-full.log, normal artifacts, all QEMU images,
+regression-host.log, regression-full.log, normal artifacts, QEMU images,
 serial/stderr and command JSON. live/ retains stage fixture artifacts and separate
-interruption/recovery images/logs/results. prior-acceptance/ preserves historical
-Phase8A/8B evidence. Earlier uncommitted work and historical reports were retained.
+interruption/recovery images/logs/results. The runner now records a compact
+prior-acceptance-manifest.json by default; use -SnapshotPriorEvidence only when a
+full copy of Phase8A/8B outputs is specifically needed. Earlier uncommitted work
+and historical reports were retained.
 
 ## Remaining scope limits
 

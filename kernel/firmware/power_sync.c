@@ -65,7 +65,14 @@ bool power_storage_sync(void)
         enum block_result r;
         if(d->offline)r=BLOCK_OFFLINE;
         else if(d->durability==BLOCK_DURABILITY_WRITE_THROUGH){d->durable_generation=d->write_generation;r=BLOCK_OK;}
-        else if(d->durability==BLOCK_DURABILITY_FLUSH)r=block_flush(d);
+        else if(d->durability==BLOCK_DURABILITY_FLUSH){
+#if defined(SEYRIX_STORAGE_IDENTITY) && !defined(SEYRIX_PHYSICAL_ACCEPTANCE)
+            /* Read-only diagnostics intentionally omit the flush entry point. */
+            r=BLOCK_UNSUPPORTED;
+#else
+            r=block_flush(d);
+#endif
+        }
         else r=BLOCK_UNSUPPORTED;
         text(" action=");text(d->durability==BLOCK_DURABILITY_WRITE_THROUGH?"write-through":"flush");text(" operation=");text(operation(d->flush_operation));
         text(" result=");text(result(r));text(" reason=");text(d->error.result==r&&d->error.reason?d->error.reason:reason(r));

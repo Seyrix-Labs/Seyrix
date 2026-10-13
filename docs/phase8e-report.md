@@ -88,8 +88,9 @@ after successful thread creation, still with IF clear. Final native acceptance
 passed under `phase8e-final`, with each of 22 normal app runs performing 20
 invalid launches while its parent is alive. The preliminary 26-process matrix remains in phase8e; the table above records the final 466-process matrix.
 
-`Phase8E.ps1` preserves prior evidence under `phase8e/prior-acceptance`, runs
-the native matrix, then invokes `Phase8D.ps1 -EvidenceName phase8d-8e`.
+`Phase8E.ps1` writes a compact prior-evidence inventory by default (a full copy
+is opt-in with `-SnapshotPriorEvidence`), runs the native matrix, then invokes
+`Phase8D.ps1 -EvidenceName phase8d-8e`.
 That includes the Phase8D memory matrix and complete Phase0–5C chain, physical
 writer fence, physical-block host contracts, FAT32 host, SXFS v3 core/VFS/native
 persistence and live interruption, ordinary write refusal and BIOS/UEFI power

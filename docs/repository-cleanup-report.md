@@ -44,7 +44,7 @@ The full deletion set was 496 generated top-level items/trees selected by the cl
 
 ## Artifact management changes
 
-- Added `scripts/Clean-Build.ps1` with `-DryRun`. It resolves and validates the repository/build paths, refuses reparse points, and only deletes the explicit workspace `build/` contents, root generated logs/temp files, and known cache directories. It preserves the canonical Phase 7D bundle by default. Deleting that bundle requires the conspicuous `-IncludeAcceptanceEvidence` switch.
+- Historical behavior at the time of this report: `Clean-Build.ps1` accepted `-DryRun` and `-IncludeAcceptanceEvidence`. The 2026-10-13 follow-up below supersedes those cleanup semantics; the current script is a safe compatibility wrapper around `Clean.ps1`.
 - Build compiler intermediates now use `build/.tmp/build`; a successful build removes that directory automatically. Failed builds retain temporary objects for diagnosis.
 - Added `tests/Regression.ps1 -Mode Normal|Full`. Normal performs build/static inspection plus BIOS CD and UEFI USB boot. Full invokes the complete Phase 0-7D chain.
 - Added an explicit `Smoke.ps1 -Production` path. Production images are validated by reaching the interactive shell and an interrupt-enabled halted state; existing regression/fault-image expectations remain unchanged.
@@ -110,7 +110,49 @@ The complete historical Phase 0-7D chain was not rerun after cleanup; the focuse
 
 - The canonical package is 705 MiB because it contains a reproducibility source snapshot and validation artifacts. It should remain intact until evidence retention policy explicitly permits archival outside the repository.
 - Normal verified outputs account for another ~139 MiB, primarily the 128 MiB USB image. They are reproducible and can be removed with `Clean-Build.ps1` when not needed.
-- The full regression chain can recreate many GiB. Individual suites should continue placing transient disks/logs under `build/verification/` so the cleanup boundary remains complete.
-- `Clean-Build.ps1 -IncludeAcceptanceEvidence` is intentionally possible but destructive to the canonical local evidence; normal use must omit it.
+- The full regression chain can recreate many GiB. Individual suites place evidence under `build/verification/`, which current cleanup deliberately preserves.
+- The old `-IncludeAcceptanceEvidence` option no longer exists; current cleanup has no mode that deletes acceptance evidence.
 - The working tree contains pre-existing uncommitted Phase 7D source, tests, scripts, and documentation. Cleanup did not attempt to commit, revert, or reinterpret those changes.
 - The legacy physical-write QEMU suite remains intentionally non-runnable. This unresolved state must never be “fixed” by weakening the production fence.
+
+## 2026-10-13 build-directory follow-up
+
+The Windows checkout measured 107,495,760,291 bytes (100.11 GiB) before cleanup.
+`build/verification` accounted for 98.27 GiB, dominated by raw disk fixtures,
+framebuffer captures, and recursively copied prior-acceptance evidence. Those
+artifacts were retained because the test scripts explicitly preserve them.
+Allowlisted compiler/build outputs and `build/iso-root` were removed. After the
+clean kernel build, ISO/USB regeneration, BIOS/UEFI boot verification, and keeping
+the new verification capture/logs, the final tree measured 107,490,377,949 bytes
+(100.108 GiB), a net reduction of 5,382,342 bytes (5.13 MiB). Current category
+totals are 92.17 GiB of `.img`, 6.61 GiB of `.ppm`, 0.68 GiB of `.iso`, 0.25 GiB
+of `.fd`, 0.04 GiB each of logs and `.qcow2`, and 11.6 MiB of object/host outputs.
+
+Current `Clean.ps1` is dry-run by default. `-Apply` requires typing a confirmation;
+`-Full` includes reproducible direct build outputs. Both modes preserve the
+verification tree, physical acceptance bundles, user images, logs, screenshots,
+and `seyrix.iso` / `seyrix-usb.img`. Phase 8E/8F now inventory prior evidence by
+default; `-SnapshotPriorEvidence` requests a full duplicate snapshot for a run.
+
+## Verification history storage follow-up — 2026-10-13
+
+The second audit measured `build/verification` at 98.27 GiB and `build/` at
+100.108 GiB. It identified 2,508 reproducible payload files in historical
+snapshot roots, totaling an estimated 80.67 GiB. The user approved deleting that
+exact set, while preserving compact reports/logs, source/configuration, Git
+metadata, current root ISO/USB images, and paths marked physical or hardware.
+The execution policy rejected the deletion command before it ran. No files were
+deleted, so recovered space is 0 GiB and the build remains 100.108 GiB; the
+target below 20 GiB has not been reached.
+
+`Clean.ps1 -Full` now includes the same fixed historical snapshot roots and
+generated-file allowlist while remaining a dry run unless `-Apply` is supplied
+and the typed confirmation is accepted. Phase 8C–8F now record prior evidence
+inventories by default, and Phase 8G discards its temporary fixture images after
+host regression restoration. PowerShell parsing, `git diff --check`, and the
+`Clean.ps1 -Full` dry run passed. A normal kernel build and ISO/USB regeneration
+passed. BIOS production smoke, regression USB UEFI/framebuffer smoke, and
+production USB UEFI smoke passed; the production ISO/USB were restored and left
+at the project build root. No storage cleanup was completed, and the project
+still requires a local run of `Clean.ps1 -Full -Apply` to reclaim the reviewed
+historical artifacts.

@@ -6,7 +6,148 @@ This report records implementation commit `b015a2b993dc840e12b3dd93f444ca6e0214d
 
 This change repairs F01–F12 and the S01 interrupt-state contract issue from the requested audit, preserving the existing single-CPU scheduler, worker-based filesystem I/O and general-register-only ABI. F03 is resolved by explicitly preventing unsupported extended-state instructions rather than introducing an untested context-switch redesign. No physical hardware verification was performed. No physical disks, raw host devices, destructive storage commands, merge or push were used.
 
-## Repairs and evidence
+## WSL2 supplemental verification — October 13, 2026
+
+The POSIX-only gap recorded in the Windows section below is now closed for
+checkout `e77e53212c837599fd192903c5d04aff86dae608`. The unchanged supported
+`tests/HardeningHost.ps1` runner passed in the existing Ubuntu WSL2 instance:
+five native fixture programs and one ACPI GCC UBSan program, all exit 0, with
+no UBSan diagnostics. Dependencies were installed after explicit authorization.
+See [kernel-hardening-wsl2-verification.md](kernel-hardening-wsl2-verification.md)
+for commands, versions, failures resolved and individual results. Historical
+Windows/QEMU results and their manifests remain unchanged. **NOT READY TO MERGE:**
+physical acceptance and required human review remain outstanding. FPU/SIMD
+context switching remains explicitly deferred.
+
+## Windows final verification and merge handoff — October 13, 2026
+
+This section supersedes the historical merge recommendation. **NOT READY TO
+MERGE: physical acceptance, the POSIX-only fixture gap and required human review
+remain outstanding.** FPU/SIMD context switching remains explicitly deferred.
+
+The actual checkout started at `b44de00b6c29193e8e2773d290a4d520b93a247a`,
+on `fix/kernel-hardening`, with 18 uncommitted cleanup changes. The user explicitly
+requested including and verifying those changes. GitHub [PR #1](https://github.com/Andrew281003/Seyrix/pull/1)
+was already merged; remote `main` was `9dc5c2cdc3009cb7fda3a4c3203382621381a3db`
+and contained the complete hardening implementation. Local `main` was still
+`6e64b31`. This handoff therefore prepares a follow-up PR against GitHub main;
+it does not perform the original merge or change local main. The final published
+commit and PR status belong to the live GitHub handoff, not a predicted SHA here.
+
+### Source review
+
+The production repairs and supporting entry, page-table, context-switch,
+usercopy, VFS worker, cancellation, power and boot paths were inspected directly.
+No kernel runtime source or kernel interface was modified in this follow-up.
+No new critical/high defect was established in this bounded review; finite tests
+and analyzer silence do not prove absence of other defects. This was a direct
+engineering review, not a service-backed repository-wide security scan.
+
+| Boundary | Source-backed reasoning and remaining qualification |
+|---|---|
+| Syscall entry/return | The 152-byte C frame plus 40-byte IRET frame fit the 192-byte reservation. C-call alignment, saved offsets, canonical returns and flag handling were traced through assembly and dispatch. FMASK/CLD clear kernel-entry AC/DF/TF/IF as intended. |
+| Authority | New/reused process slots clear grants. The trusted shell receives administration; ordinary spawn inherits GRAPHICS only. Gates precede administrative copies/work. Isolated SXFS grants bind to an exact immutable initramfs vnode. |
+| Memory/isolation | PMM guards preserve local interrupt state. ELF publication/rollback guards cover metadata mutation, while blocking reads use the existing IF-enabled I/O path. Usercopy validates the full span before copying; private user tables enforce user permissions, NX and W^X. Active address spaces cannot be reaped. |
+| Lifecycle/ownership | Startup rollback removes only the last owned stack mapping under IF clear. Waiter ownership is claimed before sleep and retained through reaping. I/O references prevent cancellation/reaping of a blocked caller's request stack until the worker completes. |
+| Interrupts/scheduling | Caller guards, IRQ frames, CR3/RSP0 updates, blocking SWAPGS and GPR switching were traced. These are single-CPU contracts; local IRQ masking supplies no SMP or NMI synchronization guarantee. |
+| Firmware/power | GAS shifts and package reads are bounded before use; malformed inputs fail closed. Power transitions use an IF-enabled worker and retain conservative synchronization/quiescence refusal. Static `_S5_` searching does not evaluate AML namespaces. |
+| Storage/DMA | DMA32 allocations select complete eligible frames below 4 GiB, zero them before publication and retain controller ownership. Existing timeout/quarantine paths require confirmed DMA inactivity before release. Real controller coherency/timing and malicious-device isolation were not established. |
+| Boot/failure handling | Loader metadata/module validation and initialization order were checked with missing/malformed-response and fault boots. Fatal initialization errors remain fail-stop; recoverable framebuffer/device failures use existing reporting/fallback paths. |
+
+An additional **unverified boot-state assumption** remains: `vmm_init` masks
+specific inherited CR4 features rather than defining a complete feature allowlist.
+The kernel requests Limine base revision 3; the [current protocol](https://github.com/Limine-Bootloader/limine-protocol/blob/trunk/PROTOCOL.md#machine-state-at-entry)
+adds a broader control-register clearing guarantee at revision 5. Tested BIOS
+register evidence shows CR4 `0x20`. Feature state outside the F03 masks, including
+protection-key state if enabled by a different handoff, has no demonstrated
+context contract here. This is a conditional compatibility/security risk, with
+no regression reproduced in the supported pinned-loader configurations. No
+speculative CPU-policy change was made. Review altered boot contracts separately.
+
+### Bugs found and fixed in this follow-up
+
+1. Phase8G's cleanup `finally` deleted recovery backups even when restoration
+   threw. It now releases backups only after all restores and hash checks succeed.
+   Injected restoration failure retains the exact original evidence; success
+   restores it and releases the temporary backup.
+2. Phase8D reference-only inventory created an empty snapshot directory, making a
+   later `-SnapshotPriorEvidence` request skip the copy. Reference mode now leaves
+   no snapshot sentinel. Reference-then-snapshot proof passed for Phase8C–8F.
+3. Historical Markdown/JSON recommendations said READY TO MERGE despite pending
+   physical acceptance. They now require verification and review, and distinguish
+   historical Linux execution from the current Windows run.
+
+The included cleanup changes make deletion opt-in, document its allowlist,
+discard successful ISO staging, reduce duplicate historical payload copies and
+remove two obsolete Aero demo placeholders. No apply-mode cleanup was executed.
+The temporary local proof scripts and raw logs remain ignored under `build/`.
+
+Files in this follow-up (23 paths):
+
+- `.gitignore`; `scripts/Clean.ps1`, `scripts/Clean-Build.ps1`, `scripts/New-Image.ps1`;
+  `tests/Phase5A.ps1` and `tests/Phase8C.ps1` through `tests/Phase8G.ps1`.
+- `docs/build.md`, `docs/repository-cleanup-report.md`, `docs/phase8c-report.md`
+  through `docs/phase8f-report.md`; `docs/kernel-hardening-report.md`,
+  `docs/kernel-hardening-final-review.md`, `docs/kernel-hardening-final-results.json`,
+  `docs/kernel-hardening-windows-results.json`, `docs/kernel-hardening-physical-checklist.md`.
+- Deleted `seyrix_aero_demos/README.md` and `seyrix_aero_demos/index.html`.
+
+### Actual fresh test matrix
+
+| Check | Status | Execution and scope |
+|---|---|---|
+| Host suite entrypoints | PASS: 32/33; FAIL: one platform guard | `Hardening.ps1 -Qemu`: all Windows-supported suites passed; nativehello preparation also passed. Overall runner exit 1 is retained. |
+| HardeningHost native fixtures and GCC UBSan | NOT RUN | The existing POSIX-only guard throws on Windows before fixture execution. Historical Linux 33/33 and sanitizer results above are retained separately, not reported as a fresh Windows pass. |
+| Complete Phase0–5C | PASS | `Phase5C.ps1 -SkipClean`, exit 0: all inherited fault, panic, memory, timer, unrouted-vector and negative controls; BIOS 64/128/256 MiB; scheduler/process/file lifecycle; serial and COM1-absent framebuffer shell checks. |
+| Expanded hardening regression | PASS | `hardening_qemu.py --regression`: BIOS 64/128/256 MiB and UEFI 128 MiB, CPU max; eleven extended-state probes, stack rollback, cancelled worker and existing lifecycle checks. |
+| Ordinary hardening/privilege tests | PASS | Same BIOS RAM matrix and UEFI 128 MiB; real CF/DF/AC/IF, SYSRET/IRET, administrative denial, hello/filetest/status/firmware-refusal checks. |
+| Native IPC and lifecycle | PASS | `Phase8G.ps1 -Qemu -SkipRegression -EvidenceName phase8g-final`: native IPC and lifecycle at 64/128/256 MiB. Its summary deliberately remains `IPC_PASS_REGRESSIONS_PENDING`; the optional companion matrix was not claimed executed. |
+| SXFS persistence/recovery/protection | PASS | `Phase8C.ps1 -SkipRegression`: distinct guests, geometry/identity refusals, protected image hashes, live interruption stages 1–3, recovery and ordinary-image write/format/mount refusal. Writes used disposable regular-file fixtures only. |
+| Storage read-only | PASS | `StorageQemu.ps1`: BIOS/UEFI × 512/4096-byte sectors; GPT/PRP/partition stress, quiescence/release and unchanged backing-image hashes. |
+| USB keyboard | PASS | `UsbKeyboard.ps1`: INTx, MSI and MSI-X BIOS; Both under UEFI; USB-only input with no emulated i8042 and exact PMM recovery. |
+| USB negative cases | PASS | `UsbNegative.ps1`: Bar, Reset, Cnr, Capability, CommandError and CompletionTimeout; bounded failure, DMA accounting/quarantine and surviving shell. |
+| ACPI/power | PASS | `Phase7E.ps1 -SkipBuild`: host malformed-input/refusal contracts, BIOS/UEFI status, actual QMP RESET/SHUTDOWN events, firmware-request refusal and clean four-backend inventory. These are virtual power events. |
+| Clean builds, default deliverables | PASS | Fresh ordinary/regression/isolated kernels compiled every source with strict warnings. `Regression.ps1 -Mode Normal` validated BIOS CD and UEFI raw USB, ELF/archive/image contents and idle IF. Default ISO/USB restored after optional hardening images. |
+| Static analyzer | PASS | All 13 changed kernel C files, default production macros, Clang analyzer exit 0 and no diagnostics. Assembly was reviewed and exercised separately. |
+| Cleanup/evidence proof | PASS | All modified PowerShell scripts parse, `Clean.ps1 -Full` dry run, restoration fault injection, Phase8C–8F inventory/snapshot proofs and `git diff --check`. Apply-mode deletion was not tested or run. |
+| Physical boot/input/storage/power | NOT RUN | No hardware evidence supplied. [Non-destructive acceptance checklist](kernel-hardening-physical-checklist.md) records each pending check. |
+| FPU/SIMD context switching | NOT RUN / DEFERRED | Access denial is tested; save/restore, feature sizing and cross-process extended-state support are not implemented. |
+
+Fresh host evidence: `build/verification/kernel-hardening-20261013-204737/results.json`.
+Full chain: `build/verification/final-phase5c.log`. Further runner: twenty recorded
+steps all exit 0 in `build/verification/final-windows/runner-results.json`, plus
+the eight separate hardening boot result JSONs. Raw source, command, serial,
+register and image evidence remains under `build/verification/`; the compact
+[Windows evidence manifest](kernel-hardening-windows-results.json) records results
+and hashes without committing generated media.
+
+Preliminary sandbox runs failed to execute the installed compiler and access
+GitHub; the same commands succeeded with authorized execution/network access.
+The POSIX guard remains an unsupported-host limitation. A local fault-proof
+fixture initially shadowed its original-path variable through PowerShell dynamic
+scope; using a script-scoped path corrected that fixture. No production assertion
+was weakened, and no kernel fix was inferred from these setup failures.
+
+### Remaining risks and controlled merge gate
+
+Physical CPU/firmware/controller behavior, DMA32/coherency, timeout/quiescence
+timing and real power transitions remain unverified. IRQ-off scan latency is not
+exhaustively bounded. SMP, full AML interpretation and extended CPU-state support
+remain unsupported/deferred. The full historical optional graphics/latency/USB
+topology matrix and service-backed security scan were not rerun. Source changes
+are limited to the explicitly included cleanup/harness/documentation scope;
+neither kernel interfaces nor test assertions were weakened.
+Cleanup CLI compatibility requires review: the former `Clean-Build.ps1 -DryRun`
+and `-IncludeAcceptanceEvidence` switches are replaced by the documented
+`-Full`/`-Apply` flow. No repository caller using those old switches was found.
+
+Publish this follow-up as a **draft**. Require the missing POSIX fixtures,
+non-destructive hardware evidence and human review before a controlled merge.
+The next milestone is platform acceptance and closing these verification gaps,
+with FPU/SIMD and new desktop/GUI work still deferred. No merge was performed by
+this verification session, and no physical disk was written.
+
+## Historical repairs and evidence
 
 Line numbers below refer to the implementation in this branch. Confidence describes the source-level repair; runtime coverage is stated separately. Original defects were established by static evidence; S01's contract violation was established without reproducing a corrupting race.
 

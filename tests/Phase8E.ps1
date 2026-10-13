@@ -1,13 +1,28 @@
-param([switch]$SkipRegression, [ValidatePattern('^phase8e(?:-[a-z0-9]+)?$')][string]$EvidenceName='phase8e')
+param([switch]$SkipRegression, [ValidatePattern('^phase8e(?:-[a-z0-9]+)?$')][string]$EvidenceName='phase8e', [switch]$SnapshotPriorEvidence)
 . "$PSScriptRoot/../scripts/Common.ps1"
 $directory="$script:Build/verification/$EvidenceName"
 New-Item -ItemType Directory -Force $directory | Out-Null
-# Preserve previous acceptance before existing regression runners refresh logs.
+# Record the prior evidence inventory before regression runners refresh logs.
 $prior="$directory/prior-acceptance"
 if (!$SkipRegression -and !(Test-Path $prior)) {
-    New-Item -ItemType Directory $prior | Out-Null
-    foreach ($item in Get-ChildItem "$script:Build/verification" -Force) {
-        if ($item.Name -notlike 'phase8e*' -and $item.Name -ne 'phase8d-8e') { Copy-Item -LiteralPath $item.FullName -Destination $prior -Recurse }
+    $items = @(Get-ChildItem "$script:Build/verification" -Force | Where-Object {
+        $_.Name -notlike 'phase8e*' -and $_.Name -ne 'phase8d-8e'
+    })
+    if ($SnapshotPriorEvidence) {
+        New-Item -ItemType Directory $prior | Out-Null
+        foreach ($item in $items) { Copy-Item -LiteralPath $item.FullName -Destination $prior -Recurse }
+    } else {
+        $inventory = foreach ($item in $items) {
+            $files = if ($item.PSIsContainer) { @(Get-ChildItem -LiteralPath $item.FullName -File -Force -Recurse) } else { @($item) }
+            [pscustomobject]@{
+                path = $item.FullName.Substring($script:Root.Length + 1)
+                files = $files.Count
+                bytes = [int64](($files | Measure-Object -Property Length -Sum).Sum)
+                lastWriteUtc = $item.LastWriteTimeUtc.ToString('o')
+            }
+        }
+        [pscustomobject]@{ mode='reference-only'; entries=@($inventory) } |
+            ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$directory/prior-acceptance-manifest.json"
     }
 }
 Start-Transcript -Path "$directory/suite.log" -Force | Out-Null

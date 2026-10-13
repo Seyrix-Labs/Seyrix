@@ -8,7 +8,7 @@ if ($HostOnly -and $Qemu) { throw 'Choose HostOnly or Qemu, not both.' }
 # files, capture this run separately, and restore originals even on failure.
 function Invoke-PreservedHost {
     param([string]$Name,[string[]]$Directories,[scriptblock]$Work)
-    $saved=@();$original=@{};$backup="$directory/prior-host/$Name";$current="$directory/regressions/$Name"
+    $saved=@();$original=@{};$backup="$directory/.active-host-backups/$Name-$PID";$current="$directory/regressions/$Name"
     New-Item -ItemType Directory -Force $backup,$current | Out-Null
     foreach ($relative in $Directories) {
         $target=Join-Path $script:Build "verification/$relative"
@@ -22,20 +22,35 @@ function Invoke-PreservedHost {
         }
     }
     try { & $Work } finally {
-        foreach($relative in $Directories) {
-            $target=Join-Path $script:Build "verification/$relative"
-            if(Test-Path $target) {
-                foreach($file in Get-ChildItem $target -File) {
-                    $copy=Join-Path $current "$relative/$($file.Name)"
-                    New-Item -ItemType Directory -Force (Split-Path $copy) | Out-Null
-                    Copy-Item -LiteralPath $file.FullName -Destination $copy
-                    if(!$original.ContainsKey($file.FullName)) { Remove-Item -LiteralPath $file.FullName }
+        $restored=$false
+        try {
+            foreach($relative in $Directories) {
+                $target=Join-Path $script:Build "verification/$relative"
+                if(Test-Path $target) {
+                    foreach($file in Get-ChildItem $target -File) {
+                        $copy=Join-Path $current "$relative/$($file.Name)"
+                        New-Item -ItemType Directory -Force (Split-Path $copy) | Out-Null
+                        Copy-Item -LiteralPath $file.FullName -Destination $copy
+                        if(!$original.ContainsKey($file.FullName)) { Remove-Item -LiteralPath $file.FullName }
+                    }
                 }
             }
-        }
-        foreach($item in $saved) {
-            Copy-Item -LiteralPath $item.copy -Destination $item.path -Force
-            if((Get-FileHash $item.path).Hash -ne $item.hash) {throw 'Historical host evidence restoration mismatch.'}
+            foreach($item in $saved) {
+                Copy-Item -LiteralPath $item.copy -Destination $item.path -Force
+                if((Get-FileHash $item.path).Hash -ne $item.hash) {throw 'Historical host evidence restoration mismatch.'}
+            }
+            $restored=$true
+        } finally {
+            # Backup copies are needed only until restoration completes. Keep the
+            # compact logs and JSON results, but discard reproducible disk/capture files.
+            if ($restored) {
+                foreach($file in Get-ChildItem -LiteralPath $backup -File -Recurse -Force -ErrorAction SilentlyContinue) {
+                    Remove-Item -LiteralPath $file.FullName -Force
+                }
+            }
+            foreach($file in Get-ChildItem -LiteralPath $current -File -Recurse -Force -ErrorAction SilentlyContinue | Where-Object {$_.Extension -in @('.img','.ppm')}) {
+                Remove-Item -LiteralPath $file.FullName -Force
+            }
         }
     }
 }
