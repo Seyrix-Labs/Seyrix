@@ -1,12 +1,14 @@
 # Seyrix kernel hardening — final engineering review
 
-Date: October 13, 2026 (Europe/Belgrade). Repository: `Andrew281003/Seyrix`. Branch: `fix/kernel-hardening`.
+Date: October 13, 2026 (Europe/Budapest). Repository: `Andrew281003/Seyrix`. Branch: `fix/kernel-hardening`.
 
 Original audited base: `6e64b31f6513cefe58fdf44b1997efe609b15daa`. Hardening implementation reviewed: `b015a2b993dc840e12b3dd93f444ca6e0214d2ba`. This follow-up adds verification coverage and review documentation; it does not redesign the kernel or change its production capability, allocator, syscall or CPU-state policies.
 
+Current handoff correction: the results below are historical Linux evidence. The Windows follow-up in `kernel-hardening-report.md` governs current readiness. Physical verification and required review remain outstanding. Remote main already contains this implementation through PR #1; this follow-up is not a new merge of the original repairs.
+
 ## Executive summary
 
-**Recommendation: READY TO MERGE**, for the present single-CPU, general-register-only kernel architecture. No unresolved critical or high-severity defect was established in the reviewed repairs. Every F01–F12 repair and S01 was traced through supporting callers, interruption rules, ownership and cleanup paths. Tests support that review; passing tests alone were not used as proof of correctness.
+**Recommendation: PHYSICAL VERIFICATION AND REVIEW REQUIRED**, for the present single-CPU, general-register-only kernel architecture. No unresolved critical or high-severity defect was established in the reviewed repairs. Every F01–F12 repair and S01 was traced through supporting callers, interruption rules, ownership and cleanup paths. Tests support that review; passing tests alone were not used as proof of correctness.
 
 All 33 host suite entrypoints passed in a repeated complete run. Clean complete ordinary, regression and SXFS kernels built. BIOS/UEFI boot, native syscall flags/privilege boundaries, processor-state containment, power transitions, storage synchronization, SXFS persistence/recovery and ordinary-image storage refusal checks passed. Clang's static analyzer reported no diagnostics for the 13 changed kernel C files. No physical hardware verification was performed.
 
@@ -158,6 +160,6 @@ Before advertising desktop or hardware support, use a designated test machine to
 
 ## Merge decision and GitHub handoff
 
-**READY TO MERGE** after normal human review, within the current explicitly restricted architecture. F01–F12 and S01 have source-backed repair reasoning and appropriate host/native/QEMU evidence; all executed final checks pass and no confirmed critical/high defect remains. The follow-up changes strengthen regression prevention without enabling unsupported state handling or changing security gates. This recommendation is not a hardware certification or a repository-wide security guarantee.
+**NOT READY TO MERGE** until physical verification and required human review are complete, within the current explicitly restricted architecture. F01–F12 and S01 have source-backed repair reasoning and appropriate host/native/QEMU evidence; all executed final checks pass and no confirmed critical/high defect remains. The follow-up changes strengthen regression prevention without enabling unsupported state handling or changing security gates. This recommendation is not a hardware certification or a repository-wide security guarantee.
 
-The verified branch is to be pushed without force and a ready-for-review PR opened against `main`. No automatic merge or change to `main` is authorized or performed. The commit SHA and actual PR URL are provided with the handoff; documentation does not predict GitHub publication success.
+The current follow-up is to be pushed without force and a draft PR opened against `main`, with the Windows test gap, physical acceptance and human review recorded as gates. No automatic merge or change to `main` is performed by this verification session. The commit SHA and actual PR URL are provided with the handoff; documentation does not predict GitHub publication success.

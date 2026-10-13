@@ -1,0 +1,791 @@
+{
+  "date": "2026-10-13",
+  "timezone": "Europe/Budapest",
+  "platform": "Windows",
+  "branch": "fix/kernel-hardening",
+  "reviewedKernelHead": "b44de00b6c29193e8e2773d290a4d520b93a247a",
+  "requestedBaseline": "b015a2b993dc840e12b3dd93f444ca6e0214d2ba",
+  "observedGitHubMain": "9dc5c2cdc3009cb7fda3a4c3203382621381a3db",
+  "originalPr": "https://github.com/Andrew281003/Seyrix/pull/1",
+  "originalPrState": "MERGED",
+  "kernelRuntimeModified": false,
+  "physicalHardwareVerified": false,
+  "physicalDiskWritten": false,
+  "fpuSimdContextSwitching": "DEFERRED",
+  "mergeReadiness": "NOT READY: POSIX fixture gap, physical acceptance and human review pending",
+  "host": {
+    "reason": "Existing Windows platform guard throws before native fixture execution",
+    "entrypoints": 33,
+    "passed": 32,
+    "unexecuted": [
+      "HardeningHost native POSIX fixtures",
+      "GCC UBSan"
+    ],
+    "steps": [
+      {
+        "name": "nativehello",
+        "elapsedSeconds": 0.8,
+        "exitCode": 0
+      },
+      {
+        "name": "Acpi",
+        "elapsedSeconds": 1.1,
+        "exitCode": 0
+      },
+      {
+        "name": "Pci",
+        "elapsedSeconds": 0.8,
+        "exitCode": 0
+      },
+      {
+        "name": "Routing",
+        "elapsedSeconds": 0.83,
+        "exitCode": 0
+      },
+      {
+        "name": "SharedIntx",
+        "elapsedSeconds": 0.7,
+        "exitCode": 0
+      },
+      {
+        "name": "DmaHost",
+        "elapsedSeconds": 0.58,
+        "exitCode": 0
+      },
+      {
+        "name": "StorageHost",
+        "elapsedSeconds": 4.86,
+        "exitCode": 0
+      },
+      {
+        "name": "AhciHost",
+        "elapsedSeconds": 1.5,
+        "exitCode": 0
+      },
+      {
+        "name": "NvmeHost",
+        "elapsedSeconds": 1.26,
+        "exitCode": 0
+      },
+      {
+        "name": "NvmeDiagnosticHost",
+        "elapsedSeconds": 1.53,
+        "exitCode": 0
+      },
+      {
+        "name": "VirtioHost",
+        "elapsedSeconds": 0.86,
+        "exitCode": 0
+      },
+      {
+        "name": "SerialBootHost",
+        "elapsedSeconds": 0.46,
+        "exitCode": 0
+      },
+      {
+        "name": "ConsoleHost",
+        "elapsedSeconds": 0.92,
+        "exitCode": 0
+      },
+      {
+        "name": "FramebufferLayout",
+        "elapsedSeconds": 0.42,
+        "exitCode": 0
+      },
+      {
+        "name": "UsbTopology",
+        "elapsedSeconds": 1.51,
+        "exitCode": 0
+      },
+      {
+        "name": "Fat32Host",
+        "elapsedSeconds": 24.5,
+        "exitCode": 0
+      },
+      {
+        "name": "SnapshotFsHost",
+        "elapsedSeconds": 0.83,
+        "exitCode": 0
+      },
+      {
+        "name": "SxfsVfsHost",
+        "elapsedSeconds": 1.54,
+        "exitCode": 0
+      },
+      {
+        "name": "SxfsV2Host",
+        "elapsedSeconds": 20.51,
+        "exitCode": 0
+      },
+      {
+        "name": "SxfsV3Host",
+        "elapsedSeconds": 27.57,
+        "exitCode": 0
+      },
+      {
+        "name": "SxfsV3VfsHost",
+        "elapsedSeconds": 2.44,
+        "exitCode": 0
+      },
+      {
+        "name": "PowerSyncHost",
+        "elapsedSeconds": 0.69,
+        "exitCode": 0
+      },
+      {
+        "name": "PhysicalBlockHost",
+        "elapsedSeconds": 0.58,
+        "exitCode": 0
+      },
+      {
+        "name": "PhysicalAcceptanceHost",
+        "elapsedSeconds": 0.71,
+        "exitCode": 0
+      },
+      {
+        "name": "AhciAcceptanceHost",
+        "elapsedSeconds": 1.73,
+        "exitCode": 0
+      },
+      {
+        "name": "PartitionPreflightHost",
+        "elapsedSeconds": 0.53,
+        "exitCode": 0
+      },
+      {
+        "name": "Phase8EHost",
+        "elapsedSeconds": 0.73,
+        "exitCode": 0
+      },
+      {
+        "name": "Phase8FHost",
+        "elapsedSeconds": 2.45,
+        "exitCode": 0
+      },
+      {
+        "name": "Phase8FOptimizationHost",
+        "elapsedSeconds": 0.65,
+        "exitCode": 0
+      },
+      {
+        "name": "Phase8GHost",
+        "elapsedSeconds": 0.62,
+        "exitCode": 0
+      },
+      {
+        "name": "HardeningHost",
+        "elapsedSeconds": 0.38,
+        "exitCode": 1
+      },
+      {
+        "name": "PhysicalOwnershipFence",
+        "elapsedSeconds": 0.33,
+        "exitCode": 0
+      },
+      {
+        "name": "PhysicalAcceptanceFence",
+        "elapsedSeconds": 0.43,
+        "exitCode": 0
+      },
+      {
+        "name": "Phase7E",
+        "elapsedSeconds": 1.06,
+        "exitCode": 0
+      }
+    ],
+    "runnerExit": 1
+  },
+  "fullPhase0To5C": {
+    "evidence": "build/verification/final-phase5c.log",
+    "status": "PASS",
+    "command": "pwsh -NoProfile -File tests/Phase5C.ps1 -SkipClean",
+    "exitCode": 0
+  },
+  "remainingRunner": {
+    "evidence": "build/verification/final-windows-run.log",
+    "status": "PASS",
+    "steps": [
+      {
+        "name": "phase8g",
+        "exitCode": 0
+      },
+      {
+        "name": "phase8c",
+        "exitCode": 0
+      },
+      {
+        "name": "nvme-build",
+        "exitCode": 0
+      },
+      {
+        "name": "nvme-image",
+        "exitCode": 0
+      },
+      {
+        "name": "nvme-bios-512",
+        "exitCode": 0
+      },
+      {
+        "name": "nvme-uefi-512",
+        "exitCode": 0
+      },
+      {
+        "name": "nvme-bios-4096",
+        "exitCode": 0
+      },
+      {
+        "name": "nvme-uefi-4096",
+        "exitCode": 0
+      },
+      {
+        "name": "ordinary-build",
+        "exitCode": 0
+      },
+      {
+        "name": "ordinary-image",
+        "exitCode": 0
+      },
+      {
+        "name": "power",
+        "exitCode": 0
+      },
+      {
+        "name": "usb-INTx",
+        "exitCode": 0
+      },
+      {
+        "name": "usb-MSI",
+        "exitCode": 0
+      },
+      {
+        "name": "usb-MSIX",
+        "exitCode": 0
+      },
+      {
+        "name": "usb-uefi",
+        "exitCode": 0
+      },
+      {
+        "name": "usb-negative",
+        "exitCode": 0
+      },
+      {
+        "name": "normal-regression",
+        "exitCode": 0
+      },
+      {
+        "name": "hardening-app",
+        "exitCode": 0
+      },
+      {
+        "name": "hardening-image",
+        "exitCode": 0
+      },
+      {
+        "name": "restore-default",
+        "exitCode": 0
+      }
+    ],
+    "exitCode": 0
+  },
+  "hardeningBoots": [
+    {
+      "name": "regression-bios-64",
+      "result": {
+        "status": "PASS",
+        "ramMiB": 64,
+        "cpu": "max",
+        "firmware": "BIOS",
+        "checks": [
+          "PASS: hardening x87/MMX/SSE/AVX denied in Ring3",
+          "PASS: hardening repeated user-stack failure/retry",
+          "PASS: Phase8G eight real Ring3",
+          "PASS: Phase8D real blocked diagnostic worker cancellation"
+        ],
+        "physicalStorageTouched": false
+      }
+    },
+    {
+      "name": "regression-bios-128",
+      "result": {
+        "status": "PASS",
+        "ramMiB": 128,
+        "cpu": "max",
+        "firmware": "BIOS",
+        "checks": [
+          "PASS: hardening x87/MMX/SSE/AVX denied in Ring3",
+          "PASS: hardening repeated user-stack failure/retry",
+          "PASS: Phase8G eight real Ring3",
+          "PASS: Phase8D real blocked diagnostic worker cancellation"
+        ],
+        "physicalStorageTouched": false
+      }
+    },
+    {
+      "name": "regression-bios-256",
+      "result": {
+        "status": "PASS",
+        "ramMiB": 256,
+        "cpu": "max",
+        "firmware": "BIOS",
+        "checks": [
+          "PASS: hardening x87/MMX/SSE/AVX denied in Ring3",
+          "PASS: hardening repeated user-stack failure/retry",
+          "PASS: Phase8G eight real Ring3",
+          "PASS: Phase8D real blocked diagnostic worker cancellation"
+        ],
+        "physicalStorageTouched": false
+      }
+    },
+    {
+      "name": "regression-uefi",
+      "result": {
+        "status": "PASS",
+        "ramMiB": 128,
+        "cpu": "max",
+        "firmware": "UEFI",
+        "checks": [
+          "PASS: hardening x87/MMX/SSE/AVX denied in Ring3",
+          "PASS: hardening repeated user-stack failure/retry",
+          "PASS: Phase8G eight real Ring3",
+          "PASS: Phase8D real blocked diagnostic worker cancellation"
+        ],
+        "physicalStorageTouched": false
+      }
+    },
+    {
+      "name": "ordinary-bios-64",
+      "result": {
+        "status": "PASS",
+        "ramMiB": 64,
+        "cpu": "max",
+        "firmware": "BIOS",
+        "checks": [
+          "hardening",
+          "hello",
+          "filetest",
+          "power status",
+          "reboot --firmware"
+        ],
+        "physicalStorageTouched": false
+      }
+    },
+    {
+      "name": "ordinary-bios-128",
+      "result": {
+        "status": "PASS",
+        "ramMiB": 128,
+        "cpu": "max",
+        "firmware": "BIOS",
+        "checks": [
+          "hardening",
+          "hello",
+          "filetest",
+          "power status",
+          "reboot --firmware"
+        ],
+        "physicalStorageTouched": false
+      }
+    },
+    {
+      "name": "ordinary-bios-256",
+      "result": {
+        "status": "PASS",
+        "ramMiB": 256,
+        "cpu": "max",
+        "firmware": "BIOS",
+        "checks": [
+          "hardening",
+          "hello",
+          "filetest",
+          "power status",
+          "reboot --firmware"
+        ],
+        "physicalStorageTouched": false
+      }
+    },
+    {
+      "name": "ordinary-uefi",
+      "result": {
+        "status": "PASS",
+        "ramMiB": 128,
+        "cpu": "max",
+        "firmware": "UEFI",
+        "checks": [
+          "hardening",
+          "hello",
+          "filetest",
+          "power status",
+          "reboot --firmware"
+        ],
+        "physicalStorageTouched": false
+      }
+    }
+  ],
+  "analyzer": [
+    {
+      "diagnostics": null,
+      "exitCode": 0,
+      "source": "kernel/arch/x86_64/paging.c"
+    },
+    {
+      "diagnostics": null,
+      "exitCode": 0,
+      "source": "kernel/arch/x86_64/syscall.c"
+    },
+    {
+      "diagnostics": null,
+      "exitCode": 0,
+      "source": "kernel/core/main.c"
+    },
+    {
+      "diagnostics": null,
+      "exitCode": 0,
+      "source": "kernel/drivers/graphics.c"
+    },
+    {
+      "diagnostics": null,
+      "exitCode": 0,
+      "source": "kernel/drivers/usb/xhci.c"
+    },
+    {
+      "diagnostics": null,
+      "exitCode": 0,
+      "source": "kernel/firmware/acpi.c"
+    },
+    {
+      "diagnostics": null,
+      "exitCode": 0,
+      "source": "kernel/fs/initramfs.c"
+    },
+    {
+      "diagnostics": null,
+      "exitCode": 0,
+      "source": "kernel/memory/pmm.c"
+    },
+    {
+      "diagnostics": null,
+      "exitCode": 0,
+      "source": "kernel/process/elf.c"
+    },
+    {
+      "diagnostics": null,
+      "exitCode": 0,
+      "source": "kernel/process/process.c"
+    },
+    {
+      "diagnostics": null,
+      "exitCode": 0,
+      "source": "kernel/scheduler/scheduler.c"
+    },
+    {
+      "diagnostics": null,
+      "exitCode": 0,
+      "source": "kernel/syscall/process_syscalls.c"
+    },
+    {
+      "diagnostics": null,
+      "exitCode": 0,
+      "source": "kernel/syscall/syscall.c"
+    }
+  ],
+  "cleanupProof": {
+    "referenceThenSnapshot": true,
+    "status": "PASS",
+    "restorationFailureRetainsBackup": true,
+    "applyModeRun": false
+  },
+  "notRun": [
+    "Physical kernel/UEFI/framebuffer/keyboard/IRQ/storage/power acceptance",
+    "FPU/SIMD context switching",
+    "POSIX native fixtures and GCC UBSan on this host",
+    "Complete historical optional graphics/latency/USB topology matrix",
+    "Service-backed repository-wide security scan"
+  ],
+  "restoredArtifacts": [
+    {
+      "sha256": "FAB6817396A711E6261B1FF2FB1A72BE965134727BC335748584EA1DC0C62E1A",
+      "path": "build/seyrix-kernel.elf"
+    },
+    {
+      "sha256": "7BC915A1B31670EE501B440D27DBA1A4B2EBA2C9867C726868F36D19AE90D979",
+      "path": "build/seyrix.iso"
+    },
+    {
+      "sha256": "FFF8F3233547AF3124C452E9F54E2CD05CF9D29A250A4BA6865AF4B277EC1EC7",
+      "path": "build/seyrix-usb.img"
+    },
+    {
+      "sha256": "8FAD1CE3EB513E2E0E635982C6F6240745365CBF53B405B28C61C79A16FFFE89",
+      "path": "build/initramfs.sxr"
+    },
+    {
+      "sha256": "6ABA2607AAE14BB30ADF91B74E971DA332ADECB796396050A6DF8A8E1D90517B",
+      "path": "build/verification/final-windows/regression.iso"
+    },
+    {
+      "sha256": "FD335CE4BA6133B2FB179E8DB6CA5F8E3FDEDC37E5BA4E81B0BCD4F10DC0E2B9",
+      "path": "build/verification/final-windows/ordinary-hardening.iso"
+    }
+  ],
+  "evidenceHashes": [
+    {
+      "sha256": "693DEF406035E9E824BB90F7D8C02F9570F180BCDFBD81EE195C9FE14C85D79D",
+      "path": "build/verification/final-phase5c.log"
+    },
+    {
+      "sha256": "1814A5A9CC9B4E72B9EAAED42BA780F0ADFCF5C569B37A77367222EF1A878999",
+      "path": "build/verification/final-windows-run.log"
+    },
+    {
+      "sha256": "D4824041B45F45E6A143D9E81EE85EDC6D8A1BD04930460C36684AE371BCDEBA",
+      "path": "build/verification/final-cleanup-proof.log"
+    },
+    {
+      "sha256": "A7F6185B3BA27B71491F524E4DB8E12E1D1B3C66BE36ED15D7D6167E763D7126",
+      "path": "build/verification/final-inventory-proof.log"
+    },
+    {
+      "sha256": "729DB47A9258CA2A667612BBD4FBBFA7A587E9E138DBE5B670D6215643511FAC",
+      "path": "build/verification/final-snapshot-proof.log"
+    },
+    {
+      "sha256": "85166D4DF3767C2F84A5C1EED8122DB902C373A8C17CE8C552C5F9909B22137B",
+      "path": "build/verification/final-clean-dry-run.log"
+    },
+    {
+      "sha256": "0A1FF53182A38092AD67F07374D95E0EE7B9D54E5AA04DF550E80EB0FE7F1A54",
+      "path": "build/verification/phase8c/results.json"
+    },
+    {
+      "sha256": "6E5D516DB17B1D9A787350900A41A62886B0B5D455E5E7E2C913D7E7DB06F3AD",
+      "path": "build/verification/phase8c/production-protection/results.json"
+    },
+    {
+      "sha256": "F96ADFD176BA0AE0AFDDF4DFEC75589EF755666AC16C0C6F87B65CAF904FE2E3",
+      "path": "build/verification/phase8c/live/baseline/results.json"
+    },
+    {
+      "sha256": "52D590686FB934CA37B3F31FB561ACB4D8EC0C5E53F66FA451FAD06EB66EFF20",
+      "path": "build/verification/phase8c/live/stage1/results.json"
+    },
+    {
+      "sha256": "12FDF29CAAA07F38F463372F34BE7CE491FD5A8A5E2BD7745C89070120488E10",
+      "path": "build/verification/phase8c/live/stage2/results.json"
+    },
+    {
+      "sha256": "DB0B57F60297FEDA702992A4149EE549C3F7FCB4B6F5B1F4DB095802CC73A601",
+      "path": "build/verification/phase8c/live/stage3/results.json"
+    },
+    {
+      "sha256": "2C9DCFC1E4CAD6CDE5240E5F0B43401BCEF9919EDA24DD5D50CC045653A295AB",
+      "path": "build/verification/phase8g-final/runner-summary.json"
+    }
+  ],
+  "verifiedInputHashes": [
+    {
+      "sha256": "5D06D14729642789FC74302840ED3071648CFFE56305E91F28DE307B1008D6B3",
+      "path": "kernel/arch/x86_64/context.S"
+    },
+    {
+      "sha256": "F1B136C458EC6C9F8168BA086D75F50A43A35C5B1E3D2CE2AABAEFD03D47D20C",
+      "path": "kernel/arch/x86_64/descriptors.c"
+    },
+    {
+      "sha256": "1073E453E288EA2A51543EE6FB48E9D231D7AD95F195DA4C14E03CFF0CDD0830",
+      "path": "kernel/arch/x86_64/interrupts.S"
+    },
+    {
+      "sha256": "4973A857F5C496BA3AA55E9AD95791F8D3E35E9384232CEC6C4109324A773651",
+      "path": "kernel/arch/x86_64/paging.c"
+    },
+    {
+      "sha256": "9516B11ED9453BF8985497EDBAA5609D6852025BB72A7E43F698190F35DF089B",
+      "path": "kernel/arch/x86_64/syscall.c"
+    },
+    {
+      "sha256": "2ABCA56735E24C19C6E03AFE056BEF76613C3B39652D5E81FDA4B47AF1A78427",
+      "path": "kernel/arch/x86_64/syscall.S"
+    },
+    {
+      "sha256": "BB6ACDEA62CD14E4C3AD412EDC68F9C882711699AB0362212AB1C9560599E19D",
+      "path": "kernel/core/main.c"
+    },
+    {
+      "sha256": "6ED9F58024E9371991D2A969A8091D1D190CFA7B673878F0C6094277E8D9E3B2",
+      "path": "kernel/drivers/graphics.c"
+    },
+    {
+      "sha256": "604DB1BDEEE4B0A521C88E77AB74A154EB02AD68262A464F0ECDCD785B803B7B",
+      "path": "kernel/drivers/usb/xhci.c"
+    },
+    {
+      "sha256": "3F23D85B7CAB4AA4589369947884F125D8D1A6179FC6E7B9FBC918EB7F14F4F7",
+      "path": "kernel/firmware/acpi.c"
+    },
+    {
+      "sha256": "34EBD9B00F34EC182E89667641DE7A93CB3967BFFCD000F0A570327238E21517",
+      "path": "kernel/firmware/power.c"
+    },
+    {
+      "sha256": "20B56905BE17CB91A95029E4A8E1B1648904F3E360ED109B34F2FF55CEE9A605",
+      "path": "kernel/fs/initramfs.c"
+    },
+    {
+      "sha256": "BEE9D3CA09523636292D540E776ADD1A14F2E6D3D68EA6976E64A92CD627C7FE",
+      "path": "kernel/fs/io.c"
+    },
+    {
+      "sha256": "FEFDE95B47D9F1C24C98A0B5E8573EF119AC20012FE8FCEC6CCD00F9494D7DD9",
+      "path": "kernel/include/seyrix/initramfs.h"
+    },
+    {
+      "sha256": "A526BFC09076639E9C469AF6BB79BAC1C9EA540437F7604846CA9E3E0C973FD6",
+      "path": "kernel/include/seyrix/pmm.h"
+    },
+    {
+      "sha256": "327AF0244CBE73BAC34D33141312F4AB57A5DD3698D62BEDF924088F51E904AE",
+      "path": "kernel/include/seyrix/process.h"
+    },
+    {
+      "sha256": "6308664D07DB1F068103AFF24C75191F01A0C8249695B3CEC81A8B008273AA51",
+      "path": "kernel/include/seyrix/syscall.h"
+    },
+    {
+      "sha256": "CDA12485D30A693F16147A71FE5779973469BAB6CB3956C84E3362A5038B48F1",
+      "path": "kernel/interrupts/exceptions.c"
+    },
+    {
+      "sha256": "57DA24ADDABA52521CB1C93829AF30E91DC559C2FCA6DFFDA28A38DD27BA27D2",
+      "path": "kernel/memory/pmm.c"
+    },
+    {
+      "sha256": "487442F1F397E521BA98C58E12403D3F65F9E5D237993BF7742E98EB55A8EDEF",
+      "path": "kernel/memory/usercopy.c"
+    },
+    {
+      "sha256": "C72BEDDEF86217B9C258F7CC914F218024E8135F9207B4A5670ED3A4B044BE6D",
+      "path": "kernel/process/elf.c"
+    },
+    {
+      "sha256": "F5482F852B472D88C12C9EF9DAF4BA6C26D55F93DCFA1AEC372F20BA7247057A",
+      "path": "kernel/process/process.c"
+    },
+    {
+      "sha256": "60226198D253E37CCCCFE248651BC347C7F4B09D3549D4E036FE98D56AE9C6F1",
+      "path": "kernel/scheduler/scheduler.c"
+    },
+    {
+      "sha256": "8FFAC9F51B3770C4B281BFD38458E000033BAADF465FB85E42CFAACFDA23025A",
+      "path": "kernel/syscall/process_syscalls.c"
+    },
+    {
+      "sha256": "76C87A053630C1A22459268417FAE0920D13372A472AB0D4EBC874B41E478DF5",
+      "path": "kernel/syscall/syscall.c"
+    },
+    {
+      "sha256": "06846D34AB6BAAFCBAF7A6F5B87CCB8A4EBA9AC9B4CA3FBA10FE78BEB3813C35",
+      "path": "scripts/Clean-Build.ps1"
+    },
+    {
+      "sha256": "9A12B3AC8ABCB7EB2C20ABAD7D000131DDFEE63D56E7F1BD5EDE8EBD9DBFBDE8",
+      "path": "scripts/Clean.ps1"
+    },
+    {
+      "sha256": "A56249BB75D1CAF76227F73FB25BFE95ACFCD3A0518FC86884615EC1135E520A",
+      "path": "scripts/Common.ps1"
+    },
+    {
+      "sha256": "7BA90BCEF7B3A3A28F16CF567CB2C8EC61CDCC1510DFF77148D1F6E35E7D6BB9",
+      "path": "scripts/New-Image.ps1"
+    },
+    {
+      "sha256": "48D75152CF134F3B48281F9992FD22A23885E88CED746429430688961C730BAB",
+      "path": "scripts/New-Initramfs.ps1"
+    },
+    {
+      "sha256": "4599221D6BA62603F0792D79A8257D9714455741DA4AE4701FDAC2775BDD6A83",
+      "path": "tests/acpi_host.c"
+    },
+    {
+      "sha256": "E6F140C0BFE5ABA5E7DD82FACF4FEAFA4E7F92A6A6D2F9774B816EA3B884A37F",
+      "path": "tests/acpi_host.py"
+    },
+    {
+      "sha256": "BEF0FA042BC26688846A70BFEC8816DE72718B235CB75EE274278DA39F0FF3BE",
+      "path": "tests/elf_host.c"
+    },
+    {
+      "sha256": "29F7E01F8092299A17138ED3E06AE479E31AF0462886C578C38CAA5CBBC46EF5",
+      "path": "tests/graphics_host.c"
+    },
+    {
+      "sha256": "B9D7D31C290B700A539D1036F4D18DB69985FA897F6DE18A469C3A5D02D9E094",
+      "path": "tests/hardening_allocator_host.c"
+    },
+    {
+      "sha256": "9A669DAB5CC70A032E0A18E257AEE263ED62F273D2D81C8751373E7B87E2689C",
+      "path": "tests/hardening_capabilities_host.c"
+    },
+    {
+      "sha256": "71578FCB30AF4FC18598F842AA86370E8EFB4EAB0D93BFCA9E1DAA003A584CC6",
+      "path": "tests/hardening_power_host.c"
+    },
+    {
+      "sha256": "ACCAB29069D91D55305EE3A81DEF31A94CD91D18FA182181A84586A750D04D80",
+      "path": "tests/hardening_process_host.c"
+    },
+    {
+      "sha256": "F3B2D423346C0C27FBB1464E9D2CACD4DBBCB4FDD2B61D3F9E2705028FA8A736",
+      "path": "tests/hardening_qemu.py"
+    },
+    {
+      "sha256": "BE8403882CE5F87ABEFC36739C5C2FD7FD4C09E94CF96E904DFD79E556DEE041",
+      "path": "tests/Hardening.ps1"
+    },
+    {
+      "sha256": "244C5143D65B960CC0B0B18C540105FBAFDEDE1F3B5A4E0359A9C6DE59F55FCD",
+      "path": "tests/HardeningHost.ps1"
+    },
+    {
+      "sha256": "981B50B0FD008DEEB19C4143BABC21EAEF26C3C4415F5E1943C79E812C6840DC",
+      "path": "tests/PartitionPreflightHost.ps1"
+    },
+    {
+      "sha256": "1E6FCFDDAAA8B7CFEBC660050DDC8F679FAF61AF6E22643009863E02643CEB70",
+      "path": "tests/Phase5A.ps1"
+    },
+    {
+      "sha256": "2830FC5CB67CDBB19FA4989673AD4F027DFC29AA6CEF9E3089F688923D512E0E",
+      "path": "tests/Phase8C.ps1"
+    },
+    {
+      "sha256": "C337BBD0B28BF91142CFD557CA9B606F3B79B5D237BEACB5FD1D3FDD565503E2",
+      "path": "tests/Phase8D.ps1"
+    },
+    {
+      "sha256": "8A2DB0E3D0DF3F4754B94FE988146DCC5B0E1A5E5162C7823823E4F2BB37C2C8",
+      "path": "tests/Phase8E.ps1"
+    },
+    {
+      "sha256": "0FBDBBDD3141891C6468BA7E9A2E9A6B16A1062B005B44214E350FD12B1F68DA",
+      "path": "tests/Phase8F.ps1"
+    },
+    {
+      "sha256": "FE51F79A8E5E91CC2CBBD54179C292C31BFBCEF9066A67CB66B452E6D5B63837",
+      "path": "tests/Phase8G.ps1"
+    },
+    {
+      "sha256": "57D3C2B05371909095B9E736FD17307AF37ACBE0563B53FF5523A8DB4E6D4C5E",
+      "path": "tests/scheduler_latency_host.c"
+    },
+    {
+      "sha256": "D089E1A6D156C8422BD7AD88C1B3B64AA4B120A6897DCAE0179AD6E621DFAE44",
+      "path": "tests/Smoke.ps1"
+    },
+    {
+      "sha256": "820F8B80931D1F454005F1FFC54C3DA9903B5A1E1B4DEB8E64824FDFEA3D60C9",
+      "path": "userland/apps/hardening/main.c"
+    }
+  ]
+}

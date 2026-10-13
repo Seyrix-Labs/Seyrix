@@ -59,7 +59,10 @@ git diff --check
 Evidence is under `build/verification/phase8d/`: the regression ELF/ISO,
 RAM serial/register/QEMU/stdout logs, QEMU command/PID/exit JSON, PMM matrix and
 runner summary. `build/phase8d-full-run.log` captures all child stdout/stderr.
-Historical Phase8C artifacts are preserved in `prior-phase8c/` before refresh.
+The runner records a compact reference to prior Phase8C outputs in
+`prior-phase8c-manifest.json` by default. Use `-SnapshotPriorEvidence` only when a
+full copy is specifically required; this avoids duplicating the multi-GiB QEMU
+fixtures on each independent evidence run.
 Both Phase8D runner invocations, the supplemental host runner and the final
 ordinary-ISO protection runner exited 0.
 The final runner restores an ordinary production ISO in its finally block.

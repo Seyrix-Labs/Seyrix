@@ -28,6 +28,34 @@ Run these from the repository root:
 .\scripts\Clean.ps1
 ```
 
+`Clean.ps1` is a dry run by default. It reports build-directory and volume free
+space, then lists only reproducible build outputs and the exact ISO staging
+directories it would remove. Add `-Apply` to receive a typed confirmation
+prompt. `-Full` also includes direct build-root ELFs, maps, initramfs and host
+tool outputs, plus generated images, ISOs, firmware variables, framebuffer
+captures and compiler outputs in a fixed allowlist of historical verification
+snapshots. It retains compact reports/logs, source/configuration, user images,
+every path marked physical or hardware, and the existing `seyrix.iso` and
+`seyrix-usb.img`. `Clean-Build.ps1` is a compatibility wrapper for the same safe
+allowlist. For example:
+
+```powershell
+.\scripts\Clean.ps1 -Full       # review only
+.\scripts\Clean.ps1 -Full -Apply
+```
+
+ISO staging is removed automatically after successful ISO creation. Failed ISO
+creation keeps the staging tree for diagnosis; rerunning `New-Image.ps1` first
+replaces only its verified `build/iso-root` staging directory.
+
+Phase 8C, 8D, 8E and 8F record compact inventories of earlier verification
+evidence by default instead of recursively duplicating it into each new run.
+Pass `-SnapshotPriorEvidence` when a self-contained copy is specifically
+required. Phase 8G keeps temporary restore copies only during host regressions
+and removes generated disk/capture outputs afterward, retaining compact logs and
+JSON results. Phase 8G retains backup copies if restoration fails. Existing
+historical snapshots are left untouched automatically.
+
 Configure records detected compiler/linker paths under `build/`; Build configures
 automatically and recompiles every source. Clang targets
 `x86_64-unknown-none-elf`, uses C17, freestanding compilation, kernel code model,
@@ -63,8 +91,7 @@ Panic-path verification:
 .\tests\Interactive.ps1
 ```
 
-The panic option is a build-time test hook, not a runtime feature. Clean removes
-only the workspace `build/` directory and rejects links; it keeps tool downloads.
+The panic option is a build-time test hook, not a runtime feature. Clean uses the allowlist described above and rejects links; it keeps tool downloads.
 Fetch-Limine downloads only a pinned bootloader checkout, verifies its commit and
 unmodified tracked files, and never overwrites an existing checkout.
 

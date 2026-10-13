@@ -4,8 +4,7 @@ if (!$SkipClean) { & "$PSScriptRoot/../scripts/Clean.ps1" }
 New-Item -ItemType Directory -Force "$script:Build/verification" | Out-Null
 Start-Transcript -Path "$script:Build/verification/phase5a-suite.log" -Force | Out-Null
 try {
-    # Clean happens before the transcript is opened because Phase1 removes the
-    # whole build tree. Its remaining clean-build and regression flow is intact.
+    # Clean.ps1 is dry-run by default and preserves the saved verification tree.
     & "$PSScriptRoot/Phase4.ps1" -SkipClean
     if (!$?) { throw 'Complete Phase0–4 regression suite failed.' }
     & "$PSScriptRoot/../scripts/Build.ps1" -Regression

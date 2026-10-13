@@ -121,9 +121,10 @@ git diff --check
 
 The full runner retains kernel, independent ELF, ISO, archive, graphics/USB/console host DLLs,
 linker map, source/artifact hashes, per-RAM QEMU commands/PIDs/host exits,
-registers, serial/stderr logs and sampled PPM frames. It preserves previous
-verification directories and root logs beneath `phase8f/prior-acceptance`
-before legacy runners refresh artifacts. It restores and inspects the ordinary
+registers, serial/stderr logs and sampled PPM frames. It writes a compact
+prior-evidence inventory by default; `-SnapshotPriorEvidence` opts into copying
+previous verification directories and root logs beneath `phase8f/prior-acceptance`.
+It restores and inspects the ordinary
 13-entry image in its finally block; the force fixture is compiled only by
 `Build.ps1 -GraphicsTest`, not ordinary or physical builds.
 

@@ -1,19 +1,7 @@
+# Build outputs, local QEMU fixtures and saved verification evidence.
 /build/
 /tools/limine/
 /.tmp/
-*.log
-*.tmp
-*.temp
-*.bak
-*.dmp
-*.ppm
-*.qcow2
-*.iso
-*.img
-*.obj
-*.o
-*.dll
-*.lib
 *.pyc
 __pycache__/
 .idea/

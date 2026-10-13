@@ -2,7 +2,8 @@
   "date": "2026-10-13",
   "reviewedBase": "6e64b31f6513cefe58fdf44b1997efe609b15daa",
   "reviewedImplementation": "b015a2b993dc840e12b3dd93f444ca6e0214d2ba",
-  "recommendation": "READY TO MERGE",
+  "recommendation": "PHYSICAL VERIFICATION AND REVIEW REQUIRED",
+  "executionRecord": "Historical Linux run; see kernel-hardening-report.md for current Windows follow-up and merge gates",
   "physicalHardwareVerified": false,
   "completeRunner": {
     "steps": 45,

@@ -1,16 +1,31 @@
-param([switch]$SkipRegression,[ValidatePattern('^phase8f(?:-[a-z0-9]+)?$')][string]$EvidenceName='phase8f')
+param([switch]$SkipRegression,[ValidatePattern('^phase8f(?:-[a-z0-9]+)?$')][string]$EvidenceName='phase8f',[switch]$SnapshotPriorEvidence)
 . "$PSScriptRoot/../scripts/Common.ps1"
 $directory="$script:Build/verification/$EvidenceName"
 New-Item -ItemType Directory -Force $directory | Out-Null
 $prior="$directory/prior-acceptance"
 if (!$SkipRegression -and !(Test-Path $prior)) {
-    New-Item -ItemType Directory $prior | Out-Null
-    foreach ($item in Get-ChildItem "$script:Build/verification" -Directory) {
-        if ($item.Name -notlike 'phase8f*') { Copy-Item -LiteralPath $item.FullName -Destination $prior -Recurse }
+    $items = @(Get-ChildItem "$script:Build/verification" -Directory | Where-Object { $_.Name -notlike 'phase8f*' })
+    $rootLogs = @(Get-ChildItem $script:Build -File | Where-Object { $_.Extension -in @('.json','.log') })
+    if ($SnapshotPriorEvidence) {
+        New-Item -ItemType Directory $prior | Out-Null
+        foreach ($item in $items) { Copy-Item -LiteralPath $item.FullName -Destination $prior -Recurse }
+        if ($rootLogs.Count) {
+            New-Item -ItemType Directory "$prior/root-logs" | Out-Null
+            $rootLogs | Copy-Item -Destination "$prior/root-logs"
+        }
+    } else {
+        $inventory = foreach ($item in @($items) + @($rootLogs)) {
+            $files = if ($item.PSIsContainer) { @(Get-ChildItem -LiteralPath $item.FullName -File -Force -Recurse) } else { @($item) }
+            [pscustomobject]@{
+                path = $item.FullName.Substring($script:Root.Length + 1)
+                files = $files.Count
+                bytes = [int64](($files | Measure-Object -Property Length -Sum).Sum)
+                lastWriteUtc = $item.LastWriteTimeUtc.ToString('o')
+            }
+        }
+        [pscustomobject]@{ mode='reference-only'; entries=@($inventory) } |
+            ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$directory/prior-acceptance-manifest.json"
     }
-    New-Item -ItemType Directory "$prior/root-logs" | Out-Null
-    Get-ChildItem $script:Build -File | Where-Object {$_.Extension -in @('.json','.log')} |
-        Copy-Item -Destination "$prior/root-logs"
 }
 $python=if ($env:SEYRIX_PYTHON) {$env:SEYRIX_PYTHON} else {Join-Path $env:USERPROFILE '.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe'}
 Start-Transcript -Path "$directory/suite.log" -Force | Out-Null

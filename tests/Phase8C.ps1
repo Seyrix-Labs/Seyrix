@@ -1,8 +1,26 @@
-param([switch]$SkipRegression)
+param([switch]$SkipRegression, [switch]$SnapshotPriorEvidence)
 . "$PSScriptRoot/../scripts/Common.ps1"
 $directory="$script:Build/verification/phase8c"; New-Item -ItemType Directory -Force $directory | Out-Null
-$backup="$directory/prior-acceptance"; New-Item -ItemType Directory -Force $backup | Out-Null
-foreach ($phase in @('phase8a','phase8b')) { if (!(Test-Path "$backup/$phase")) { Copy-Item -LiteralPath "$script:Build/verification/$phase" -Destination "$backup/$phase" -Recurse } }
+$backup="$directory/prior-acceptance"
+if (!$SkipRegression -and !(Test-Path -LiteralPath $backup)) {
+    $items = @(Get-ChildItem "$script:Build/verification" -Directory | Where-Object { $_.Name -in @('phase8a','phase8b') })
+    if ($SnapshotPriorEvidence) {
+        New-Item -ItemType Directory -Path $backup | Out-Null
+        foreach ($item in $items) { Copy-Item -LiteralPath $item.FullName -Destination $backup -Recurse }
+    } else {
+        $inventory = foreach ($item in $items) {
+            $files = @(Get-ChildItem -LiteralPath $item.FullName -File -Force -Recurse)
+            [pscustomobject]@{
+                path = $item.FullName.Substring($script:Root.Length + 1)
+                files = $files.Count
+                bytes = [int64](($files | Measure-Object -Property Length -Sum).Sum)
+                lastWriteUtc = $item.LastWriteTimeUtc.ToString('o')
+            }
+        }
+        [pscustomobject]@{ mode='reference-only'; entries=@($inventory) } |
+            ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$directory/prior-acceptance-manifest.json"
+    }
+}
 Start-Transcript -Path "$directory/suite.log" -Force | Out-Null
 try {
     & "$PSScriptRoot/SxfsV3Host.ps1"; if (!$?) { throw 'V3 core host failed.' }
