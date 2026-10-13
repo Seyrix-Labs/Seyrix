@@ -33,6 +33,7 @@ void log_hex(const char *t,uint64_t n) {(void)t;(void)n;}
 void process_reap(void) {__builtin_trap();}
 void process_terminate(struct process *p) {(void)p;__builtin_trap();}
 bool process_stack(struct process *p,uint64_t *s) {(void)p;(void)s;__builtin_trap();}
+void process_stack_rollback(struct process *p) { (void)p;__builtin_trap(); }
 bool process_startup(struct process *p,uint64_t *s,const struct process_args *a) {(void)p;(void)s;(void)a;__builtin_trap();}
 bool arch_register_probe(const volatile bool *b,volatile uint64_t *n) {(void)b;(void)n;__builtin_trap();}
 #define CHECK(x) do { if(!(x)) {return __LINE__;} } while(0)

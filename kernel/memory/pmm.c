@@ -2,6 +2,7 @@
 #include <seyrix/log.h>
 #include <seyrix/panic.h>
 #include <seyrix/pmm.h>
+#include <seyrix/sync.h>
 
 static uint8_t *eligible, *allocated;
 static uint64_t frame_count, free_frames, next_frame;
@@ -82,7 +83,7 @@ void pmm_init(void)
     }
 }
 
-uint64_t pmm_alloc_page(void)
+static uint64_t alloc_page(void)
 {
     if (free_frames == 0) {
         return 0;
@@ -99,7 +100,7 @@ uint64_t pmm_alloc_page(void)
     kernel_panic("PMM accounting corrupted");
 }
 
-bool pmm_free_page(uint64_t physical)
+static bool free_page(uint64_t physical)
 {
     uint64_t frame = physical / PAGE_SIZE;
     if ((physical & (PAGE_SIZE - 1)) != 0 || frame >= frame_count ||
@@ -111,7 +112,7 @@ bool pmm_free_page(uint64_t physical)
     return true;
 }
 
-uint64_t pmm_alloc_pages_below(unsigned int pages, uint64_t limit)
+static uint64_t alloc_pages_below(unsigned int pages, uint64_t limit)
 {
     uint64_t end=limit/PAGE_SIZE, run=0;
     if (!pages || pages>free_frames) { return 0; }
@@ -127,10 +128,14 @@ uint64_t pmm_alloc_pages_below(unsigned int pages, uint64_t limit)
     return 0;
 }
 
+uint64_t pmm_alloc_page(void)
+{ irq_state f=arch_irq_save(); uint64_t p=alloc_page(); arch_irq_restore(f); return p; }
+bool pmm_free_page(uint64_t physical)
+{ irq_state f=arch_irq_save(); bool ok=free_page(physical); arch_irq_restore(f); return ok; }
+uint64_t pmm_alloc_pages_below(unsigned int pages, uint64_t limit)
+{ irq_state f=arch_irq_save(); uint64_t p=alloc_pages_below(pages,limit); arch_irq_restore(f); return p; }
 uint64_t pmm_free_count(void)
-{
-    return free_frames;
-}
+{ irq_state f=arch_irq_save(); uint64_t n=free_frames; arch_irq_restore(f); return n; }
 
 void pmm_self_test(void)
 {

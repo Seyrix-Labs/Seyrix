@@ -156,7 +156,7 @@ int64_t graphics_syscall(struct syscall_frame *f, struct process *p)
         return usercopy_to(f->rdx,&display,sizeof(display)) ? 0 : -SEYRIX_ERR_FAULT;
     }
     if (f->rdi==GFX_ACQUIRE) {
-        if (!p->stdio) { return -SEYRIX_ERR_ACCESS; }
+        if (!process_has_capability(p, PROCESS_CAP_GRAPHICS)) { return -SEYRIX_ERR_ACCESS; }
         if (owner) { return -SEYRIX_ERR_BUSY; }
         if (!framebuffer_graphics_info(&display)) { return -SEYRIX_ERR_NOENT; }
         uint64_t id=next_id(); if (!id) { return -SEYRIX_ERR_OVERFLOW; }

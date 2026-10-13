@@ -43,7 +43,7 @@ bool framebuffer_graphics_info(struct gfx_display *d)
 void framebuffer_graphics_mode(bool enabled) { mode=enabled; restores+=!enabled; }
 void framebuffer_graphics_present(const uint32_t *p,unsigned int w,unsigned int h,int32_t x,int32_t y)
 { (void)w;(void)h; ++presentations; first=p[0];dest_x=x;dest_y=y; }
-static struct process p={.pid=11,.stdio=true},other={.pid=12,.stdio=true};
+static struct process p={.pid=11,.stdio=true,.capabilities=PROCESS_CAP_GRAPHICS},other={.pid=12,.stdio=true,.capabilities=PROCESS_CAP_GRAPHICS};
 static int64_t call(struct process *process,uint64_t op,uint64_t token,uint64_t argument)
 { struct syscall_frame f={.rdi=op,.rsi=token,.rdx=argument};return graphics_syscall(&f,process); }
 /* Same deterministic producer/consumer workload for retained original and
@@ -74,7 +74,8 @@ __declspec(dllexport) int graphics_host_test(void)
 {
     CHECK(call(&p,GFX_QUERY,0,1)==-SEYRIX_ERR_FAULT);
     available=false; CHECK(call(&p,GFX_ACQUIRE,0,0)==-SEYRIX_ERR_NOENT); available=true;
-    other.stdio=false;CHECK(call(&other,GFX_ACQUIRE,0,0)==-SEYRIX_ERR_ACCESS);other.stdio=true;
+    other.capabilities=0;CHECK(call(&other,GFX_ACQUIRE,0,0)==-SEYRIX_ERR_ACCESS);
+    other.stdio=false;other.capabilities=PROCESS_CAP_GRAPHICS;
     int64_t lease=call(&p,GFX_ACQUIRE,0,0); CHECK(lease>0 && mode && graphics_active());
     CHECK(call(&other,GFX_ACQUIRE,0,0)==-SEYRIX_ERR_BUSY);
     CHECK(call(&other,GFX_RELEASE,(uint64_t)lease,0)==-SEYRIX_ERR_ACCESS);

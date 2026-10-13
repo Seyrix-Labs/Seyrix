@@ -5,6 +5,9 @@
 #include <seyrix/usercopy.h>
 #include <seyrix/scheduler.h>
 #include <seyrix/sync.h>
+#ifdef SEYRIX_PHASE8A
+#include <seyrix/initramfs.h>
+#endif
 int64_t native_syscall(struct syscall_frame *f, struct process *p)
 {
     bool inherit = f->rax == SEYRIX_SYS_SPAWN_IPC;
@@ -55,6 +58,14 @@ int64_t native_syscall(struct syscall_frame *f, struct process *p)
     }
     struct process *child = process_create(); uint64_t entry;
     if (!child) { vfs_close(file); return -SEYRIX_ERR_NOMEM; }
+    /* Only graphics is inherited by ordinary applications. */
+    child->capabilities = p->capabilities & PROCESS_CAP_GRAPHICS;
+#ifdef SEYRIX_PHASE8A
+    /* Isolated test kernels explicitly grant the immutable boot fixture only. */
+    if (initramfs_fixture_admin(file->node)) {
+        child->capabilities |= p->capabilities & (PROCESS_CAP_MOUNT | PROCESS_CAP_FS_ADMIN);
+    }
+#endif
     bool loaded = elf_load_file(child,file,&entry); vfs_close(file);
     if (p->termination_pending || p->terminated) { loaded = false; }
     irq_state flags = arch_irq_save();

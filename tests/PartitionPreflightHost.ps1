@@ -6,5 +6,5 @@ foreach ($source in @('kernel/core/string.c','kernel/drivers/ahci_model.c','test
     $objects+=$object
 }
 Invoke-Tool $tools.Lld (@('-flavor','link','/dll','/noentry','/nodefaultlib',"/out:$script:Build/preflight_host.dll")+$objects)
-$python=Join-Path $env:USERPROFILE '.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe'
+$python=if ($env:SEYRIX_PYTHON) {$env:SEYRIX_PYTHON} else {Join-Path $env:USERPROFILE '.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe'}
 Invoke-Tool $python @('-c',"import ctypes; n=ctypes.CDLL(r'$script:Build/preflight_host.dll').preflight_opcode_contract(); assert not n, f'opcode failure {n-1}'; print('PASS: all 256 ATA opcodes checked; preflight permits IDENTIFY and READ DMA EXT only; every write and flush opcode rejected.')")

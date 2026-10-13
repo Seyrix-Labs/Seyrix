@@ -15,7 +15,7 @@ void arch_syscall_init(void)
     /* SYSRET selects SS=STAR+8 and CS=STAR+16; use dedicated 2b/33 descriptors. */
     wrmsr(STAR, (UINT64_C(0x23) << 48) | (UINT64_C(0x08) << 32));
     extern void arch_syscall_entry(void); wrmsr(LSTAR, (uint64_t)arch_syscall_entry);
-    wrmsr(FMASK, UINT64_C(0x300));
+    wrmsr(FMASK, UINT64_C(0x40700)); /* Clear AC, DF, TF and IF for kernel C. */
 }
 uint64_t arch_syscall_user_gs_base(void)
 {

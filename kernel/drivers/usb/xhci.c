@@ -105,11 +105,7 @@ uint64_t xhci_dma_page(struct xhci_controller *c)
 {
     if (c->page_count == XHCI_DMA_PAGES) { return 0; }
     irq_state flags = arch_irq_save();
-    uint64_t physical = pmm_alloc_page();
-    if (physical && !c->dma64 && physical > UINT32_MAX-4095u) {
-        if (!pmm_free_page(physical)) { kernel_panic("USB DMA32 allocation release"); }
-        physical = 0;
-    }
+    uint64_t physical = pmm_alloc_pages_below(1, c->dma64 ? UINT64_MAX : UINT64_C(0x100000000));
     if (physical) {
         uint8_t *p = xhci_dma_pointer(physical);
         for (unsigned int i = 0; i < 4096; ++i) { p[i] = 0; }

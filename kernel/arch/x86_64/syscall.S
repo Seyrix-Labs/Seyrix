@@ -7,7 +7,9 @@ arch_syscall_entry:
     swapgs
     movq %rsp,%gs:8
     movq %gs:0,%rsp
-    subq $152,%rsp
+    /* 152-byte saved frame plus five IRET words, all below stack_top. */
+    subq $192,%rsp
+    cld
     movq %r15,0(%rsp); movq %r14,8(%rsp); movq %r13,16(%rsp); movq %r12,24(%rsp)
     movq %r11,32(%rsp); movq %r10,40(%rsp); movq %r9,48(%rsp); movq %r8,56(%rsp)
     movq %rbp,64(%rsp); movq %rdi,72(%rsp); movq %rsi,80(%rsp); movq %rdx,88(%rsp)

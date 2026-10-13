@@ -47,7 +47,7 @@ if ($UsbDisk) {
     if ($NoVga) { $arguments += '-vga none' }
     Set-Content -LiteralPath "$script:Build/uefi-qemu-command.txt" -Value (@($qemu) + $arguments) -Encoding UTF8
 }
-$process = Start-Process -FilePath $qemu -ArgumentList $arguments -PassThru -WindowStyle Hidden `
+$process = Start-Process -FilePath $qemu -ArgumentList $arguments -PassThru @script:HiddenWindow `
     -RedirectStandardError $stderr -RedirectStandardOutput $stdout
 $expected = "Entering kernel idle loop.`n"
 if ($Production) { $expected = "Type 'help' for available commands.`n`n$ " }

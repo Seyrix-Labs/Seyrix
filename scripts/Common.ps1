@@ -2,10 +2,22 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $script:Root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $script:Build = Join-Path $script:Root 'build'
+$script:HiddenWindow = if ($IsWindows) { @{WindowStyle='Hidden'} } else { @{} }
 $script:LimineCommit = '7a9013f305de0bea1f6310e76e7baba30499fef0'
 
 function Invoke-Tool {
     param([string]$Executable, [string[]]$Arguments)
+    if (!$IsWindows -and $Arguments -contains '--target=x86_64-pc-windows-msvc') {
+        $Arguments = @($Arguments | Where-Object { $_ -notin @('--target=x86_64-pc-windows-msvc','-mno-stack-arg-probe') })
+        $Arguments += @('-fPIC','-D__declspec(x)=')
+    } elseif (!$IsWindows -and $Arguments -contains '/dll') {
+        $output = @($Arguments | Where-Object { $_ -like '/out:*' })
+        if ($output.Count -ne 1) { throw 'Expected one host library output.' }
+        $objects = @($Arguments | Where-Object { $_ -notmatch '^/' -and $_ -notin @('-flavor','link') })
+        # Absolute source/object paths also begin with / on POSIX.
+        $objects += @($Arguments | Where-Object { $_ -match '\.(obj|o)$' })
+        $Arguments = @('-shared','-Bsymbolic','--no-undefined','--gc-sections','-o',$output[0].Substring(5)) + @($objects | Select-Object -Unique)
+    }
     & $Executable @Arguments
     if ($LASTEXITCODE -ne 0) {
         throw "Tool failed (exit $LASTEXITCODE): $Executable"

@@ -56,6 +56,15 @@ static bool executable(const struct vnode *node)
     }
     return false;
 }
+#ifdef SEYRIX_PHASE8A
+bool initramfs_fixture_admin(const struct vnode *node)
+{
+    for (unsigned int i = 0; i < count; ++i) {
+        if (node == &nodes[i] && !nodes[i].directory && equal(records[i].path, "/bin/sxfstest")) { return true; }
+    }
+    return false;
+}
+#endif
 static const struct filesystem driver = {.lookup=lookup,.read=read_node,.readdir=enumerate,.executable=executable};
 static const struct vnode root_node = {&driver, 0, 0, true};
 static int lookup(const char *path, const struct vnode **out)
