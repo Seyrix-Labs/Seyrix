@@ -6,6 +6,19 @@ This report records implementation commit `b015a2b993dc840e12b3dd93f444ca6e0214d
 
 This change repairs F01–F12 and the S01 interrupt-state contract issue from the requested audit, preserving the existing single-CPU scheduler, worker-based filesystem I/O and general-register-only ABI. F03 is resolved by explicitly preventing unsupported extended-state instructions rather than introducing an untested context-switch redesign. No physical hardware verification was performed. No physical disks, raw host devices, destructive storage commands, merge or push were used.
 
+## WSL2 supplemental verification — October 13, 2026
+
+The POSIX-only gap recorded in the Windows section below is now closed for
+checkout `e77e53212c837599fd192903c5d04aff86dae608`. The unchanged supported
+`tests/HardeningHost.ps1` runner passed in the existing Ubuntu WSL2 instance:
+five native fixture programs and one ACPI GCC UBSan program, all exit 0, with
+no UBSan diagnostics. Dependencies were installed after explicit authorization.
+See [kernel-hardening-wsl2-verification.md](kernel-hardening-wsl2-verification.md)
+for commands, versions, failures resolved and individual results. Historical
+Windows/QEMU results and their manifests remain unchanged. **NOT READY TO MERGE:**
+physical acceptance and required human review remain outstanding. FPU/SIMD
+context switching remains explicitly deferred.
+
 ## Windows final verification and merge handoff — October 13, 2026
 
 This section supersedes the historical merge recommendation. **NOT READY TO
