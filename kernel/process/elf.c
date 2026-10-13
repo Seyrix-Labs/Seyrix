@@ -6,6 +6,7 @@
 #include <seyrix/log.h>
 #include <seyrix/process.h>
 #include <seyrix/panic.h>
+#include <seyrix/sync.h>
 #define PT_LOAD 1u
 #define PT_INTERP 3u
 #define PF_X 1u
@@ -16,8 +17,9 @@ struct phdr { uint32_t type, flags; uint64_t offset, vaddr, paddr, filesz, memsz
 static bool span(size_t total, uint64_t offset, uint64_t size) { return offset <= total && size <= total - (size_t)offset; }
 static bool rollback(struct process *p, unsigned int before)
 {
-    while (p->mappings > before) { struct owned_mapping m = p->owned[--p->mappings]; if (!vmm_user_unmap(p->cr3, m.address) || !pmm_free_page(m.physical)) { kernel_panic("ELF rollback"); } }
-    return false;
+    irq_state flags=arch_irq_save();
+    while (p->mappings > before) { struct owned_mapping m = p->owned[--p->mappings]; if (!vmm_user_unmap(p->cr3, m.address) || !pmm_free_page(m.physical)) { kernel_panic("ELF rollback"); } p->owned[p->mappings]=(struct owned_mapping){0}; }
+    arch_irq_restore(flags); return false;
 }
 static bool load(struct process *p, const void *image, struct file *file, size_t size, uint64_t *entry)
 {
@@ -89,8 +91,11 @@ static bool load(struct process *p, const void *image, struct file *file, size_t
                     }
                 } else { for (uint64_t at = lo; at < hi; ++at) { dst[at - page] = ((const unsigned char *)image)[s->offset + at - s->vaddr]; } }
             }
-            if (!vmm_user_map(p->cr3, page, physical, (s->flags & PF_W) != 0, (s->flags & PF_X) != 0)) { if (!pmm_free_page(physical)) { kernel_panic("ELF frame rollback"); } return rollback(p, before); }
-            p->owned[p->mappings++] = (struct owned_mapping){page, physical};
+            irq_state flags=arch_irq_save();
+            bool mapped=vmm_user_map(p->cr3, page, physical, (s->flags & PF_W) != 0, (s->flags & PF_X) != 0);
+            if (mapped) { p->owned[p->mappings++] = (struct owned_mapping){page, physical}; }
+            arch_irq_restore(flags);
+            if (!mapped) { if (!pmm_free_page(physical)) { kernel_panic("ELF frame rollback"); } return rollback(p, before); }
         }
         has_load = true; if ((s->flags & PF_X) && e->entry >= s->vaddr && e->entry < s->vaddr + s->memsz) { entry_ok = true; }
     }

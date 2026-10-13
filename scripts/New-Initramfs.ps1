@@ -1,4 +1,4 @@
-param([switch]$Phase8A, [switch]$Phase8E,[switch]$Phase8F,[switch]$Phase8G)
+param([switch]$Phase8A, [switch]$Phase8E,[switch]$Phase8F,[switch]$Phase8G,[switch]$Hardening)
 . "$PSScriptRoot/Common.ps1"
 $entries = @(
     @{Path='/bin'; Type=1; Data=[byte[]]@()},
@@ -10,6 +10,7 @@ foreach ($app in @('hello','filetest','fatfiletest','sh','abihello','ttytest','t
     if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing required executable: $path" }
     $entries += @{Path="/bin/$app"; Type=0; Data=[IO.File]::ReadAllBytes($path)}
 }
+if ($Hardening) { $entries+=@{Path='/bin/hardening';Type=0;Data=[IO.File]::ReadAllBytes("$script:Build/hardening.elf")} }
 if ($Phase8A) { $entries+=@{Path='/bin/sxfstest';Type=0;Data=[IO.File]::ReadAllBytes("$script:Build/sxfstest.elf")} }
 if ($Phase8F) { $entries += @{Path='/bin/graphicsdemo';Type=0;Data=[IO.File]::ReadAllBytes("$script:Build/graphicsdemo.elf")} }
 if ($Phase8G) {

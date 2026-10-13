@@ -294,6 +294,8 @@ static _Noreturn void phase1_on_stack(void)
     struct process *shell = process_create(); struct file *file = 0; uint64_t entry;
     if (!shell || vfs_open("/bin/sh",&file) || !elf_load_file(shell,file,&entry)) { kernel_panic("Shell ELF load"); }
     vfs_close(file);
+    /* The trusted initial shell owns administration; ordinary children do not. */
+    shell->capabilities = PROCESS_CAP_ALL;
     framebuffer_startup_checkpoint(20);
     shell->parent_pid = UINT64_MAX;
     framebuffer_startup_checkpoint(21);

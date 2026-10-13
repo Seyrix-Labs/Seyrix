@@ -16,6 +16,13 @@ bool process_startup(struct process *, uint64_t *top, const struct process_args 
 #define USER_STACK UINT64_C(0x70000000)
 struct owned_mapping { uint64_t address, physical; };
 struct user_region { uint64_t address, length; bool writable; };
+/* Kernel-issued grants. Terminal access conveys no administrative authority. */
+enum process_capability {
+    PROCESS_CAP_POWER = 1u, PROCESS_CAP_MOUNT = 2u,
+    PROCESS_CAP_FS_ADMIN = 4u, PROCESS_CAP_DIAGNOSTICS = 8u,
+    PROCESS_CAP_GRAPHICS = 16u
+};
+#define PROCESS_CAP_ALL 31u
 struct process {
     struct ipc_handle ipc[IPC_HANDLES];
     uint64_t inherited_ipc;
@@ -25,6 +32,7 @@ struct process {
     bool terminated, termination_pending;
     unsigned int io_references;
     bool stdio;
+    uint32_t capabilities;
     uint64_t parent_pid, waiter;
     unsigned int mappings, members, stacks;
     struct owned_mapping owned[PROCESS_MAPS];
@@ -32,9 +40,12 @@ struct process {
     struct user_region region[PROCESS_REGIONS];
     uint64_t entries, fault_vector, fault_address, fault_error;
 };
+static inline bool process_has_capability(const struct process *p, uint32_t cap)
+{ return p && p->pid && !p->terminated && !p->termination_pending && (p->capabilities & cap) == cap; }
 struct process *process_create(void);
 bool process_map(struct process *p, uint64_t address, bool writable, bool executable, const void *image, unsigned int size);
 bool process_stack(struct process *p, uint64_t *top);
+void process_stack_rollback(struct process *p);
 /* Whole-region eager anonymous NX mappings. No stack slots, splitting or aliases.
  * Mutations serialize with IF clear and refuse outstanding worker I/O. */
 bool process_region_map(struct process *p, uint64_t address, uint64_t length, bool writable);

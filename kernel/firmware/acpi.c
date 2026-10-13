@@ -27,6 +27,7 @@ static bool flags_valid(uint16_t flags)
 static bool gas(const uint8_t *p, struct acpi_gas *out, bool reset)
 {
     struct acpi_gas g={p[0],p[1],p[2],p[3],u64(p+4)};
+    if (g.access > 3) { return false; }
     unsigned int bytes=g.access ? 1u << (g.access-1) : (g.width+7u)/8u;
     if ((g.space!=0 && g.space!=1) || !g.address || g.offset ||
         (g.access>3) || (bytes!=1 && bytes!=2 && bytes!=4) || !g.width ||
@@ -37,6 +38,7 @@ static bool gas(const uint8_t *p, struct acpi_gas *out, bool reset)
 }
 static bool gas_value(struct acpi_gas g,struct acpi_gas *out,bool reset)
 {
+    if (g.access > 3) { return false; }
     unsigned int bytes=g.access ? 1u << (g.access-1) : (g.width+7u)/8u;
     if ((g.space!=0 && g.space!=1) || !g.address || g.offset ||
         (g.access>3) || (bytes!=1 && bytes!=2 && bytes!=4) || !g.width ||
@@ -54,8 +56,8 @@ bool acpi_parse_fadt(const uint8_t *p,size_t available,struct acpi_platform *out
     if (length>=148 && u64(p+140)) { r.dsdt_address=u64(p+140); }
     struct acpi_gas a={1,(uint8_t)(r.pm1_length*8u),0,r.pm1_length==2 ? 2 : 0,u32(p+64)};
     struct acpi_gas b={1,(uint8_t)(r.pm1_length*8u),0,r.pm1_length==2 ? 2 : 0,u32(p+68)};
-    if (length>=184 && u64(p+172)) { const uint8_t *x=p+172; a=(struct acpi_gas){x[0],x[1],x[2],x[3],u64(x+4)}; }
-    if (length>=196 && u64(p+184)) { const uint8_t *x=p+184; b=(struct acpi_gas){x[0],x[1],x[2],x[3],u64(x+4)}; }
+    if (length>=184 && u64(p+176)) { const uint8_t *x=p+172; a=(struct acpi_gas){x[0],x[1],x[2],x[3],u64(x+4)}; }
+    if (length>=196 && u64(p+188)) { const uint8_t *x=p+184; b=(struct acpi_gas){x[0],x[1],x[2],x[3],u64(x+4)}; }
     if (r.pm1_length==2 && gas_value(a,&r.pm1a,false)) {
         if (b.address && gas_value(b,&r.pm1b,false)) { r.has_pm1b=true; }
     }
@@ -74,9 +76,19 @@ bool acpi_parse_s5(const uint8_t *p,size_t n,uint8_t *a,uint8_t *b)
     if (!p || !a || !b) return false;
     for(size_t i=0;i+7<n;++i) if(p[i]==0x08 && p[i+1]=='_'&&p[i+2]=='S'&&p[i+3]=='5'&&p[i+4]=='_'&&p[i+5]==0x12) {
         size_t at=i+6; uint8_t lead=p[at++],follow=lead>>6; if(follow>3 || at+follow>=n) return false;
+        if (follow && (lead & 0x30)) { return false; }
         size_t pkg=lead&0x3f; if(follow) { pkg=lead&15; for(unsigned int j=0;j<follow;++j) pkg|=(size_t)p[at++]<<(4+8*j); }
-        if(pkg<follow+2 || at>=n || pkg>n-(i+6) || p[at++]<2) return false;
-        size_t used; uint64_t x,y; if(!aml_int(p+at,n-at,&used,&x))return false; at+=used; if(!aml_int(p+at,n-at,&used,&y)||x>7||y>7)return false;
+        if(pkg<follow+2 || at>=n || pkg>n-(i+6)) { return false; }
+        size_t end=i+6+pkg; unsigned int elements=p[at++];
+        if(elements<2) { return false; }
+        size_t used; uint64_t x,y;
+        if(!aml_int(p+at,end-at,&used,&x)) { return false; } at+=used;
+        if(!aml_int(p+at,end-at,&used,&y) || x>7 || y>7) { return false; } at+=used;
+        /* Unsupported expressions and truncated trailing elements fail closed. */
+        for(unsigned int j=2;j<elements;++j) {
+            uint64_t ignored; if(!aml_int(p+at,end-at,&used,&ignored)) { return false; } at+=used;
+        }
+        if(at!=end) { return false; }
         *a=(uint8_t)x;*b=(uint8_t)y;return true;
     }
     return false;

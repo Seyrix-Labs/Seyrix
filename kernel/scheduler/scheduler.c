@@ -322,6 +322,7 @@ uint64_t thread_create_user(struct process *p, uint64_t rip)
 uint64_t thread_create_user_args(struct process *p, uint64_t rip, const struct process_args *args)
 {
     irq_state flags = arch_irq_save(); uint64_t id = 0, top;
+    unsigned int stacks=p ? p->stacks : 0;
     struct page_mapping entry_mapping;
     if (p && p->pid && !p->terminated && vmm_user_query(p->cr3, rip, &entry_mapping) && entry_mapping.executable &&
         p->members < PROCESS_THREADS && process_stack(p, &top) && process_startup(p, &top, args)) {
@@ -334,6 +335,7 @@ uint64_t thread_create_user_args(struct process *p, uint64_t rip, const struct p
             }
         }
     }
+    if (!id && p && p->stacks!=stacks) { process_stack_rollback(p); }
     if (id) { framebuffer_startup_checkpoint(22); }
     arch_irq_restore(flags); return id;
 }

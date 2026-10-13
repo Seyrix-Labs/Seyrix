@@ -6,6 +6,10 @@
 #include <seyrix/pmm.h>
 #include <seyrix/boot.h>
 #include <seyrix/elf.h>
+#include <seyrix/sync.h>
+static bool host_if=true;
+irq_state arch_irq_save(void) { irq_state f=host_if ? 512 : 0; host_if=false; return f; }
+void arch_irq_restore(irq_state f) { host_if=(f&512)!=0; }
 static unsigned char frames[65][4096];
 static bool allocated[65];
 static uint64_t addresses[65];
@@ -26,7 +30,7 @@ uint64_t pmm_alloc_page(void)
 bool pmm_free_page(uint64_t p) { unsigned int i=(unsigned int)(p/4096); if(!i||i>64||!allocated[i]) { return false; } allocated[i]=false; return true; }
 bool vmm_user_map(uint64_t s,uint64_t va,uint64_t pa,bool w,bool x)
 {
-    (void)s;
+    (void)s; if(host_if) { __builtin_trap(); }
     for(unsigned int i=1;i<=64;++i) { if(addresses[i]==va) { return false; } }
     unsigned int i=(unsigned int)(pa/4096); addresses[i]=va; writable[i]=w; executable[i]=x; return true;
 }
@@ -36,10 +40,10 @@ bool vmm_user_query(uint64_t s,uint64_t va,struct page_mapping *m)
     for(unsigned int i=1;i<=64;++i) { if(addresses[i]==va) { *m=(struct page_mapping){i*4096,writable[i],executable[i],true}; return true; } } return false;
 }
 bool vmm_user_unmap(uint64_t s,uint64_t va)
-{ (void)s; for(unsigned int i=1;i<=64;++i) { if(addresses[i]==va) { addresses[i]=0; return true; } } return false; }
+{ (void)s; if(host_if) { __builtin_trap(); } for(unsigned int i=1;i<=64;++i) { if(addresses[i]==va) { addresses[i]=0; return true; } } return false; }
 struct process *process_create(void) { child=(struct process){.pid=1,.cr3=1}; return &child; }
 void process_terminate(struct process *p) { p->terminated=true; }
-void process_reap(void) { while(child.mappings) { struct owned_mapping m=child.owned[--child.mappings]; (void)vmm_user_unmap(1,m.address); (void)pmm_free_page(m.physical); } }
+void process_reap(void) { irq_state f=arch_irq_save(); while(child.mappings) { struct owned_mapping m=child.owned[--child.mappings]; (void)vmm_user_unmap(1,m.address); (void)pmm_free_page(m.physical); } arch_irq_restore(f); }
 int64_t vfs_read_at(struct file *f,uint64_t off,void *out,size_t n)
 {
     (void)f; ++reads; if(reads==short_read) { return -SEYRIX_ERR_IO; }
@@ -66,7 +70,10 @@ __declspec(dllexport) int startup_host_test(void)
 {
     boot_info.hhdm=(uint64_t)(uintptr_t)frames;
     process_reap(); (void)process_create(); budget=64;
-    if (!pmm_alloc_page() || !vmm_user_map(1,USER_STACK+4096,4096,true,false)) { return 1; }
+    irq_state flags=arch_irq_save();
+    bool mapped=pmm_alloc_page() && vmm_user_map(1,USER_STACK+4096,4096,true,false);
+    arch_irq_restore(flags);
+    if (!mapped) { return 1; }
     child.owned[child.mappings++]=(struct owned_mapping){USER_STACK+4096,4096};
     struct process_args args={0}; uint64_t top=USER_STACK+8192-8;
     args.count=SEYRIX_ARG_MAX+1;

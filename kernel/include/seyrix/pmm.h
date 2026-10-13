@@ -3,7 +3,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 #define PAGE_SIZE UINT64_C(4096)
-/* Single-CPU, interrupts-disabled operations. Add a lock before SMP/IRQ use.
+/* Single-CPU operations guard their bitmap/accounting with irqsave.
+ * Add a shared lock before SMP use. pmm_init is boot-only with IF clear.
  * Physical address 0 signals allocation failure; free returns false on misuse.
  * Only allocated PMM frames can be freed; permanent reservations cannot. */
 void pmm_init(void);

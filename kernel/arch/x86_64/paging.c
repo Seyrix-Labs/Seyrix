@@ -282,7 +282,10 @@ void vmm_init(void)
     framebuffer_probe_prepared();
     /* A CR3 reload does not flush global translations. Drop inherited PGE
      * before switching; Seyrix does not create global entries in Phase 1. */
-    cr4 &= ~(UINT64_C(1) << 7);
+    /* General-register-only user ABI: do not inherit enabled extended state.
+     * No user x87/MMX/SSE/AVX state can survive a process switch. */
+    cr4 &= ~((UINT64_C(1) << 7) | (UINT64_C(1) << 9) |
+             (UINT64_C(1) << 10) | (UINT64_C(1) << 18));
     __asm__ volatile ("mov %0, %%cr4" : : "r"(cr4) : "memory");
     framebuffer_probe_switching();
     boot_checkpoint(BOOT_PAGING,BOOT_ENTER);
@@ -293,7 +296,8 @@ void vmm_init(void)
     boot_checkpoint(BOOT_PAGING,BOOT_DONE);
     uint64_t cr0;
     __asm__ volatile ("mov %%cr0, %0" : "=r"(cr0));
-    cr0 |= UINT64_C(1) << 16;
+    cr0 |= (UINT64_C(1) << 16) | (UINT64_C(1) << 2) | (UINT64_C(1) << 3);
+    /* EM/TS contain unsupported user instructions as #UD/#NM. */
     __asm__ volatile ("mov %0, %%cr0" : : "r"(cr0) : "memory");
     log_hex("Seyrix CR3: ", root);
     if (!vmm_query_page((uint64_t)__text_start, &mapping) || mapping.writable || !mapping.executable ||

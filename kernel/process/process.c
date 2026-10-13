@@ -77,6 +77,14 @@ bool process_stack(struct process *p, uint64_t *top)
     if (!process_map(p, base + PAGE_SIZE, true, false, 0, 0)) { return false; }
     ++p->stacks; *top = base + 2 * PAGE_SIZE - 8; return true;
 }
+void process_stack_rollback(struct process *p)
+{
+    if (!p || !p->stacks || !p->mappings || arch_irq_enabled()) { kernel_panic("Stack rollback invariant"); }
+    struct owned_mapping m=p->owned[p->mappings-1];
+    uint64_t address=USER_STACK+(p->stacks-1)*UINT64_C(0x10000)+PAGE_SIZE;
+    if (m.address!=address || !vmm_user_unmap(p->cr3,address) || !pmm_free_page(m.physical)) { kernel_panic("Stack rollback ownership"); }
+    p->owned[--p->mappings]=(struct owned_mapping){0}; --p->stacks;
+}
 void process_terminate(struct process *p)
 {
     if (!p || !p->pid) { kernel_panic("Invalid process termination"); }
@@ -111,6 +119,7 @@ void process_reap(void)
 }
 static void validate_entry(const struct exception_frame *f, struct process *p, uint64_t top)
 {
+    if (!f || !p) { kernel_panic("User entry missing frame/process"); }
     uint16_t cs;
     __asm__ volatile ("mov %%cs,%0" : "=r"(cs));
     unsigned int failure = (!p || p->terminated ? 1u : 0u) | ((f->cs & 3) != 3 ? 2u : 0u) | (cs != 8 ? 4u : 0u) |
@@ -242,9 +251,48 @@ static void mixed_kernel(void *arg)
     (void)arg;
     while (!mixed_stop) { ++mixed_progress; }
 }
+static void hardening_test(void)
+{
+    /* Denied extended instructions must terminate only their own process. */
+    static const struct { unsigned char code[8]; uint64_t vector; } instructions[]={
+        {{0xdb,0xe3,0x0f,0x0b},7}, /* FNINIT */
+        {{0x0f,0xef,0xc0,0x90},7}, /* MMX PXOR */
+        {{0x0f,0x57,0xc0,0x90},6}, /* SSE XORPS */
+        {{0xc5,0xf8,0x57,0xc0},6}, /* AVX VXORPS */
+        /* MOV EDI, USER_STACK+PAGE_SIZE provides a mapped, aligned operand. */
+        {{0xbf,0,0x10,0,0x70,0x0f,0xae,0x07},7}, /* FXSAVE */
+        {{0xbf,0,0x10,0,0x70,0x0f,0xae,0x0f},7}, /* FXRSTOR */
+        {{0xbf,0,0x10,0,0x70,0x0f,0xae,0x17},6}, /* LDMXCSR */
+        {{0xbf,0,0x10,0,0x70,0x0f,0xae,0x1f},6}, /* STMXCSR */
+        {{0x0f,0x01,0xd0},6}, /* XGETBV */
+        {{0xbf,0,0x10,0,0x70,0x0f,0xae,0x27},6}, /* XSAVE */
+        {{0xbf,0,0x10,0,0x70,0x0f,0xae,0x2f},6}  /* XRSTOR */
+    };
+    uint64_t baseline=pmm_free_count();
+    for (unsigned int i=0;i<sizeof(instructions)/sizeof(instructions[0]);++i) {
+        struct process *p=image_process(instructions[i].code,sizeof(instructions[i].code));
+        if (!thread_create_user(p,USER_CODE)) { kernel_panic("Extended state probe thread"); }
+        drain(p);
+        if (p->fault_vector!=instructions[i].vector) { log_hex("Extended instruction probe index: ",i); kernel_panic("Extended instruction was not contained"); }
+        process_reap();
+        if (pmm_free_count()!=baseline) { kernel_panic("Extended state probe recovery"); }
+    }
+    log_text("PASS: hardening x87/MMX/SSE/AVX denied in Ring3; FXSAVE/FXRSTOR/MXCSR/XGETBV/XSAVE/XRSTOR denied with exact process/frame recovery.\n");
+    struct process *p=image_process(user_image_start,(unsigned int)(user_image_end-user_image_start));
+    unsigned int maps=p->mappings,stacks=p->stacks; uint64_t pages=pmm_free_count();
+    struct process_args invalid={.count=SEYRIX_ARG_MAX+1};
+    for (unsigned int i=0;i<PROCESS_THREADS+2;++i) {
+        if (thread_create_user_args(p,USER_CODE,&invalid) || p->mappings!=maps || p->stacks!=stacks || pmm_free_count()!=pages) { kernel_panic("Failed user stack creation was not rolled back"); }
+    }
+    if (!thread_create_user(p,USER_CODE)) { kernel_panic("User stack could not be retried"); }
+    drain(p); process_reap();
+    if (pmm_free_count()!=baseline) { kernel_panic("User stack retry recovery"); }
+    log_text("PASS: hardening repeated user-stack failure/retry preserves slots and exact PMM ownership.\n");
+}
 void process_self_test(void)
 {
     process_memory_test();
+    hardening_test();
     /* Phase3 has populated the shared kernel stack subtree before roots are copied. */
     uint64_t baseline = pmm_free_count(), start = kernel_ticks(), previous = kernel_time_ns();
     irq_state test_flags = arch_irq_save();
@@ -355,8 +403,10 @@ int64_t process_wait(uint64_t pid)
         if (processes[i].pid == pid && processes[i].parent_pid == parent->pid) { child = &processes[i]; break; }
     }
     if (!child) { return -SEYRIX_ERR_CHILD; }
+    uint64_t waiter=thread_current_id();
+    if (child->waiter && child->waiter!=waiter) { return -SEYRIX_ERR_BUSY; }
+    child->waiter=waiter;
     while (!child->terminated) {
-        child->waiter = thread_current_id();
         arch_syscall_block();
     }
     int64_t status = child->fault_vector ? 128 + (int64_t)child->fault_vector : child->exit_status;

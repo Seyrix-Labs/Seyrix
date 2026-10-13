@@ -46,7 +46,7 @@ static bool diagnostic_cancel_checkpoint(void) { return false; }
 #endif
 static void sys_mount(struct syscall_frame *f,struct process *p)
 {
-    if (!p->stdio) { f->rax=(uint64_t)-(int64_t)SEYRIX_ERR_BADF; return; }
+    if (!process_has_capability(p, PROCESS_CAP_MOUNT)) { f->rax=(uint64_t)-(int64_t)SEYRIX_ERR_ACCESS; return; }
     if (!f->rdi) { f->rax=(uint64_t)(int64_t)vfs_unmount(); return; }
     char device[BLOCK_NAME],path[VFS_PATH_MAX];
     for (unsigned int field=0;field<2;++field) {
@@ -93,7 +93,7 @@ static void storage_test_worker(void *argument)
 }
 static void sys_storage_info(struct syscall_frame *f, struct process *p)
 {
-    if (!p->stdio) { f->rax=(uint64_t)-(int64_t)SEYRIX_ERR_BADF; return; }
+    if (!process_has_capability(p, PROCESS_CAP_DIAGNOSTICS)) { f->rax=(uint64_t)-(int64_t)SEYRIX_ERR_ACCESS; return; }
 #ifdef SEYRIX_REGRESSION
     if (stack_cancel_owner == p) {
         struct stack_cancel_request r = {p, UINT64_C(0x8d123456)};
@@ -140,7 +140,7 @@ static void console_test_worker(void *argument)
 }
 static void sys_console_bench(struct syscall_frame *f, struct process *p)
 {
-    if (!p->stdio) { f->rax=(uint64_t)-(int64_t)SEYRIX_ERR_BADF; return; }
+    if (!process_has_capability(p, PROCESS_CAP_DIAGNOSTICS)) { f->rax=(uint64_t)-(int64_t)SEYRIX_ERR_ACCESS; return; }
     if (console_test_busy || p->io_references == UINT32_MAX) { f->rax=(uint64_t)-(int64_t)SEYRIX_ERR_BUSY; return; }
     console_test_busy=true; console_test_done=false; console_test_waiter=thread_current_id();
     ++p->io_references;
@@ -148,24 +148,21 @@ static void sys_console_bench(struct syscall_frame *f, struct process *p)
     while (!console_test_done) { arch_syscall_block(); }
     thread_reap(); console_test_busy=false; --p->io_references; f->rax=0;
 }
-#ifdef SEYRIX_PHASE8A
 static int64_t power_work(void *argument)
-{ uint64_t operation=*(uint64_t *)argument; return power_request(operation==2,operation==3); }
-#endif
+{
+    if (!arch_irq_enabled()) { kernel_panic("Power worker requires enabled interrupts"); }
+    uint64_t operation=*(uint64_t *)argument; return power_request(operation==2,operation==3);
+}
 static void sys_power(struct syscall_frame *f,struct process *p)
 {
-    if(!p->stdio){f->rax=(uint64_t)-(int64_t)SEYRIX_ERR_BADF;return;}
+    if (!process_has_capability(p, PROCESS_CAP_POWER)) { f->rax=(uint64_t)-(int64_t)SEYRIX_ERR_ACCESS; return; }
     if(f->rdi==0){power_status();f->rax=0;return;}
     if(f->rdi>3){f->rax=(uint64_t)-(int64_t)SEYRIX_ERR_INVAL;return;}
-#ifdef SEYRIX_PHASE8A
     uint64_t operation=f->rdi; f->rax=(uint64_t)vfs_io(power_work,&operation);
-#else
-    f->rax=(uint64_t)(int64_t)power_request(f->rdi==2,f->rdi==3);
-#endif
 }
 static void sys_fs(struct syscall_frame *f,struct process *p)
 {
-    (void)p;
+    if (f->rax==SEYRIX_SYS_FS_CONTROL && !process_has_capability(p, PROCESS_CAP_FS_ADMIN)) { f->rax=(uint64_t)-(int64_t)SEYRIX_ERR_ACCESS; return; }
     if (f->rax==SEYRIX_SYS_FS_CONTROL && f->rdi==3) { f->rax=(uint64_t)(int64_t)vfs_sync(); return; }
     uint64_t address=f->rax==SEYRIX_SYS_FS_CONTROL ? f->rsi : f->rdi;
     char path[VFS_PATH_MAX]; bool ended=false;
@@ -223,9 +220,10 @@ void syscall_dispatch(struct syscall_frame *f)
 }
 void process_syscall_enter(struct syscall_frame *f)
 {
-    uint16_t cs; __asm__ volatile("mov %%cs,%0":"=r"(cs));
+    uint16_t cs; uint64_t live_flags;
+    __asm__ volatile("mov %%cs,%0; pushfq; popq %1":"=r"(cs),"=r"(live_flags));
     uint64_t top = arch_get_rsp0();
-    if (!f || cs != 8 || arch_irq_enabled() || !thread_current_process() ||
+    if (!f || cs != 8 || (live_flags & UINT64_C(0x40400)) || arch_irq_enabled() || !thread_current_process() ||
         (uint64_t)f < top - 16 * PAGE_SIZE || (uint64_t)f + sizeof(*f) > top ||
         top < KERNEL_STACK_GUARD || vmm_active_root() != thread_current_process()->cr3) { kernel_panic("Syscall entry invariant"); }
     struct process *p = thread_current_process();
@@ -250,7 +248,7 @@ void syscall_worker_lifetime_test(void)
         image[1] = mode == 1 ? SEYRIX_SYS_CONSOLE_BENCH : SEYRIX_SYS_STORAGE_INFO;
         struct process *p = process_create();
         if (!p || !process_map(p, USER_CODE, false, true, image, sizeof(image))) { kernel_panic("Diagnostic lifetime setup"); }
-        p->stdio = true;
+        p->stdio = true; p->capabilities = PROCESS_CAP_DIAGNOSTICS;
         if (mode >= 2) { stack_cancel_owner = p; } else { diagnostic_cancel_owner = p; }
         if (!thread_create_user(p, USER_CODE)) { kernel_panic("Diagnostic lifetime thread"); }
         uint64_t deadline = kernel_ticks() + 300;
