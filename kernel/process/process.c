@@ -254,18 +254,30 @@ static void mixed_kernel(void *arg)
 static void hardening_test(void)
 {
     /* Denied extended instructions must terminate only their own process. */
-    static const unsigned char instructions[][4]={{0xdb,0xe3,0x0f,0x0b},{0x0f,0xef,0xc0,0x90},
-        {0x0f,0x57,0xc0,0x90},{0xc5,0xf8,0x57,0xc0}};
+    static const struct { unsigned char code[8]; uint64_t vector; } instructions[]={
+        {{0xdb,0xe3,0x0f,0x0b},7}, /* FNINIT */
+        {{0x0f,0xef,0xc0,0x90},7}, /* MMX PXOR */
+        {{0x0f,0x57,0xc0,0x90},6}, /* SSE XORPS */
+        {{0xc5,0xf8,0x57,0xc0},6}, /* AVX VXORPS */
+        /* MOV EDI, USER_STACK+PAGE_SIZE provides a mapped, aligned operand. */
+        {{0xbf,0,0x10,0,0x70,0x0f,0xae,0x07},7}, /* FXSAVE */
+        {{0xbf,0,0x10,0,0x70,0x0f,0xae,0x0f},7}, /* FXRSTOR */
+        {{0xbf,0,0x10,0,0x70,0x0f,0xae,0x17},6}, /* LDMXCSR */
+        {{0xbf,0,0x10,0,0x70,0x0f,0xae,0x1f},6}, /* STMXCSR */
+        {{0x0f,0x01,0xd0},6}, /* XGETBV */
+        {{0xbf,0,0x10,0,0x70,0x0f,0xae,0x27},6}, /* XSAVE */
+        {{0xbf,0,0x10,0,0x70,0x0f,0xae,0x2f},6}  /* XRSTOR */
+    };
     uint64_t baseline=pmm_free_count();
-    for (unsigned int i=0;i<4;++i) {
-        struct process *p=image_process(instructions[i],sizeof(instructions[i]));
+    for (unsigned int i=0;i<sizeof(instructions)/sizeof(instructions[0]);++i) {
+        struct process *p=image_process(instructions[i].code,sizeof(instructions[i].code));
         if (!thread_create_user(p,USER_CODE)) { kernel_panic("Extended state probe thread"); }
         drain(p);
-        if (p->fault_vector!=(i<2 ? 7u : 6u)) { kernel_panic("Extended instruction was not contained"); }
+        if (p->fault_vector!=instructions[i].vector) { log_hex("Extended instruction probe index: ",i); kernel_panic("Extended instruction was not contained"); }
         process_reap();
         if (pmm_free_count()!=baseline) { kernel_panic("Extended state probe recovery"); }
     }
-    log_text("PASS: hardening x87/MMX/SSE/AVX denied in Ring3 with exact process/frame recovery.\n");
+    log_text("PASS: hardening x87/MMX/SSE/AVX denied in Ring3; FXSAVE/FXRSTOR/MXCSR/XGETBV/XSAVE/XRSTOR denied with exact process/frame recovery.\n");
     struct process *p=image_process(user_image_start,(unsigned int)(user_image_end-user_image_start));
     unsigned int maps=p->mappings,stacks=p->stacks; uint64_t pages=pmm_free_count();
     struct process_args invalid={.count=SEYRIX_ARG_MAX+1};

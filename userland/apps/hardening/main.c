@@ -17,6 +17,12 @@ int main(void)
     if (!pid || !(flags&1024)) { return 2; }
     __asm__ volatile("clc; movq $2,%%rax; syscall":"=a"(pid)::"rcx","r11","cc","memory");
     if (!pid) { return 3; }
+    /* Set AC immediately before entry and clear it before returning to C. */
+    __asm__ volatile("pushfq; popq %%rax; orq $0x40000,%%rax; pushq %%rax; popfq; "
+        "movq $2,%%rax; syscall; pushfq; popq %1; "
+        "pushfq; andq $-262145,(%%rsp); popfq"
+        :"=a"(pid),"=d"(flags)::"rcx","r11","cc","memory");
+    if (!pid || !(flags&UINT64_C(0x40000)) || !(flags&512)) { return 4; }
     const uint64_t denied[]={SEYRIX_SYS_STORAGE_INFO,SEYRIX_SYS_MOUNT,SEYRIX_SYS_CONSOLE_BENCH,SEYRIX_SYS_POWER,SEYRIX_SYS_FS_CONTROL};
     for (unsigned int i=0;i<sizeof(denied)/sizeof(denied[0]);++i) {
         if (call(denied[i],1)!=-SEYRIX_ERR_ACCESS) { return 10+(int)i; }

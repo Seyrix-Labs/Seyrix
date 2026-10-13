@@ -1,14 +1,22 @@
 """Read-only CD boot and input regressions; no disk devices or passthrough."""
-import argparse, json, socket, subprocess, time
+import argparse, json, shutil, socket, subprocess, time
 from pathlib import Path
 p=argparse.ArgumentParser()
 p.add_argument('--qemu',required=True);p.add_argument('--iso',type=Path,required=True)
 p.add_argument('--output',type=Path,required=True);p.add_argument('--ram',type=int,default=128)
 p.add_argument('--regression',action='store_true');p.add_argument('--cpu',default='max')
-a=p.parse_args();a.output.mkdir(parents=True,exist_ok=True)
+p.add_argument('--uefi-code',type=Path);p.add_argument('--uefi-vars',type=Path)
+a=p.parse_args()
+if bool(a.uefi_code)!=bool(a.uefi_vars):p.error('Supply both UEFI code and variable template.')
+a.output.mkdir(parents=True,exist_ok=True)
 s=socket.socket();s.bind(('127.0.0.1',0));port=s.getsockname()[1];s.close()
 serial=a.output/'serial.log'
 cmd=[a.qemu,'-machine','q35','-accel','tcg','-cpu',a.cpu,'-m',str(a.ram)+'M','-smp','1','-cdrom',str(a.iso.resolve()),'-boot','d','-display','none','-serial','file:'+str(serial),'-no-reboot','-no-shutdown','-qmp',f'tcp:127.0.0.1:{port},server=on,wait=off']
+if a.uefi_code:
+ variables=a.output/'uefi-vars.fd'
+ if variables.is_symlink() or variables.resolve()==a.uefi_vars.resolve():raise ValueError('Unsafe UEFI variable fixture path')
+ shutil.copyfile(a.uefi_vars,variables)
+ cmd+=['-drive','if=pflash,format=raw,readonly=on,file='+str(a.uefi_code.resolve()),'-drive','if=pflash,format=raw,file='+str(variables.resolve())]
 (a.output/'command.json').write_text(json.dumps(cmd,indent=2))
 with (a.output/'qemu.log').open('w') as log:
  proc=subprocess.Popen(cmd,stdout=log,stderr=log)
@@ -46,13 +54,13 @@ with (a.output/'qemu.log').open('w') as log:
     assert marker in text,marker;checks.append(marker)
   else:
    wait('$ ')
-   for command,marker in [('hardening','PASS: hardening native CF/DF/SYSRET and unprivileged admin denial.'),('hello','Hello from Seyrix userspace'),('filetest','Phase5B contents, pointers, descriptors, seeks, exhaustion and leaked-exit assertions passed'),('power status','Power synchronization candidates:'),('reboot --firmware','UEFI firmware setup requires UEFI boot.')]:
+   for command,marker in [('hardening','PASS: hardening native CF/DF/SYSRET and unprivileged admin denial.'),('hello','Hello from Seyrix userspace'),('filetest','Phase5B contents, pointers, descriptors, seeks, exhaustion and leaked-exit assertions passed'),('power status','Power synchronization candidates:'),('reboot --firmware','runtime variable services are not safely mapped.' if a.uefi_code else 'UEFI firmware setup requires UEFI boot.')]:
     offset=len(serial.read_text(errors='replace'))
     for c in command+'\n':
      key={' ':'spc','-':'minus','\n':'ret'}.get(c,c)
      qmp('human-monitor-command',{'command-line':'sendkey '+key+' 30'});time.sleep(.06)
     wait(marker,offset,30);wait('$ ',offset,30);checks.append(command)
-  (a.output/'result.json').write_text(json.dumps({'status':'PASS','ramMiB':a.ram,'cpu':a.cpu,'checks':checks,'physicalStorageTouched':False},indent=2))
+  (a.output/'result.json').write_text(json.dumps({'status':'PASS','ramMiB':a.ram,'cpu':a.cpu,'firmware':'UEFI' if a.uefi_code else 'BIOS','checks':checks,'physicalStorageTouched':False},indent=2))
   print('PASS: hardening QEMU',a.ram,a.cpu,'regression' if a.regression else 'ordinary',flush=True)
  except Exception as e:
   (a.output/'result.json').write_text(json.dumps({'status':'FAIL','error':str(e),'checks':checks},indent=2));raise

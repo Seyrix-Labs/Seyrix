@@ -2,6 +2,8 @@
 
 Date: October 13, 2026. Branch: `fix/kernel-hardening`. Audit baseline: `6e64b31f6513cefe58fdf44b1997efe609b15daa`.
 
+This report records implementation commit `b015a2b993dc840e12b3dd93f444ca6e0214d2ba`; its line references and execution record are historical. See [kernel-hardening-final-review.md](kernel-hardening-final-review.md) for the final review and expanded regression coverage.
+
 This change repairs F01–F12 and the S01 interrupt-state contract issue from the requested audit, preserving the existing single-CPU scheduler, worker-based filesystem I/O and general-register-only ABI. F03 is resolved by explicitly preventing unsupported extended-state instructions rather than introducing an untested context-switch redesign. No physical hardware verification was performed. No physical disks, raw host devices, destructive storage commands, merge or push were used.
 
 ## Repairs and evidence

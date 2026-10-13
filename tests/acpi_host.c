@@ -144,6 +144,20 @@ __declspec(dllexport) int validate_hardening(void)
     for(size_t n=0;n<sizeof(good);++n) { CHECK(!acpi_parse_s5(good,n,&a,&b)); }
     const uint8_t extended[]={8,'_','S','5','_',0x12,0x47,0,2,0x0a,5,0x0a,6};
     CHECK(acpi_parse_s5(extended,sizeof(extended),&a,&b) && a==5 && b==6);
+    /* Non-minimal but legal lengths, and every reserved-bit combination. */
+    for (unsigned int follow=1;follow<=3;++follow) {
+        uint8_t package[15]={8,'_','S','5','_',0x12};
+        package[6]=(uint8_t)((follow<<6)|(6+follow));
+        unsigned int body=7+follow;
+        package[body]=2;package[body+1]=0x0a;package[body+2]=5;
+        package[body+3]=0x0a;package[body+4]=6;
+        CHECK(acpi_parse_s5(package,12+follow,&a,&b) && a==5 && b==6);
+        for (unsigned int reserved=1;reserved<=3;++reserved) {
+            package[6]=(uint8_t)((follow<<6)|(reserved<<4)|(6+follow));
+            a=b=99;
+            CHECK(!acpi_parse_s5(package,12+follow,&a,&b) && a==99 && b==99);
+        }
+    }
     const uint8_t extra[]={8,'_','S','5','_',0x12,6,4,1,1,0,0};
     CHECK(acpi_parse_s5(extra,sizeof(extra),&a,&b) && a==1 && b==1);
     return 0;

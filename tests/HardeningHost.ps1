@@ -11,6 +11,14 @@ foreach($name in @('process','allocator','power')) {
     Invoke-Tool $tools.Clang (@('-std=c17','-O2','-Wall','-Wextra','-Werror','-ffunction-sections','-fdata-sections','-DSEYRIX_USB_POLL=0','-DSEYRIX_TEST_MODE=0','-I',"$script:Root/kernel/include",'-I',"$script:Root/kernel/include/third_party")+$sources+@('-Wl,--gc-sections','-o',$exe))
     Invoke-Tool $exe @()
 }
+# Exercise both production and isolated-fixture authority at the real spawn boundary.
+foreach($mode in @('production','fixture')) {
+    $exe="$directory/capabilities-$mode-host"
+    $flags=@('-std=c17','-O2','-Wall','-Wextra','-Werror','-ffunction-sections','-fdata-sections','-I',"$script:Root/kernel/include",'-I',"$script:Root/kernel/include/third_party")
+    if($mode -eq 'fixture') {$flags+='-DSEYRIX_PHASE8A=1'}
+    Invoke-Tool $tools.Clang ($flags+@("$PSScriptRoot/hardening_capabilities_host.c",'-Wl,--gc-sections','-o',$exe))
+    Invoke-Tool $exe @()
+}
 # UBSan exercises all invalid GAS encodings through the production parser.
 $driver="$directory/acpi-main.c"
 'int validate_all(void); int validate_hardening(void); int main(void) { return validate_all() || validate_hardening(); }' | Set-Content $driver
