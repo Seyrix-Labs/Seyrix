@@ -3,8 +3,24 @@
 #include <seyrix/block.h>
 /* One-purpose compiled grant. Changing any field requires a new reviewed build.
  * No grant to ordinary filesystem operations; boot starts disarmed. */
+#if defined(SEYRIX_PATRIOT_4K) || defined(SEYRIX_PATRIOT_4K_VERIFY)
+#define ACCEPTANCE_BUILD "7D-20261014-4K-PREP1"
+#define ACCEPTANCE_TEST "patriot-4k-preparation"
+#define ACCEPTANCE_LAST UINT64_C(468861007)
+#define ACCEPTANCE_COUNT 8u
+#define ACCEPTANCE_BYTES 4096u
+#define ACCEPTANCE_DISPOSABLE 0
+#define ACCEPTANCE_RESERVATION "PATRIOT-4K-20261013-PREP-v1"
+#define ACCEPTANCE_SEED "PATRIOT-4K-20261013-PREP:v1"
+#else
 #define ACCEPTANCE_BUILD "7D-20261010-A1"
 #define ACCEPTANCE_TEST "sata-persist-01"
+#define ACCEPTANCE_LAST UINT64_C(468861031)
+#define ACCEPTANCE_COUNT 32u
+#define ACCEPTANCE_BYTES 16384u
+#define ACCEPTANCE_DISPOSABLE 1
+#define ACCEPTANCE_SEED ACCEPTANCE_BUILD ":" ACCEPTANCE_TEST
+#endif
 #define ACCEPTANCE_MODEL "Patriot Burst"
 #define ACCEPTANCE_SERIAL "7FEF070A0C0800285881"
 #define ACCEPTANCE_CONTROLLER "0000:02:00.1"
@@ -16,10 +32,6 @@
 #define ACCEPTANCE_FLUSH_CACHE_EXT_REQUIRED 1
 #define ACCEPTANCE_MATCHING_DEVICES 1u
 #define ACCEPTANCE_FIRST UINT64_C(468861000)
-#define ACCEPTANCE_LAST UINT64_C(468861031)
-#define ACCEPTANCE_COUNT 32u
-#define ACCEPTANCE_BYTES 16384u
-#define ACCEPTANCE_DISPOSABLE 1
 #define ACCEPTANCE_OPERATIONS "IDENTIFY, READ DMA EXT, bounded WRITE DMA EXT, FLUSH CACHE EXT; no restoration"
 typedef void (*acceptance_report_fn)(const char *,uint64_t);
 typedef bool (*acceptance_recheck_fn)(struct block_device *);

@@ -1,4 +1,7 @@
 #include <seyrix/block.h>
+#ifdef SEYRIX_PATRIOT_4K
+#include <seyrix/physical_acceptance.h>
+#endif
 #include <seyrix/sync.h>
 static struct block_device devices[BLOCK_LIMIT];
 static uint64_t next_id = 1;
@@ -151,7 +154,11 @@ static enum block_result write_with_owner(struct block_device *d,const void *own
 #endif
 #if defined(SEYRIX_PHYSICAL_WRITE) || defined(SEYRIX_PHYSICAL_ACCEPTANCE)
     if (!physical_write_target || d!=physical_write_target) { return BLOCK_UNSUPPORTED; }
+    #ifdef SEYRIX_PATRIOT_4K
+    if (lba!=ACCEPTANCE_FIRST || count!=8 || length!=4096) { return BLOCK_RANGE; }
+    #else
     if (!count || lba<UINT64_C(468861000) || lba>UINT64_C(468861031) || count>UINT64_C(468861032)-lba) { return BLOCK_RANGE; }
+    #endif
 #endif
     enum block_result r=block_validate(d,lba,count,buffer,length);
     if (r!=BLOCK_OK) { return r; }
@@ -223,9 +230,14 @@ uint64_t block_sector_count(const struct block_device *d) { return live(d) ? d->
 #if defined(SEYRIX_PHYSICAL_WRITE) || defined(SEYRIX_PHYSICAL_ACCEPTANCE)
 bool block_physical_authorize(struct block_device *d)
 {
+#if defined(SEYRIX_PATRIOT_4K) && !defined(SEYRIX_4K_HOST_TEST)
+    /* Preparation artifact has no executable ownership grant. No input can arm. */
+    (void)d; return false;
+#else
     if (physical_write_target || !live(d) || d->parent || d->offline || !d->references || !d->writable || !d->flushable ||
         d->blocks!=UINT64_C(468862128) || d->sector_size!=512) { return false; }
     physical_write_target=d; return true;
+#endif
 }
 void block_physical_disarm(void) { physical_write_target=0; }
 #ifdef SEYRIX_PHYSICAL_ACCEPTANCE
@@ -233,7 +245,11 @@ bool block_acceptance_permitted(struct block_device *d,uint64_t lba,uint32_t cou
 {
     return physical_write_target && d==physical_write_target && live(d) && !d->offline &&
         !d->parent && d->references && d->blocks==UINT64_C(468862128) && d->sector_size==512 &&
+        #ifdef SEYRIX_PATRIOT_4K
+        (flush || (lba==ACCEPTANCE_FIRST && count==8));
+#else
         (flush || (count && lba>=UINT64_C(468861000) && lba<=UINT64_C(468861031) && count<=UINT64_C(468861032)-lba));
+#endif
 }
 #endif
 #endif

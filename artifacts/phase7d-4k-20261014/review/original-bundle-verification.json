@@ -1,0 +1,12 @@
+{
+  "result": "PASS",
+  "archiveSha256": "e09fd420211c8c89f12b933e7b4db3c5900a231faa3ca07848c7f2057d0822af",
+  "verifiedBundledFiles": 734,
+  "currentProductionFilesMatched": 155,
+  "powerShellLineEndingsNormalized": 0,
+  "imageSha256": {
+    "candidate": "b3d388ba36b4d44e4f585e467fb67ebf40b0816f8e6577f62df269cc3832afe2",
+    "verifier": "0b2c9a08c5b8d7606be93b871558b8f16bd4a506a3b293e15d18cdedaaa7bd6a"
+  },
+  "physicalExecutionAuthorized": false
+}

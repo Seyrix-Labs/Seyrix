@@ -1,0 +1,25 @@
+{
+  "schema": "engineering-safety-review-evidence-v1",
+  "disposition": "NO-GO FOR PHYSICAL EXECUTION",
+  "branch": "work",
+  "originalBundlePreserved": true,
+  "originalImageHashesUnchanged": true,
+  "productionSourceChangesSinceOriginalImages": false,
+  "newHostIntegrationCases": 27,
+  "newHostIntegrationIrqModes": [
+    "INTx",
+    "MSI",
+    "MSI-X"
+  ],
+  "otherHostAndFenceSuitesRerun": 11,
+  "targetedQemuCasesRerun": 8,
+  "targetedQemuBoots": 9,
+  "qemuTargetAndProtectedWritesFlushes": 0,
+  "toshibaPresentInHostAndQemu": true,
+  "physicalToshibaDisconnectionAssumed": false,
+  "physicalEvidence": "Prior preflight user-reported; no photograph or machine physical log reviewed",
+  "reservationActive": false,
+  "physicalApproval": false,
+  "physicalWriteFlushReadbackPersistence": "NOT RUN",
+  "formalPatchRiskSchemaValidated": false
+}

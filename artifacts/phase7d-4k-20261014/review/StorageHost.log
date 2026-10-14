@@ -1,0 +1,4 @@
+PASS: production block contracts/exhaustion, CAP, namespace formats, PRPs, GPT CRCs/bounds/overlap/UTF16 and child translation.
+PASS: bounded positive FS/RAID/LVM signatures, empty and unknown samples; structural scratch inspection and range rejection.
+PASS: actual bounded disk reads: zero scratch, unknown ownership, filesystem scratch, RAID tail, LVM start and backup CRC rejection.
+PASS: generic writes partitions/bounds/overflow/unaligned/read-only/offline/retention/parent bounds and flush propagation.

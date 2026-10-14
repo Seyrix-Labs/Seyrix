@@ -11,3 +11,6 @@ __pycache__/
 # Phase 7D evidence is intentionally kept under build/ locally. The canonical
 # package is protected by scripts/Clean-Build.ps1; generated output stays
 # untracked so large images and machine-specific logs cannot be committed.
+
+# Intermediate scripts and sparse virtual fixtures.
+/work/

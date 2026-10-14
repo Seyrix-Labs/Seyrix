@@ -67,7 +67,7 @@ void tty_key(char c)
     }
     arch_irq_restore(flags);
 }
-#if defined(SEYRIX_PHYSICAL_WRITE) || defined(SEYRIX_PHYSICAL_ACCEPTANCE)
+#if (defined(SEYRIX_PHYSICAL_WRITE) || defined(SEYRIX_PHYSICAL_ACCEPTANCE)) && !defined(SEYRIX_PATRIOT_4K)
 #ifdef SEYRIX_PHYSICAL_ACCEPTANCE
 bool tty_acceptance_confirmation(const char *phrase)
 {

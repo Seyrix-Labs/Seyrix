@@ -1,0 +1,1 @@
+PASS: all 256 ATA opcodes checked; preflight permits IDENTIFY and READ DMA EXT only; every write and flush opcode rejected.

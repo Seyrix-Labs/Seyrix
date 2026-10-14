@@ -1,0 +1,1 @@
+PASS: missing authorization, legacy confirmation with exact identity, and mismatched identity all refuse physical build before compilation/I/O.

@@ -805,6 +805,11 @@ static void physical_preflight(const struct sata_port *p,unsigned int matches)
 #endif
 }
 #ifdef SEYRIX_AUTH_DIAGNOSTIC
+#ifdef SEYRIX_PATRIOT_4K_VERIFY
+#include <seyrix/physical_acceptance.h>
+static void patriot_verify_report(const char *stage,uint64_t value)
+{ physical_text(stage); physical_text(": "); report_number(value); physical_text("\n"); }
+#endif
 void ahci_authorization_report(void)
 {
 #if SEYRIX_BOOT_TRACE
@@ -852,6 +857,24 @@ void ahci_authorization_report(void)
             physical_text("SCRATCH APPROVAL PENDING: unpartitioned space is not a reservation; filesystem/orphan metadata ownership unproven.\n");
         }
     }
+#ifdef SEYRIX_PATRIOT_4K_VERIFY
+    /* Re-select exact unique target, audit both GPT copies for the exact extent,
+     * reject signatures; matching deterministic bytes alone proves no new run. */
+    struct sata_port *verify_target=0;
+    static struct gpt_table verify_layout;
+    static uint8_t verify_scratch[ACCEPTANCE_BYTES];
+    struct gpt_scratch_evidence verify_evidence;
+    if (physical_match_count(&verify_target)==1 && verify_target && physical_matches(verify_target) &&
+        gpt_scratch_inspect(verify_target->block,ACCEPTANCE_FIRST,ACCEPTANCE_COUNT,&verify_layout,&verify_evidence)==GPT_OK &&
+        !(verify_evidence.signatures & (GPT_SIGNATURE_RAID|GPT_SIGNATURE_LVM)) &&
+        block_read(verify_target->block,ACCEPTANCE_FIRST,ACCEPTANCE_COUNT,verify_scratch,sizeof(verify_scratch))==BLOCK_OK &&
+        !gpt_storage_signatures(verify_scratch,sizeof(verify_scratch)) &&
+        !acceptance_gpt_marker(verify_scratch,sizeof(verify_scratch))) {
+        bool match=acceptance_verify(verify_target->block,patriot_verify_report);
+        physical_text(match ? "4K READ-ONLY BYTE MATCH; PERSISTENCE INCONCLUSIVE WITHOUT MATCHING SUCCESSFUL RUN COMMITMENT\n" : "4K READ-ONLY BYTE MISMATCH; PERSISTENCE NOT ESTABLISHED\n");
+    } else { physical_text("4K VERIFIER REJECTED: fresh identity/GPT/signature clearance failed\n"); }
+    physical_text("4K VERIFIER COMPLETE -- ZERO WRITE/FLUSH; NO ARMING\n");
+#endif
     physical_text("PREFLIGHT COMPLETE -- ZERO WRITE/FLUSH; NO CONFIRMATION OR ACCEPTANCE MODE\n");
 #endif
     physical_text("AUTHORIZATION REPORT COMPLETE -- NO WRITE OR FLUSH; REVIEW READY\nPage Up / Page Down: history; End: newest. Character input ignored.\n");

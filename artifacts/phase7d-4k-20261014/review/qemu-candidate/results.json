@@ -1,0 +1,29 @@
+[
+  {
+    "case": "clear",
+    "mode": "candidate",
+    "result": "PASS",
+    "zeroWriteFlush": true,
+    "backingFixturesUnchanged": true,
+    "targetExtentHash": "a6499b77c6d3c67b0ceb6feeccf7829b6911efb2304ade83c5806579ad5d6c37",
+    "imageSha256": "b3d388ba36b4d44e4f585e467fb67ebf40b0816f8e6577f62df269cc3832afe2"
+  },
+  {
+    "case": "model",
+    "mode": "candidate",
+    "result": "PASS",
+    "zeroWriteFlush": true,
+    "backingFixturesUnchanged": true,
+    "targetExtentHash": "a6499b77c6d3c67b0ceb6feeccf7829b6911efb2304ade83c5806579ad5d6c37",
+    "imageSha256": "b3d388ba36b4d44e4f585e467fb67ebf40b0816f8e6577f62df269cc3832afe2"
+  },
+  {
+    "case": "duplicate",
+    "mode": "candidate",
+    "result": "PASS",
+    "zeroWriteFlush": true,
+    "backingFixturesUnchanged": true,
+    "targetExtentHash": "a6499b77c6d3c67b0ceb6feeccf7829b6911efb2304ade83c5806579ad5d6c37",
+    "imageSha256": "b3d388ba36b4d44e4f585e467fb67ebf40b0816f8e6577f62df269cc3832afe2"
+  }
+]

@@ -1,0 +1,1 @@
+PASS: read-only match, all 4096 individual byte mismatches, offline rejection; no write/flush implementation linked.

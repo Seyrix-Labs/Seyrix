@@ -90,10 +90,15 @@ static bool acceptance_recheck(struct block_device *d)
     acceptance_report("contiguous scratch signature mask",scratch);
     /* Filesystems inside excluded partitions are expected. RAID/LVM signatures
      * anywhere sampled can describe whole-device ownership, so refuse them. */
-    if (scratch || (evidence.signatures & (GPT_SIGNATURE_RAID|GPT_SIGNATURE_LVM)) || !ACCEPTANCE_DISPOSABLE) { return false; }
-    physical_text("Fresh identity, uniqueness, state, GPT, bounds PASS; disposable policy ACK REQUIRED\n");
+    if (scratch || (evidence.signatures & (GPT_SIGNATURE_RAID|GPT_SIGNATURE_LVM))
+#ifndef SEYRIX_PATRIOT_4K
+        || !ACCEPTANCE_DISPOSABLE
+#endif
+        ) { return false; }
+    physical_text("Fresh identity, uniqueness, state, GPT, bounds PASS; ownership authorization still required\n");
     return true;
 }
+#ifndef SEYRIX_PATRIOT_4K
 static void acceptance_phrase(char *out,const char *verb,uint64_t challenge)
 {
     const char build[]=ACCEPTANCE_BUILD;
@@ -109,12 +114,19 @@ static uint64_t acceptance_challenge(void)
     __asm__ volatile("rdtsc" : "=a"(low),"=d"(high) : : "memory");
     return (((uint64_t)high<<32)|low)^kernel_ticks()^acceptance_target_id;
 }
+#endif
 void ahci_physical_acceptance(void)
 {
     framebuffer_boot_trace(32);
     block_physical_disarm();
     physical_text("ISOLATED PHASE 7D ACCEPTANCE " ACCEPTANCE_BUILD " / " ACCEPTANCE_TEST "\nDISARMED AT BOOT; no automatic writes; no restoration.\n");
-    physical_text("Target: AHCI/SATA Patriot Burst; serial " ACCEPTANCE_SERIAL "\nPCI " ACCEPTANCE_CONTROLLER "; port 4; WWN absent; FLUSH CACHE EXT required\n468862128 sectors x 512 bytes; overwrite ONLY 468861000..468861031 (16384 bytes)\n");
+    physical_text("Target: AHCI/SATA Patriot Burst; serial " ACCEPTANCE_SERIAL "\nPCI " ACCEPTANCE_CONTROLLER "; port 4; WWN absent; FLUSH CACHE EXT required\n468862128 sectors x 512 bytes; overwrite ONLY "
+#ifdef SEYRIX_PATRIOT_4K
+    "468861000..468861007 (4096 bytes)"
+#else
+    "468861000..468861031 (16384 bytes)"
+#endif
+    "\n");
     physical_text("All other disks PROTECTED: Windows NVMe, Toshiba, boot USB.\nCompiled operations: " ACCEPTANCE_OPERATIONS "\n");
     framebuffer_boot_trace(33);
     struct sata_port *target=0;
@@ -124,6 +136,10 @@ void ahci_physical_acceptance(void)
     acceptance_target=target->block; acceptance_target_id=target->block->id;
     if (!acceptance_recheck(acceptance_target)) { goto release; }
     framebuffer_boot_trace(35);
+#ifdef SEYRIX_PATRIOT_4K
+    physical_text("4 KiB CANDIDATE BLOCKED: reservation " ACCEPTANCE_RESERVATION " INACTIVE; fresh clearance and separate explicit approval required. NO ARMING OR PHYSICAL EXECUTION.\n");
+    goto release;
+#else
     physical_text("READ-ONLY REBOOT VERIFICATION -- reconstructing immutable profile pattern\n");
     bool persisted=acceptance_verify(acceptance_target,acceptance_report);
     physical_text(persisted ? "READ-ONLY PATTERN MATCH; persistence PASS only if this is a separate boot after recorded successful write run.\n" : "READ-ONLY PATTERN NOT PRESENT; reboot persistence NOT ESTABLISHED.\n");
@@ -141,6 +157,7 @@ void ahci_physical_acceptance(void)
     bool success=acceptance_execute(acceptance_target,acceptance_recheck,acceptance_report);
     block_physical_disarm();
     physical_text(success ? "IMMEDIATE WRITE/FLUSH/READBACK PASS; REBOOT PERSISTENCE PENDING; NO RESTORATION\n" : "ACCEPTANCE STOPPED: outcome may be UNKNOWN; no retry, restoration or further destructive I/O\n");
+#endif
 release:
     block_physical_disarm();
     f=arch_irq_save(); block_release(acceptance_target); arch_irq_restore(f);

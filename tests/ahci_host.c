@@ -12,6 +12,11 @@ enum faults { GOOD,BAD_CAP,BAD_VERSION,BAD_PI,BAD_BAR,RESET_STUCK,HANDOFF_STUCK,
     BAD_IDENTIFY,LBA28,IRQ_ALLOC,IRQ_ENABLE,DMA_ALLOC,TIMEOUT,TASK_ERROR,ERROR_FIS,HOST_ERROR,
     SHORT_DMA,LINK_LOST,LOST_AE,LOST_MMIO,STOP_STUCK,IRQ_DISABLE,IRQ_RELEASE,PRE_BUSY,
     COMMAND_BUSY,TF_BUSY,IDENTIFY_TIMEOUT,PI_CHANGED };
+#ifdef SEYRIX_4K_ENGINE_HOST_TEST
+/* Test-only virtual media hooks; production sources/build flags are unchanged. */
+static void patriot_4k_model_command(struct sata_port *,uint8_t);
+static void patriot_4k_model_identity(struct sata_port *,uint8_t *);
+#endif
 static unsigned int fault,mode,sector,allocated,released,quarantined,sleeps,wakes,reads,issues;
 __declspec(dllexport) unsigned int ahci_host_fault(void) { return fault; }
 static uint8_t registers[0x1100],arena[80*4096] __attribute__((aligned(4096)));
@@ -102,11 +107,22 @@ void thread_block_locked(void)
     if (!p || !p->outstanding) { unsafe_release=true; return; }
     struct ahci_table *t=p->table.address; uint8_t opcode=t->fis[2];
     if (opcode!=0xec && opcode!=0x25 && !(writable_test && (opcode==0x35 || opcode==0xea))) { unsafe_release=true; }
+#ifdef SEYRIX_4K_ENGINE_HOST_TEST
+    patriot_4k_model_command(p,opcode);
+#endif
     if (fault==IDENTIFY_TIMEOUT || (fault==TIMEOUT && opcode!=0xec)) { ticks=p->deadline; ahci_tick(); return; }
-    if (opcode==0xec) { identify_data(p->bounce.address); }
+    if (opcode==0xec) { identify_data(p->bounce.address);
+#ifdef SEYRIX_4K_ENGINE_HOST_TEST
+        patriot_4k_model_identity(p,p->bounce.address);
+#endif
+    }
     else {
         ++reads; uint64_t lba=t->fis[4]|((uint64_t)t->fis[5]<<8)|((uint64_t)t->fis[6]<<16)|((uint64_t)t->fis[8]<<24)|((uint64_t)t->fis[9]<<32)|((uint64_t)t->fis[10]<<40);
+#ifndef SEYRIX_4K_ENGINE_HOST_TEST
         uint8_t *data=p->bounce.address; for (unsigned int i=0;opcode==0x25 && i<p->expected;++i) { data[i]=(uint8_t)((lba+i/sector)*17+(i%sector)*13+0x53); }
+#else
+        (void)lba;
+#endif
         if (fault==LOST_AE || fault==LOST_MMIO) { vanished=fault==LOST_MMIO; *reg(4)=vanished ? UINT32_MAX : 0; ahci_tick(); return; }
     }
     uint8_t *fis=p->fis.address; fis[0x40]=0x34; fis[0x42]=0x50;

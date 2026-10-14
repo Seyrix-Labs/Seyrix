@@ -1,0 +1,1 @@
+PASS: isolated acceptance bounds, disarmed/protected guards, one 4096-byte virtual transfer/flush, read-only persistence, mismatch, uncertain write, flush failure, changing recheck, failed initial reads/geometry; no retry or restoration.

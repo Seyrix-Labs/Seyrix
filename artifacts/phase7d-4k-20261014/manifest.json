@@ -1,0 +1,57 @@
+{
+  "profile": "7D-20261014-4K-PREP1",
+  "first": 468861000,
+  "last": 468861007,
+  "bytes": 4096,
+  "reservationActive": false,
+  "executableGrant": false,
+  "physicalWrite": "NOT RUN",
+  "physicalFlush": "NOT RUN",
+  "physicalPersistence": "NOT RUN",
+  "tests": "HOST AND QEMU PASS",
+  "candidate": "COMPILE-TIME BLOCKED",
+  "verifier": "READ-ONLY; MATCH ALONE IS INCONCLUSIVE",
+  "baseCommit": "b70e742409a0068d666ede924741747c298a34cd",
+  "branch": "work",
+  "merged": false,
+  "physicalExecutionAuthorized": false,
+  "physicalEvidence": "User-reported preflight only; no photographs or machine-captured physical logs reviewed",
+  "canonicalArtifactDirectory": "/workspace/Seyrix/build/patriot-4k-preparation-20261014-063812",
+  "qemuCases": {
+    "candidate": 19,
+    "verifier": 19
+  },
+  "qemuBoots": 39,
+  "qemuDestructiveOperations": 0,
+  "hostSuites": {
+    "Patriot4KHost": "PASS",
+    "Patriot4KAhciHost": "PASS",
+    "Patriot4KVerifyHost": "PASS",
+    "Patriot4KFence": "PASS",
+    "PhysicalAcceptanceHost": "PASS",
+    "AhciAcceptanceHost": "PASS",
+    "PhysicalOwnershipFence": "PASS",
+    "PhysicalAcceptanceFence": "PASS",
+    "PartitionPreflightHost": "PASS",
+    "StorageHost": "PASS",
+    "AhciHost": "PASS",
+    "PowerSyncHost": "PASS"
+  },
+  "artifacts": {
+    "candidate": {
+      "path": "candidate/seyrix-usb.img",
+      "bytes": 134217728,
+      "sha256": "b3d388ba36b4d44e4f585e467fb67ebf40b0816f8e6577f62df269cc3832afe2",
+      "status": "BLOCKED: NO EXECUTABLE GRANT"
+    },
+    "verifier": {
+      "path": "verifier/seyrix-usb.img",
+      "bytes": 134217728,
+      "sha256": "0b2c9a08c5b8d7606be93b871558b8f16bd4a506a3b293e15d18cdedaaa7bd6a",
+      "status": "READ-ONLY; PERSISTENCE INCONCLUSIVE WITHOUT RUN COMMITMENT"
+    }
+  },
+  "expectedPayloadSha256": "5d399f8f7b71dd7703665cbd7c2d790691b32d01471cdf2cc1ec09e351c1fd99",
+  "sourceHashesSha256": "7f7e6437a2ac853bbbf3e9e98f92e0cdb69e192d86ff2db16f8f6c60541a1c0f",
+  "patchSha256": "080255fccc0d8ea6bd9c4bbe41a059e7ceedf10353f643ccf2334c1cf19c54e4"
+}

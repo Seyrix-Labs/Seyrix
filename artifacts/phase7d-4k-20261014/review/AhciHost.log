@@ -1,0 +1,2 @@
+PASS: production AHCI CAP/BAR/PI/ownership/reset/ports/IDENTIFY/LBA48/512/4096/32-bit DMA/PRDT/ranges/bounce/IRQ-only sleeping completion/timeouts/task/FIS/link/controller failure/cleanup/quarantine; 180 lifecycle cases plus model checks and 9 cached physical diagnostic failure cases and 15 pre-reset-link recovery cases (5 scenarios x 3 IRQ modes).
+PASS: ahci_host production write failure/no-retry/ownership cases.

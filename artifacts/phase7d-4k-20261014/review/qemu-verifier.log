@@ -1,0 +1,6 @@
+PASS: verifier clear
+PASS: verifier pattern
+PASS: verifier last-mismatch
+PASS: verifier model
+PASS: verifier duplicate
+PASS: virtual refusal/read-only verification only; physical writes NOT RUN
