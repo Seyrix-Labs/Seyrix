@@ -3,6 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdbool.h>
+bool tty_runbound_line(char *,size_t);
 void tty_init(void);
 void tty_key(char c);
 void tty_write(const char *data, size_t size);

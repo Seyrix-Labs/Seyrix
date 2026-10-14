@@ -1,6 +1,9 @@
 #include <seyrix/physical_acceptance.h>
 #include <seyrix/gpt.h>
 #include <seyrix/memory.h>
+#ifdef SEYRIX_4K_RUNBOUND
+#include <seyrix/physical_run.h>
+#endif
 static uint8_t expected[ACCEPTANCE_BYTES],actual[ACCEPTANCE_BYTES];
 #ifndef SEYRIX_PATRIOT_4K_VERIFY
 static uint8_t original[ACCEPTANCE_BYTES];
@@ -14,6 +17,9 @@ void acceptance_pattern(uint8_t *out,size_t bytes)
 {
     /* ASCII hex avoids accidental binary superblock magic in the next audit.
      * Entire byte stream depends on immutable build/test strings and offset. */
+#ifdef SEYRIX_4K_RUNBOUND
+    if (bytes==4096 && run_active_pattern(out)) { return; }
+#endif
     const char seed[]=ACCEPTANCE_SEED;
     uint32_t state=2166136261u;
     for (size_t i=0;i<sizeof(seed)-1;++i) { state=(state^(uint8_t)seed[i])*16777619u; }

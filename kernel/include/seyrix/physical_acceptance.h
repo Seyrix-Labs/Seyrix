@@ -4,7 +4,11 @@
 /* One-purpose compiled grant. Changing any field requires a new reviewed build.
  * No grant to ordinary filesystem operations; boot starts disarmed. */
 #if defined(SEYRIX_PATRIOT_4K) || defined(SEYRIX_PATRIOT_4K_VERIFY)
+#if defined(SEYRIX_4K_RUNBOUND) || defined(SEYRIX_4K_RUNBOUND_VERIFY)
+#define ACCEPTANCE_BUILD "7D-20261014-4K-ACT1"
+#else
 #define ACCEPTANCE_BUILD "7D-20261014-4K-PREP1"
+#endif
 #define ACCEPTANCE_TEST "patriot-4k-preparation"
 #define ACCEPTANCE_LAST UINT64_C(468861007)
 #define ACCEPTANCE_COUNT 8u
@@ -21,8 +25,17 @@
 #define ACCEPTANCE_DISPOSABLE 1
 #define ACCEPTANCE_SEED ACCEPTANCE_BUILD ":" ACCEPTANCE_TEST
 #endif
+#ifdef SEYRIX_4K_FIXTURE
+#define RUN_ARTIFACT_ROLE "SEYRIX-RUNBOUND-VIRTUAL-FIXTURE"
+#else
+#define RUN_ARTIFACT_ROLE "SEYRIX-RUNBOUND-REAL-SSD"
+#endif
 #define ACCEPTANCE_MODEL "Patriot Burst"
+#ifdef SEYRIX_4K_FIXTURE
+#define ACCEPTANCE_SERIAL "QEMU4K-ACTIVATION-01"
+#else
 #define ACCEPTANCE_SERIAL "7FEF070A0C0800285881"
+#endif
 #define ACCEPTANCE_CONTROLLER "0000:02:00.1"
 #define ACCEPTANCE_PORT 4u
 #define ACCEPTANCE_BLOCKS UINT64_C(468862128)

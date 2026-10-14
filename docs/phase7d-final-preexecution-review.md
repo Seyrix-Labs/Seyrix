@@ -48,3 +48,7 @@ No photograph or physical serial log of the earlier event is available. We canno
 **Unresolved blockers:** fresh machine-captured physical identity/GPT/baseline evidence; scratch ownership; implemented and tested run-bound approval/activation/freshness/replay policy; matching successful-run commitment/persistence protocol. The earlier Toshiba event remains unconfirmed. Real write/flush/IRQ/DMA/coherency/flush-honesty behavior is untested. Current artifacts remain NOT ARMED; physical write, flush, readback and persistence remain NOT RUN.
 
 A source-backed engineering review was completed. The optional patch-risk skill's shared artifact-storage resource, schema and validator were unavailable in this environment; no schema-validated formal risk assessment or automatic merge eligibility is claimed.
+
+## Run-bound continuation from 7eed3ac
+
+The original preparation images and evidence above remain historical and unchanged. New activation and commitment mechanisms, distinct fixture profiles, independent approval tooling, additional tests and exact future execution instructions are documented in [phase7d-runbound-activation.md](phase7d-runbound-activation.md). The earlier statement that activation was unimplemented describes the original preparation, not the new opt-in run-bound profile. The original `Patriot4KCandidate` stays unarmable. No physical boot, arming, write, flush, readback or persistence success is authorized or performed by this continuation.

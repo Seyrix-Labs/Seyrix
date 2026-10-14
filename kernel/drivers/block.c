@@ -3,6 +3,10 @@
 #include <seyrix/physical_acceptance.h>
 #endif
 #include <seyrix/sync.h>
+#ifdef SEYRIX_4K_RUNBOUND
+#include <seyrix/physical_run.h>
+#include <seyrix/time.h>
+#endif
 static struct block_device devices[BLOCK_LIMIT];
 static uint64_t next_id = 1;
 #if defined(SEYRIX_PHYSICAL_WRITE) || defined(SEYRIX_PHYSICAL_ACCEPTANCE)
@@ -143,7 +147,13 @@ enum block_result block_validate(const struct block_device *d,uint64_t lba,uint3
 enum block_result block_read(struct block_device *d,uint64_t lba,uint32_t count,void *buffer,size_t length)
 {
     enum block_result r=block_validate(d,lba,count,buffer,length);
+#ifdef SEYRIX_4K_RUNBOUND
+    if (r!=BLOCK_OK || !run_read_gate(d,lba,count,length)) { return r!=BLOCK_OK ? r : BLOCK_UNSUPPORTED; }
+    r=!d->readable ? BLOCK_UNSUPPORTED : d->read(d->context,lba,count,buffer,length);
+    run_read_result(r,buffer,length);return r;
+#else
     return r!=BLOCK_OK ? r : (!d->readable ? BLOCK_UNSUPPORTED : d->read(d->context,lba,count,buffer,length));
+#endif
 }
 #if !defined(SEYRIX_STORAGE_IDENTITY) || defined(SEYRIX_PHYSICAL_ACCEPTANCE)
 static enum block_result write_with_owner(struct block_device *d,const void *owner,uint64_t lba,uint32_t count,const void *buffer,size_t length)
@@ -172,6 +182,9 @@ static enum block_result write_with_owner(struct block_device *d,const void *own
     if (!root->writable || !root->write) { return BLOCK_UNSUPPORTED; }
     irq_state f=arch_irq_save();
     if (root->sync_frozen || root->outstanding_writes==UINT32_MAX) { arch_irq_restore(f); return BLOCK_BUSY; }
+#ifdef SEYRIX_4K_RUNBOUND
+    if (!run_take_write(d,lba,count,length,kernel_ticks())) { arch_irq_restore(f);return BLOCK_UNSUPPORTED; }
+#endif
     ++root->outstanding_writes; arch_irq_restore(f);
     root->error=(struct block_error){0}; r=root->write(root->context,root_lba,count,buffer,length);
     f=arch_irq_save();
@@ -179,6 +192,9 @@ static enum block_result write_with_owner(struct block_device *d,const void *own
     if (r==BLOCK_WRITE_UNKNOWN) { root->uncertain_write=true; }
     --root->outstanding_writes;
     if (r!=BLOCK_OK && root->error.result==BLOCK_OK) { root->error=(struct block_error){BLOCK_OP_WRITE,r,0,0,0,"block write failed"}; }
+#ifdef SEYRIX_4K_RUNBOUND
+    run_write_result(r);
+#endif
     arch_irq_restore(f); return r;
 }
 enum block_result block_write(struct block_device *d,uint64_t lba,uint32_t count,const void *buffer,size_t length)
@@ -220,9 +236,15 @@ enum block_result block_flush(struct block_device *d) {
     while (d->parent) { d=d->parent; }
     if (d->offline) { return BLOCK_OFFLINE; }
     if (!d->flushable || !d->flush) { return BLOCK_UNSUPPORTED; }
+#ifdef SEYRIX_4K_RUNBOUND
+    if (!run_take_flush(d)) { return BLOCK_UNSUPPORTED; }
+#endif
     uint64_t generation=d->write_generation; d->error=(struct block_error){0}; enum block_result r=d->flush(d->context);
     if (r==BLOCK_OK) { d->durable_generation=generation; }
     if (r!=BLOCK_OK && d->error.result==BLOCK_OK) { d->error=(struct block_error){d->flush_operation ? d->flush_operation : BLOCK_OP_FLUSH,r,0,0,0,"flush failed"}; }
+#ifdef SEYRIX_4K_RUNBOUND
+    run_flush_result(r);
+#endif
     return r; }
 #endif
 uint32_t block_sector_size(const struct block_device *d) { return live(d) ? d->sector_size : 0; }
@@ -230,7 +252,10 @@ uint64_t block_sector_count(const struct block_device *d) { return live(d) ? d->
 #if defined(SEYRIX_PHYSICAL_WRITE) || defined(SEYRIX_PHYSICAL_ACCEPTANCE)
 bool block_physical_authorize(struct block_device *d)
 {
-#if defined(SEYRIX_PATRIOT_4K) && !defined(SEYRIX_4K_HOST_TEST)
+#if defined(SEYRIX_4K_RUNBOUND)
+    if (physical_write_target || !live(d) || !run_authorized(d,kernel_ticks()) || !d->writable || !d->flushable) { return false; }
+    physical_write_target=d;return true;
+#elif defined(SEYRIX_PATRIOT_4K) && !defined(SEYRIX_4K_HOST_TEST)
     /* Preparation artifact has no executable ownership grant. No input can arm. */
     (void)d; return false;
 #else
@@ -239,7 +264,11 @@ bool block_physical_authorize(struct block_device *d)
     physical_write_target=d; return true;
 #endif
 }
-void block_physical_disarm(void) { physical_write_target=0; }
+void block_physical_disarm(void) { physical_write_target=0;
+#ifdef SEYRIX_4K_RUNBOUND
+    run_abort();
+#endif
+}
 #ifdef SEYRIX_PHYSICAL_ACCEPTANCE
 bool block_acceptance_permitted(struct block_device *d,uint64_t lba,uint32_t count,bool flush)
 {

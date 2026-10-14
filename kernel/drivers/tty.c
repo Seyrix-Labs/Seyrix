@@ -8,14 +8,21 @@
 #include <seyrix/time.h>
 #include <seyrix/process.h>
 #include <seyrix/syscall.h>
-#if defined(SEYRIX_PHYSICAL_WRITE) || defined(SEYRIX_PHYSICAL_ACCEPTANCE)
+#if defined(SEYRIX_4K_RUNBOUND) || defined(SEYRIX_4K_RUNBOUND_VERIFY)
+#include <seyrix/memory.h>
+#endif
+#if defined(SEYRIX_PHYSICAL_WRITE) || defined(SEYRIX_PHYSICAL_ACCEPTANCE) || defined(SEYRIX_4K_RUNBOUND_VERIFY)
 #include <seyrix/keyboard.h>
 #endif
 static bool initialized, overflow;
+#if defined(SEYRIX_4K_RUNBOUND) || defined(SEYRIX_4K_RUNBOUND_VERIFY)
+static char edit[512],complete[512];
+#else
 static char edit[256], complete[256];
+#endif
 static size_t editing, available, consumed;
 static uint64_t reader, reader_pid, blocks, blocked_ticks;
-#if defined(SEYRIX_PHYSICAL_WRITE) || defined(SEYRIX_PHYSICAL_ACCEPTANCE)
+#if defined(SEYRIX_PHYSICAL_WRITE) || defined(SEYRIX_PHYSICAL_ACCEPTANCE) || defined(SEYRIX_4K_RUNBOUND_VERIFY)
 static bool confirmation_armed;
 #endif
 uint64_t tty_blocks(void) { return blocks; }
@@ -49,7 +56,7 @@ void tty_init(void)
 void tty_key(char c)
 {
     irq_state flags = arch_irq_save();
-#if defined(SEYRIX_PHYSICAL_WRITE) || defined(SEYRIX_PHYSICAL_ACCEPTANCE)
+#if defined(SEYRIX_PHYSICAL_WRITE) || defined(SEYRIX_PHYSICAL_ACCEPTANCE) || defined(SEYRIX_4K_RUNBOUND_VERIFY)
     if (!confirmation_armed) { arch_irq_restore(flags); return; }
 #endif
     if (available) { arch_irq_restore(flags); return; }
@@ -129,3 +136,16 @@ int64_t tty_read(uint64_t destination, size_t size)
     consumed += n; available -= n;
     return (int64_t)n;
 }
+
+#if defined(SEYRIX_4K_RUNBOUND) || defined(SEYRIX_4K_RUNBOUND_VERIFY)
+bool tty_runbound_line(char *out,size_t capacity)
+{
+    if (!out || capacity<2) { return false; }
+    irq_state flags=arch_irq_save();confirmation_armed=false;keyboard_discard_input();editing=available=consumed=0;overflow=false;
+    tty_write("\n> ",3);reader=thread_current_id();confirmation_armed=true;
+    while (!available) { thread_block_locked(); }
+    bool valid=!overflow && available<capacity && available && complete[available-1]=='\n';
+    if (valid) { memcpy(out,complete,available-1);out[available-1]=0; }
+    confirmation_armed=false;reader=0;editing=available=consumed=0;keyboard_discard_input();arch_irq_restore(flags);return valid;
+}
+#endif

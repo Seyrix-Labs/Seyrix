@@ -19,5 +19,8 @@ enum gpt_result gpt_scratch_audit(struct block_device *,uint64_t,uint32_t,struct
 struct gpt_scratch_evidence { uint32_t signatures; bool scratch_nonzero; };
 uint32_t gpt_storage_signatures(const uint8_t *,size_t);
 enum gpt_result gpt_scratch_inspect(struct block_device *,uint64_t,uint32_t,struct gpt_table *,struct gpt_scratch_evidence *);
+#if defined(SEYRIX_4K_RUNBOUND) || defined(SEYRIX_4K_RUNBOUND_VERIFY)
+enum gpt_result gpt_scratch_fingerprint(struct block_device *,uint64_t,uint32_t,uint8_t[32]);
+#endif
 enum gpt_result gpt_publish(struct block_device *,const struct gpt_table *);
 #endif

@@ -87,3 +87,7 @@ Unresolved: physical photograph/log provenance and exact boot-image hash; fresh 
 ## Final safety review and Git retention
 
 See [the final pre-execution safety review](phase7d-final-preexecution-review.md) for the additional production-engine/block/AHCI host integration coverage, connected-Toshiba investigation, concise checklist and unresolved blockers. The complete original bundle/checksums are now retained unchanged under [artifacts/phase7d-4k-20261014](../artifacts/phase7d-4k-20261014/README.md). The original compiled production sources and image hashes are unchanged. Source, tests and documentation are retained in a local commit on branch `work`; the uncommitted status above is historical. No physical execution or merge follows.
+
+## Run-bound continuation from 7eed3ac
+
+The original preparation images and evidence above remain historical and unchanged. New activation and commitment mechanisms, distinct fixture profiles, independent approval tooling, additional tests and exact future execution instructions are documented in [phase7d-runbound-activation.md](phase7d-runbound-activation.md). The earlier statement that activation was unimplemented describes the original preparation, not the new opt-in run-bound profile. The original `Patriot4KCandidate` stays unarmable. No physical boot, arming, write, flush, readback or persistence success is authorized or performed by this continuation.

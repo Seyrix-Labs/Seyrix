@@ -1,0 +1,10 @@
+{
+  "result": "PASS",
+  "allBundledHashesVerified": 713,
+  "compiledProductionFilesMatchCurrentSource": 158,
+  "patchAppliesToBase": "7eed3ac",
+  "wrongArtifactRoleRejections": 2,
+  "physicalApprovalGenerated": false,
+  "originalBundleHashUnchanged": "e09fd420211c8c89f12b933e7b4db3c5900a231faa3ca07848c7f2057d0822af",
+  "physicalExecution": false
+}
