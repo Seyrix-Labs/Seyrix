@@ -47,8 +47,10 @@ port, including absent/rejected ports, link/reset/signature/IDENTIFY evidence an
 publication reasons. It performs no MMIO access, rescans, resets or disk commands.
 See [the AHCI report](phase7c1-ahci-report.md#physical-port-diagnostics-follow-up).
 
-Phase7C.2 adds read-only USB Mass Storage BOT/SCSI through existing xHCI.
-`usb0`, `usb1`, and their GPT children use the same block/VFS/FAT32 path and
-shared `storage readtest`. USB disconnect retires unreferenced trees; mounted
-trees remain offline until unmount. LUN zero only; no UAS or media writes.
-See [the USB storage report](phase7c2-usb-storage-report.md).
+Phase7C.2 introduced USB Mass Storage BOT/SCSI through existing xHCI. Phase8A
+locks it to read-only SCSI/block operations and adds bounded primary MBR
+discovery alongside GPT. `usb0`, `usb1`, and their partition children use the
+same block/VFS/FAT32 path and shared `storage readtest`. USB disconnect retires
+unreferenced trees; mounted trees remain offline until unmount. LUN zero only;
+no UAS or media writes. See the [Phase 8A read-only report](phase8a-usb-mass-storage-readonly.md)
+and [Phase 7C.2 history](phase7c2-usb-storage-report.md).

@@ -71,7 +71,7 @@ try {
         return $result.Substring($offset)
     }
     $s=Command 'storage' 'USB:'
-    if (!$s.Contains('usb0p1') -or !$s.Contains('GPT partitions: 1')) { throw 'USB geometry/GPT reporting missing.' }
+    if (!$s.Contains('usb0p1') -or !$s.Contains('Partitions: 1')) { throw 'USB geometry/GPT reporting missing.' }
     if ($MultipleDisks -and !$s.Contains('usb1p1')) { throw 'Second USB disk missing.' }
     $s=Command 'storage readtest' 'READ TEST PASS'
     foreach ($name in (@('usb0')+$(if ($MultipleDisks) {@('usb1')} else {@()})+$(if ($RawUsbBoot) {@('usb'+(1+[int]$MultipleDisks.IsPresent))} else {@()})+$(if ($MixedStorage) {@('nvme0n1','sata0')} else {@()}))) {
@@ -105,7 +105,10 @@ try {
     }
     $stats=(Qmp @{execute='query-blockstats'}).return
     $stats | ConvertTo-Json -Depth 20 | Set-Content "$dir/$tag-blockstats.json"
-    foreach ($disk in $stats) { if ($disk.stats.wr_operations -ne 0 -or $disk.stats.wr_bytes -ne 0) { throw 'Disk writes observed.' } }
+    foreach ($disk in $stats) {
+        if ($null -eq $disk.stats.flush_operations) { throw 'QEMU did not expose flush operation counts.' }
+        if ($disk.stats.wr_operations -ne 0 -or $disk.stats.wr_bytes -ne 0 -or $disk.stats.flush_operations -ne 0) { throw 'Disk writes or flushes observed.' }
+    }
     if ((Get-FileHash -LiteralPath $image -Algorithm SHA256).Hash -ne $hash) { throw 'Read-only image changed.' }
     $null=Command 'exit' 'Phase5C interactive session recovered.'
     $final=Get-Content $serial -Raw

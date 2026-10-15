@@ -113,7 +113,10 @@ struct block_device *block_partition(struct block_device *parent,const char *nam
     struct block_device *d=block_register(name,parent->sector_size,count,child_read,0);
     if (d) { d->context=d; d->parent=parent; d->first=first; d->readable=parent->readable;
 #if !defined(SEYRIX_STORAGE_IDENTITY) || defined(SEYRIX_PHYSICAL_ACCEPTANCE)
-        d->writable=parent->writable; d->flushable=parent->flushable; d->write=child_write; d->flush=child_flush;
+        d->writable=parent->writable && parent->write;
+        d->flushable=parent->flushable && parent->flush;
+        d->write=d->writable ? child_write : 0;
+        d->flush=d->flushable ? child_flush : 0;
 #endif
     }
     return d;

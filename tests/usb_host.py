@@ -18,6 +18,11 @@ line = library.validate_usb_storage()
 if line:
     raise SystemExit(f'USB storage production validation failed at usb_storage_host.c:{line}')
 print('PASS: USB BOT descriptors, CBW/CSW ownership/residue, SCSI sense/readiness/capacity 512/4096, READ10/16 overflow, prohibited opcodes, timeout/disconnect and stall recovery.')
+library.validate_usb_mbr.restype = ctypes.c_int
+line = library.validate_usb_mbr()
+if line:
+    raise SystemExit(f'USB MBR production validation failed at usb_storage_host.c:{line}')
+print('PASS: read-only MBR primary partition parsing, 512/4096 sector conversion, bounds, overlap and publication rollback.')
 library.validate_xhci_storage.restype = ctypes.c_int
 line = library.validate_xhci_storage()
 if line:
