@@ -1,5 +1,18 @@
 # Phase 8A — native USB mass storage, read-only
 
+## Phase 8A.1 update (2026-10-15)
+
+The complete Phase 7C.2 regression chain now passes, including all fourteen
+USB storage QEMU cases. The `fatfiletest` capability expectation is corrected
+without changing production capabilities. Bounded MBR entry, rejection,
+publication and storage-enumeration diagnostics are included in the updated
+read-only image. The physical `usb1p1` result remains unconfirmed because no
+physical LBA 0 evidence was available. See
+[`phase8a1-storage-stabilization-report.md`](phase8a1-storage-stabilization-report.md)
+for the investigation, verification ledger, image hashes and exact physical
+read-only evidence needed. Phase 8B remains design-only; see
+[`phase8b-usb-storage-write-design.md`](phase8b-usb-storage-write-design.md).
+
 Phase 8A enables native USB Mass Storage Class support over the existing xHCI
 stack. USB storage devices are strictly read-only. This report supersedes any
 earlier USB BOT writable/flushable capability descriptions; the Phase 7D
@@ -128,15 +141,16 @@ and bridge-reported inquiry text are not proof of the underlying HDD identity.
 The physical screenshot did not establish successful publication of the
 Hitachi's expected MBR partition, so that result remains unconfirmed.
 
-The full Phase 7C.2 storage regression matrix remains incomplete. Transport
-fault and malformed-response cases are covered by host mocks; the Phase 8A
-QEMU fixture covers successful read-only I/O, MBR, FAT32, keyboard input, and
-write/flush accounting, not BOT fault injection.
+At the time of this initial report, the full Phase 7C.2 storage regression
+matrix had not completed. The 2026-10-15 Phase 8A.1 rerun completed the full
+matrix, including BOT fault injection and fourteen USB storage QEMU cases; see
+[`phase8a1-storage-stabilization-report.md`](phase8a1-storage-stabilization-report.md).
 
 ## Known limitations
 
 - Physical MBR partition publication on the Hitachi remains unconfirmed.
-- The full Phase 7C.2 storage regression matrix is incomplete.
+- The Phase 7C.2 regression matrix is complete; physical MBR publication still
+  needs the read-only serial evidence listed in the Phase 8A.1 report.
 - USB storage writes and flushes are unsupported.
 - UAS, extended/logical MBR partitions, and NTFS mounting are unsupported.
 
@@ -183,7 +197,10 @@ Generated local artifact paths and hashes:
 
 Both contain the same verified diagnostic kernel and initramfs.
 
-### Commit-preparation verification rerun
+### Historical commit-preparation verification rerun
+
+This records the earlier incomplete run. The `fatfiletest` expectation was
+corrected in Phase 8A.1, and a later full `tests/Phase7C2.ps1` run passed.
 
 - PASS: `tests/UsbTopology.ps1` host checks, including the SCSI read-only
   whitelist, BOT faults, MBR parser/publication, xHCI storage and USB keyboard.
@@ -195,7 +212,7 @@ Both contain the same verified diagnostic kernel and initramfs.
   validated both images, then passed ISO and raw-UEFI QEMU runs. Both USB
   backends reported zero writes, zero write bytes and zero flushes; disposable
   backing images were unchanged.
-- INCOMPLETE: `tests/Phase7C2.ps1 -SkipPriorRegressions` again stopped in its
+- INCOMPLETE AT THAT TIME: `tests/Phase7C2.ps1 -SkipPriorRegressions` again stopped in its
   first BIOS case at `fatfiletest` line 22. The child lacks mount capability,
   so the syscall returns `ACCESS` before the test reaches the VFS `BUSY`
   condition it expects. The remaining Phase 7C.2 matrix was not run.

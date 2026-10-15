@@ -291,6 +291,29 @@ static enum block_result storage_read(void *context,uint64_t lba,uint32_t count,
 }
 static unsigned int storage_number;
 static void storage_ready_delay(void *context) { (void)context; xhci_delay(50); }
+static const char *gpt_status(enum gpt_result result)
+{
+    switch (result) {
+    case GPT_OK: return "valid";
+    case GPT_NONE: return "absent";
+    case GPT_INVALID: return "invalid";
+    case GPT_IO: return "I/O error";
+    case GPT_LIMIT: return "scan limit";
+    }
+    return "unknown";
+}
+static const char *mbr_status(enum mbr_result result)
+{
+    switch (result) {
+    case MBR_NONE: return "none";
+    case MBR_OK: return "valid";
+    case MBR_INVALID: return "invalid";
+    case MBR_UNSUPPORTED: return "unsupported";
+    case MBR_IO: return "I/O error";
+    case MBR_LIMIT: return "scan/publication limit";
+    }
+    return "unknown";
+}
 static bool configure_storage(struct xhci_device *d)
 {
     struct xhci_controller *c=d->controller; struct usb_storage_interface *s=&d->storage_interface;
@@ -318,21 +341,33 @@ static bool configure_storage(struct xhci_device *d)
     bool described=d->block && block_set_durability(d->block,BLOCK_DRIVER_USB_BOT,BLOCK_DURABILITY_UNKNOWN,BLOCK_OP_NONE);
     if (!described && d->block) { (void)block_unregister(d->block); d->block=0; }
     arch_irq_restore(flags);
-    if (!d->block) { d->active=false; return false; } ++storage_number;
+    if (!d->block) {
+        d->active=false; log_text("USB block "); log_text(name); log_text(": registration failed\n"); return false;
+    }
+    ++storage_number;
+    log_text("USB block "); log_text(name); log_text(": registered read-only\n");
+    log_hex("USB logical block bytes: ",d->bot.sector);
+    log_hex("USB logical block count: ",d->bot.blocks);
     log_text("USB storage: "); log_text(name); log_text(" read-only BOT LUN0\n");
 #ifndef SEYRIX_PHYSICAL_WRITE
     static struct gpt_table table;
     enum gpt_result g=gpt_scan(d->block,&table);
     if (g==GPT_OK) {
+        log_hex("USB GPT partitions parsed: ",table.count);
         g=gpt_publish(d->block,&table);
         log_text("USB GPT "); log_text(name); log_text(g==GPT_OK ? ": OK\n" : ": rejected\n");
     } else if (g==GPT_NONE || g==GPT_INVALID) {
+        log_text("USB GPT "); log_text(name); log_text(" scan: "); log_text(gpt_status(g));
+        log_text("; trying MBR\n");
         static struct mbr_table mbr;
         enum mbr_result m=mbr_scan(d->block,&mbr);
         if (m==MBR_OK) { m=mbr_publish(d->block,&mbr); }
         log_text("USB MBR "); log_text(name);
-        log_text(m==MBR_OK ? ": primary partitions published\n" : m==MBR_NONE ? ": none\n" : ": rejected/unsupported\n");
-    } else { log_text("USB GPT "); log_text(name); log_text(": I/O or metadata error\n"); }
+        if (m==MBR_OK) { log_text(": primary partitions published\n"); }
+        else { log_text(": "); log_text(mbr_status(m)); log_text("\n"); }
+    } else {
+        log_text("USB GPT "); log_text(name); log_text(" scan: "); log_text(gpt_status(g)); log_text("; MBR fallback skipped\n");
+    }
 #endif
     return true;
 }

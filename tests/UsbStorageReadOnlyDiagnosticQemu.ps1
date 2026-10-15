@@ -92,6 +92,18 @@ try {
     $null=AwaitText 'USB-only read-only diagnostic: NVMe, AHCI and VirtIO block initialization disabled.'
     $null=AwaitText 'USB MBR usb0: primary partitions published'
     if ($rawBoot) { $null=AwaitText 'USB GPT usb1: OK' }
+    $diagnostics=[string](Get-Content -LiteralPath $serial -Raw)
+    foreach ($marker in @(
+        'USB block usb0: registered read-only',
+        'USB GPT usb0 scan: invalid; trying MBR',
+        'MBR usb0 signature [511:510] (expected aa55): 0x000000000000aa55',
+        'MBR usb0 entry 1 boot/type (boot high): 0x000000000000000c',
+        'MBR usb0 entry 1 first LBA (512-byte units): 0x0000000000000040',
+        'MBR usb0 entry 1: accepted as primary partition',
+        'MBR usb0 scan result: valid',
+        'MBR published child: usb0p1')) {
+        if (!$diagnostics.Contains($marker)) { throw "Missing bounded storage diagnostic '$marker'. Evidence: $serial" }
+    }
     $null=AwaitText '$ '
     $keys=@{' '='spc'; '/'='slash'; '.'='dot'; '-'='minus'; '_'='shift-minus'; "`n"='ret'}
     function Command([string]$command,[string]$expected) {
