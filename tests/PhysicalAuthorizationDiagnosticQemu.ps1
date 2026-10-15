@@ -10,7 +10,7 @@ $patriot=Join-Path $dir 'patriot.qcow2'; $toshiba=Join-Path $dir 'toshiba.qcow2'
 Invoke-Tool $img @('create','-f','qcow2',$patriot,[string](468862128L*512L)); Invoke-Tool $img @('create','-f','qcow2',$toshiba,'4194304')
 if ($Layout -ne 'Absent') {
     if (!$PartitionPreflight -or !$ExactTopology -or $DuplicateIdentity -or $SerialMismatch) {throw 'Layout fixtures require exact unique preflight'}
-    $python=Join-Path $env:USERPROFILE '.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe'
+    $python=if ($env:SEYRIX_PYTHON) {$env:SEYRIX_PYTHON} else {(Get-Command python.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source}
     Invoke-Tool $python @("$PSScriptRoot/partition_preflight_fixture.py",'--qemu-io',(Join-Path (Split-Path $qemu) 'qemu-io.exe'),'--disk',$patriot,'--layout',$Layout)
 }
 $before=@((Get-FileHash -LiteralPath $patriot).Hash,(Get-FileHash -LiteralPath $toshiba).Hash)

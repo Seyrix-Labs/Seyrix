@@ -5,3 +5,11 @@
 *.ld text eol=lf
 *.md text eol=lf
 *.ps1 text eol=crlf
+
+# Preserve immutable artifact and captured-log bytes for SHA-256 verification.
+artifacts/phase7d-4k-20261014/** -text
+artifacts/phase7d-4k-20261014/review/**/*.log whitespace=cr-at-eol
+
+# Run-bound release/fixture evidence retains exact captured bytes.
+artifacts/phase7d-runbound-20261014/** -text
+artifacts/phase7d-runbound-20261014/**/*.log whitespace=cr-at-eol

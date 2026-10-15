@@ -1,0 +1,47 @@
+[
+  {
+    "case": "clear",
+    "mode": "verifier",
+    "result": "PASS",
+    "zeroWriteFlush": true,
+    "backingFixturesUnchanged": true,
+    "targetExtentHash": "a6499b77c6d3c67b0ceb6feeccf7829b6911efb2304ade83c5806579ad5d6c37",
+    "imageSha256": "0b2c9a08c5b8d7606be93b871558b8f16bd4a506a3b293e15d18cdedaaa7bd6a"
+  },
+  {
+    "case": "pattern",
+    "mode": "verifier",
+    "result": "PASS",
+    "zeroWriteFlush": true,
+    "backingFixturesUnchanged": true,
+    "targetExtentHash": "be4513db74c70de799a90fa8dd939c3c15824ed1a511c9d87c7eaafdc9624641",
+    "imageSha256": "0b2c9a08c5b8d7606be93b871558b8f16bd4a506a3b293e15d18cdedaaa7bd6a"
+  },
+  {
+    "case": "last-mismatch",
+    "mode": "verifier",
+    "result": "PASS",
+    "zeroWriteFlush": true,
+    "backingFixturesUnchanged": true,
+    "targetExtentHash": "ccb3d39067f791d46544240c09e8a7be1f39137a1b1df71b3d82e9b13dee2905",
+    "imageSha256": "0b2c9a08c5b8d7606be93b871558b8f16bd4a506a3b293e15d18cdedaaa7bd6a"
+  },
+  {
+    "case": "model",
+    "mode": "verifier",
+    "result": "PASS",
+    "zeroWriteFlush": true,
+    "backingFixturesUnchanged": true,
+    "targetExtentHash": "a6499b77c6d3c67b0ceb6feeccf7829b6911efb2304ade83c5806579ad5d6c37",
+    "imageSha256": "0b2c9a08c5b8d7606be93b871558b8f16bd4a506a3b293e15d18cdedaaa7bd6a"
+  },
+  {
+    "case": "duplicate",
+    "mode": "verifier",
+    "result": "PASS",
+    "zeroWriteFlush": true,
+    "backingFixturesUnchanged": true,
+    "targetExtentHash": "a6499b77c6d3c67b0ceb6feeccf7829b6911efb2304ade83c5806579ad5d6c37",
+    "imageSha256": "0b2c9a08c5b8d7606be93b871558b8f16bd4a506a3b293e15d18cdedaaa7bd6a"
+  }
+]

@@ -8,6 +8,7 @@
 #include <seyrix/panic.h>
 #include <seyrix/scheduler.h>
 #include <seyrix/gpt.h>
+#include <seyrix/mbr.h>
 #include <seyrix/memory.h>
 #include <seyrix/tty.h>
 static bool enumerate_device(struct xhci_device *d);
@@ -193,6 +194,12 @@ bool usb_storage_online(void *context)
     struct xhci_device *d=context;
     return d && d->storage && d->occupied && d->active && !d->retiring && d->bot.online && !d->controller->failed;
 }
+static bool storage_topology_pending(const struct xhci_device *d)
+{
+    if (d->suppressed) { return true; }
+    for (const struct xhci_device *p=d->parent;p;p=p->parent) { if (p->suppressed) { return true; } }
+    return false;
+}
 static enum usb_bulk_result storage_bulk(void *context,bool in,void *data,size_t length,size_t *actual)
 {
     struct xhci_device *d=context; struct xhci_controller *c=d->controller;
@@ -210,6 +217,9 @@ static enum usb_bulk_result storage_bulk(void *context,bool in,void *data,size_t
     xhci_doorbell(c,d->slot,dci); arch_irq_restore(flags);
     bool ok=xhci_request_wait(c);
     if (!c->request.done) { d->bot.online=false; return USB_BULK_TIMEOUT; }
+    /* Completion transfers DMA-buffer ownership back to the CPU. x86 DMA is
+     * cache coherent; this fence prevents CPU loads from crossing the event. */
+    __asm__ volatile ("lfence" : : : "memory");
     if (!storage_connected(d)) { return USB_BULK_GONE; }
     if (c->request.remaining>length) { return USB_BULK_IO; }
     *actual=length-c->request.remaining;
@@ -242,7 +252,7 @@ static bool storage_reset(void *context)
     if (!ok) { d->bot.online=false; d->active=false; }
     return ok;
 }
-static enum block_result storage_transfer(void *context,uint64_t lba,uint32_t count,void *buffer,size_t length,bool writing)
+static enum block_result storage_read(void *context,uint64_t lba,uint32_t count,void *buffer,size_t length)
 {
     struct xhci_device *d=context; struct xhci_controller *c=d->controller;
     if (!buffer || !count || !d->bot.sector || count>SIZE_MAX/d->bot.sector || length!=(size_t)count*d->bot.sector) { return BLOCK_INVALID; }
@@ -250,16 +260,19 @@ static enum block_result storage_transfer(void *context,uint64_t lba,uint32_t co
     if (!arch_irq_enabled() || irq_in_dispatch()) { return BLOCK_BUSY; }
     irq_state flags=arch_irq_save();
     if (c->storage_busy || (c->servicing && c->topology_owner!=thread_current_id()+1)) { arch_irq_restore(flags); return BLOCK_BUSY; }
+    if (!d->bot.online) { d->active=false; if (d->block) { block_offline(d->block); } arch_irq_restore(flags); return BLOCK_OFFLINE; }
+    if (storage_topology_pending(d)) { arch_irq_restore(flags); return BLOCK_BUSY; }
+    if (!storage_connected(d)) { d->bot.online=false; d->active=false; if (d->block) { block_offline(d->block); } arch_irq_restore(flags); return BLOCK_OFFLINE; }
     c->storage_busy=true; arch_irq_restore(flags);
-    enum block_result result=BLOCK_OK; bool submitted=false;
+    enum block_result result=BLOCK_OK;
     uint8_t bounce[4096],cdb[16]; uint8_t *out=buffer;
     while (count) {
-        if (!d->bot.online || !storage_connected(d)) { result=BLOCK_IO; break; }
+        if (!d->bot.online) { result=BLOCK_OFFLINE; break; }
+        if (!storage_connected(d)) { d->bot.online=false; d->active=false; result=BLOCK_OFFLINE; break; }
         uint32_t chunk=count>4096/d->bot.sector ? 4096/d->bot.sector : count; unsigned int n;
         if (!usb_read_cdb(cdb,&n,lba,chunk,d->bot.blocks)) { result=BLOCK_RANGE; break; }
         size_t bytes=(size_t)chunk*d->bot.sector;
-        if (writing) { cdb[0]=n==10 ? 0x2a : 0x8a; memcpy(bounce,out,bytes); }
-        submitted=true; enum usb_scsi_result r=usb_bot_command(&d->bot,cdb,n,bounce,bytes);
+        enum usb_scsi_result r=usb_bot_command(&d->bot,cdb,n,bounce,bytes);
         if (r!=USB_SCSI_OK) {
             if (r==USB_SCSI_FAILED) {
                 uint8_t sense[18],request[6]={3,0,0,0,18,0};
@@ -269,35 +282,38 @@ static enum block_result storage_transfer(void *context,uint64_t lba,uint32_t co
                 /* A mounted removable medium must not silently change identity. */
                 if (d->bot.sense.key==6 || (d->bot.sense.key==2 && d->bot.sense.asc==0x3a)) { d->bot.online=false; d->active=false; }
             }
-            result=writing ? BLOCK_WRITE_UNKNOWN : r==USB_SCSI_TIMEOUT ? BLOCK_TIMEOUT : BLOCK_IO;
-            if (writing) { d->bot.online=false; } break;
+            result=r==USB_SCSI_TIMEOUT ? BLOCK_TIMEOUT : r==USB_SCSI_GONE ? BLOCK_OFFLINE : BLOCK_IO;
+            break;
         }
-        if (!writing) { memcpy(out,bounce,bytes); } out+=bytes; lba+=chunk; count-=chunk;
+        memcpy(out,bounce,bytes); out+=bytes; lba+=chunk; count-=chunk;
     }
-    if (writing && submitted && result!=BLOCK_OK) { result=BLOCK_WRITE_UNKNOWN; d->bot.online=false; }
     flags=arch_irq_save(); if (!d->bot.online) { d->active=false; if (d->block) { block_offline(d->block); } } c->storage_busy=false; arch_irq_restore(flags); return result;
-}
-static enum block_result storage_read(void *c,uint64_t l,uint32_t n,void *b,size_t z)
-{ return storage_transfer(c,l,n,b,z,false); }
-static enum block_result storage_write(void *c,uint64_t l,uint32_t n,const void *b,size_t z)
-{ return storage_transfer(c,l,n,(void *)b,z,true); }
-static enum block_result storage_flush(void *context)
-{
-    struct xhci_device *d=context; struct xhci_controller *c=d->controller;
-    if (!arch_irq_enabled() || irq_in_dispatch()) { return BLOCK_INVALID; }
-    irq_state f=arch_irq_save();
-    if (!usb_storage_online(d)) { arch_irq_restore(f); return BLOCK_OFFLINE; }
-    if (c->storage_busy || c->servicing) { arch_irq_restore(f); return BLOCK_BUSY; }
-    c->storage_busy=true; arch_irq_restore(f);
-    enum block_result result=usb_scsi_sync_cache(&d->bot); bool unsupported=result==BLOCK_UNSUPPORTED;
-    if(result!=BLOCK_OK)block_error_set(d->block,BLOCK_OP_SCSI_SYNC_CACHE10,result,d->bot.sense.key,((uint32_t)d->bot.sense.asc<<8)|d->bot.sense.ascq,result==BLOCK_TIMEOUT?500:0,
-        unsupported?"SCSI SYNCHRONIZE CACHE(10) unsupported (ILLEGAL REQUEST)":result==BLOCK_TIMEOUT?"USB BOT SYNCHRONIZE CACHE transport timed out":result==BLOCK_OFFLINE?"USB BOT device disconnected during SYNCHRONIZE CACHE":result==BLOCK_IO?"SCSI SYNCHRONIZE CACHE command failed":"USB BOT SYNCHRONIZE CACHE transport outcome ambiguous");
-    if (!d->bot.online) { d->active=false; if (d->block) { block_offline(d->block); } }
-    f=arch_irq_save(); c->storage_busy=false; arch_irq_restore(f);
-    return result;
 }
 static unsigned int storage_number;
 static void storage_ready_delay(void *context) { (void)context; xhci_delay(50); }
+static const char *gpt_status(enum gpt_result result)
+{
+    switch (result) {
+    case GPT_OK: return "valid";
+    case GPT_NONE: return "absent";
+    case GPT_INVALID: return "invalid";
+    case GPT_IO: return "I/O error";
+    case GPT_LIMIT: return "scan limit";
+    }
+    return "unknown";
+}
+static const char *mbr_status(enum mbr_result result)
+{
+    switch (result) {
+    case MBR_NONE: return "none";
+    case MBR_OK: return "valid";
+    case MBR_INVALID: return "invalid";
+    case MBR_UNSUPPORTED: return "unsupported";
+    case MBR_IO: return "I/O error";
+    case MBR_LIMIT: return "scan/publication limit";
+    }
+    return "unknown";
+}
 static bool configure_storage(struct xhci_device *d)
 {
     struct xhci_controller *c=d->controller; struct usb_storage_interface *s=&d->storage_interface;
@@ -317,17 +333,41 @@ static bool configure_storage(struct xhci_device *d)
     d->storage=true; d->active=true;
     d->bot=(struct usb_bot){.context=d,.bulk=storage_bulk,.clear=storage_clear,.reset=storage_reset,.delay=storage_ready_delay,.online=true};
     if (!usb_scsi_discover(&d->bot)) { d->active=false; return false; }
+    log_text("USB SCSI INQUIRY (device/bridge reported): ");
+    log_text(d->bot.vendor); log_text(" | "); log_text(d->bot.product); log_text(" | "); log_text(d->bot.revision); log_text("\n");
     char name[BLOCK_NAME]={'u','s','b'}; char digits[10]; unsigned int k=0,v=storage_number,n=3;
     do { digits[k++]=(char)('0'+v%10); v/=10; } while (v); while (k) { name[n++]=digits[--k]; } name[n]=0;
-    irq_state flags=arch_irq_save(); d->block=block_register(name,d->bot.sector,d->bot.blocks,storage_read,d); if (d->block && d->bot.writable) {
-        (void)block_set_writable(d->block,storage_write,d->bot.flushable ? storage_flush : 0); }
-    if(d->block)(void)block_set_durability(d->block,BLOCK_DRIVER_USB_BOT,d->bot.writable&&d->bot.flushable?BLOCK_DURABILITY_FLUSH:BLOCK_DURABILITY_UNKNOWN,d->bot.writable&&d->bot.flushable?BLOCK_OP_SCSI_SYNC_CACHE10:BLOCK_OP_NONE); arch_irq_restore(flags);
-    if (!d->block) { d->active=false; return false; } ++storage_number;
-    log_text("USB storage: "); log_text(name); log_text(d->bot.writable ? " writable BOT LUN0\n" : " read-only BOT LUN0\n");
+    irq_state flags=arch_irq_save(); d->block=block_register(name,d->bot.sector,d->bot.blocks,storage_read,d);
+    bool described=d->block && block_set_durability(d->block,BLOCK_DRIVER_USB_BOT,BLOCK_DURABILITY_UNKNOWN,BLOCK_OP_NONE);
+    if (!described && d->block) { (void)block_unregister(d->block); d->block=0; }
+    arch_irq_restore(flags);
+    if (!d->block) {
+        d->active=false; log_text("USB block "); log_text(name); log_text(": registration failed\n"); return false;
+    }
+    ++storage_number;
+    log_text("USB block "); log_text(name); log_text(": registered read-only\n");
+    log_hex("USB logical block bytes: ",d->bot.sector);
+    log_hex("USB logical block count: ",d->bot.blocks);
+    log_text("USB storage: "); log_text(name); log_text(" read-only BOT LUN0\n");
 #ifndef SEYRIX_PHYSICAL_WRITE
     static struct gpt_table table;
-    enum gpt_result r=gpt_scan(d->block,&table); if (r==GPT_OK) { r=gpt_publish(d->block,&table); }
-    log_text("USB GPT "); log_text(name); log_text(r==GPT_OK ? ": OK\n" : r==GPT_NONE ? ": no GPT\n" : ": rejected\n");
+    enum gpt_result g=gpt_scan(d->block,&table);
+    if (g==GPT_OK) {
+        log_hex("USB GPT partitions parsed: ",table.count);
+        g=gpt_publish(d->block,&table);
+        log_text("USB GPT "); log_text(name); log_text(g==GPT_OK ? ": OK\n" : ": rejected\n");
+    } else if (g==GPT_NONE || g==GPT_INVALID) {
+        log_text("USB GPT "); log_text(name); log_text(" scan: "); log_text(gpt_status(g));
+        log_text("; trying MBR\n");
+        static struct mbr_table mbr;
+        enum mbr_result m=mbr_scan(d->block,&mbr);
+        if (m==MBR_OK) { m=mbr_publish(d->block,&mbr); }
+        log_text("USB MBR "); log_text(name);
+        if (m==MBR_OK) { log_text(": primary partitions published\n"); }
+        else { log_text(": "); log_text(mbr_status(m)); log_text("\n"); }
+    } else {
+        log_text("USB GPT "); log_text(name); log_text(" scan: "); log_text(gpt_status(g)); log_text("; MBR fallback skipped\n");
+    }
 #endif
     return true;
 }

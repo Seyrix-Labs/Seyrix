@@ -185,3 +185,24 @@ failure:
     for (unsigned int i=0;i<t->count;++i) { if (created[i]) { (void)block_unregister(created[i]); } }
     arch_irq_restore(f); return GPT_LIMIT;
 }
+
+#if defined(SEYRIX_4K_RUNBOUND) || defined(SEYRIX_4K_RUNBOUND_VERIFY)
+#include <seyrix/physical_run.h>
+enum gpt_result gpt_scratch_fingerprint(struct block_device *d,uint64_t first,uint32_t count,uint8_t hash[32])
+{
+    if (!d || !hash || d->parent || d->sector_size!=512 || !count || first>=d->blocks || count>d->blocks-first) { return GPT_INVALID; }
+    irq_state f=arch_irq_save();if (scanning) { arch_irq_restore(f);return GPT_LIMIT; }scanning=true;arch_irq_restore(f);
+    static struct gpt_table layout;
+    enum gpt_result result=scan(d,&layout);
+    if (result==GPT_OK) {
+        uint64_t last=first+count-1;
+        if (first<u64(sector+40) || last>u64(sector+48)) { result=GPT_INVALID; }
+        for (unsigned int i=0;i<layout.count;++i) { if (first<=layout.partitions[i].last && last>=layout.partitions[i].first) { result=GPT_INVALID; } }
+        if (result==GPT_OK) {
+            struct run_sha digest;run_sha_init(&digest);run_sha_update(&digest,sector,512);run_sha_update(&digest,backup,512);
+            size_t bytes=(size_t)u32(sector+80)*u32(sector+84);run_sha_update(&digest,entries,bytes);run_sha_update(&digest,other,bytes);run_sha_finish(&digest,hash);
+        }
+    }
+    f=arch_irq_save();scanning=false;arch_irq_restore(f);return result;
+}
+#endif

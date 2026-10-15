@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "reservationId": "PATRIOT-4K-20261013-PREP-v1",
-  "status": "ALLOCATED IN TEST PLAN; INACTIVE UNTIL LIVE IDENTITY/GPT CLEARANCE",
-  "authority": "User authorizes destructive testing of entire Patriot SSD; explicitly forbids writes until verification and subsequent confirmation",
+  "status": "INACTIVE: STRUCTURAL PASS REPORTED; OWNERSHIP PENDING; FRESH CLEARANCE AND EXPLICIT APPROVAL REQUIRED",
+  "authority": "Current task permits implementation and virtual testing only; preserves partitions/GPT and forbids physical execution pending fresh clearance and explicit approval.",
   "device": {
     "model": "Patriot Burst",
     "serial": "7FEF070A0C0800285881",
@@ -23,7 +23,7 @@
   },
   "owner": "Seyrix controlled raw 4KiB persistence test only",
   "reservationMethod": "Off-disk explicit test-plan allocation; no partition or on-disk marker created",
-  "metadataClearance": "UNVERIFIED: Windows raw read denied; live Seyrix both-GPT/scratch preflight required",
+  "metadataClearance": "Physical GPT structural PASS reported by user on 2026-10-14; photos and raw machine logs not supplied in this workspace; ownership is not established.",
   "firstPhysicalWriteAuthorized": false,
   "executableGrant": false,
   "protectedDevices": [
@@ -34,5 +34,15 @@
   "partitionModificationAuthorized": false,
   "expectedPatternSha256": "5d399f8f7b71dd7703665cbd7c2d790691b32d01471cdf2cc1ec09e351c1fd99",
   "physicalWrite": "NOT RUN",
-  "physicalPersistence": "NOT RUN"
+  "physicalPersistence": "NOT RUN",
+  "physicalPreflightObservation": {
+    "source": "user message 2026-10-14",
+    "photographsReviewed": false,
+    "machineLogsReviewed": false,
+    "identitySerialPort": "PASS (reported)",
+    "flushCacheExt": "PASS (reported; capability/diagnostic meaning unverified without evidence)",
+    "gptStructural": "PASS (reported)",
+    "scratchOwnership": "PENDING",
+    "physicalWritesFlushes": "NOT ARMED"
+  }
 }

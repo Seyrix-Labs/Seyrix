@@ -1,0 +1,58 @@
+{
+  "profile": "7D-20261014-4K-ACT1",
+  "first": 468861000,
+  "count": 8,
+  "bytes": 4096,
+  "physicalArmed": false,
+  "physicalWrite": "NOT RUN",
+  "physicalFlush": "NOT RUN",
+  "physicalPersistence": "NOT RUN",
+  "imageHashAuthority": "Off-disk approval tool hashes reviewed regular image; operator must verify actual boot media matches",
+  "ownership": "Explicit exclusive run-bound attestation required; no automatic clearance",
+  "commitment": "208-byte off-disk integrity record; separate verifier requires provenance attestation",
+  "host": "PASS",
+  "qemu": "PASS VIRTUAL FIXTURE ONLY",
+  "baseCommit": "7eed3ac5f28e927b1ff1369c3b33e865731098d4",
+  "branch": "work",
+  "sourceSnapshot": "/workspace/Seyrix/build/phase7d-runbound-20261014-083602/source",
+  "stateMachineContracts": 21,
+  "independentShaVectors": 9,
+  "independentPayloadReconstructions": 3,
+  "hostIntegrationCases": 48,
+  "hostAndFenceEntrypoints": 12,
+  "qemuWriterScenarios": 24,
+  "qemuBoots": 29,
+  "physicalApprovalPrepared": false,
+  "physicalBoot": "NOT RUN",
+  "imageHashRuntimeMeasurement": false,
+  "imageHashBinding": "Operator-attested boot-media correspondence plus independently hashed reviewed-file approval; no measured-boot claim",
+  "receiptAuthority": "Full readback and operator-attested off-disk provenance; seal is not an authenticated signature",
+  "artifacts": {
+    "fixture-writer": {
+      "sha256": "cf94747390a2e631e67ff3515e0f618a2e78d5b8eb2990c75d7c241141093b6e",
+      "bytes": 134217728,
+      "executed": true,
+      "armedOnPhysicalHardware": false
+    },
+    "fixture-verifier": {
+      "sha256": "9f31f27362aa83ce5fc8e768ccba3cc4554dd9d19ca0c22c89caa41ade1cd0af",
+      "bytes": 134217728,
+      "executed": true,
+      "armedOnPhysicalHardware": false
+    },
+    "release-writer": {
+      "sha256": "58ef4bc9b84124e751c9d53638beac0a2690487a9d44aebba1ad05e63f71d658",
+      "bytes": 134217728,
+      "executed": false,
+      "armedOnPhysicalHardware": false
+    },
+    "release-verifier": {
+      "sha256": "ad4087c15f21554b137e07de43be876911779622aa971629459b6f918d118b0f",
+      "bytes": 134217728,
+      "executed": false,
+      "armedOnPhysicalHardware": false
+    }
+  },
+  "sourceHashesSha256": "6155bcff4168d4dbfbb42553dd12f45cadd058109aabb93572c0f0c56bc1d42b",
+  "patchSha256": "befdf8989e03f1e45c4cc6416c846655259e839a665112401c4724024de3cc00"
+}

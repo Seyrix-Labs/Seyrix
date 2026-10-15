@@ -86,3 +86,9 @@ The future protocol must bind a unique run ID, exact identity/topology, scratch 
 | Physical write/flush acceptance | PENDING; no hardware execution |
 
 Remaining risks include unknown physical metadata, unreserved scratch ownership, layout/device changes between observations, actual firmware/IRQ/DMA/reset behavior differing from QEMU, hardware flush honesty and power-loss durability, and the earlier intermittent physical black screen whose root cause remains unconfirmed. AHCI discovery can use controller ownership/reset/link recovery even though it issues no disk writes; run the diagnostic as a standalone boot rather than alongside a running OS. QEMU zero-I/O evidence and host tests do not prove physical behavior. USB imaging itself destroys the selected USB destination and is deliberately outside this session. No physical Phase 7D write acceptance is claimed.
+
+## 2026-10-14 continuation
+
+The user reports successful physical read-only preflight: Patriot identity/serial/AHCI port PASS, FLUSH CACHE EXT PASS, GPT structural clearance PASS. Scratch ownership remains PENDING and physical writes/flushes NOT ARMED. No photos or machine-captured physical logs were supplied in this continuation; the reviewed preflight establishes advertised flush capability, not executed flush success. The earlier Toshiba mismatch is consistent with exact-target rejection, but its event evidence is unavailable.
+
+See [the 4 KiB engineering report](phase7d-4k-engineering-report.md) and [the provenance record](phase7d-physical-observations-20261014.json) for the separate blocked 4 KiB candidate, read-only verifier, regression evidence and remaining risks. The off-disk reservation remains inactive. Physical write/readback/persistence are NOT RUN; no prior 16 KiB image is approved for this task. Fresh clearance, ownership and separate explicit approval are still required; the preparation binary cannot be armed.

@@ -7,12 +7,13 @@ import uuid
 import zlib
 
 p = argparse.ArgumentParser()
-p.add_argument('--qemu-io', required=True)
+p.add_argument('--qemu-io')
+p.add_argument('--raw', action='store_true', help='Sparse regular-file QEMU fixture only')
 p.add_argument('--disk', required=True)
 p.add_argument('--layout', choices=('Clear', 'Overlap', 'Corrupt', 'Mismatch', 'Unknown', 'Signatures', 'GptSignature', 'CrossSignature'), required=True)
 a = p.parse_args()
 disk = Path(a.disk).resolve()
-if disk.name != 'patriot.qcow2' or not disk.is_file():
+if disk.name != ('patriot.raw' if a.raw else 'patriot.qcow2') or not disk.is_file() or Path(a.disk).is_symlink():
     raise SystemExit('Disposable patriot.qcow2 fixture required')
 blocks = 468862128
 entries = bytearray(16384)
@@ -57,6 +58,12 @@ for label, lba, data in (('mbr', 0, mbr), ('primary', 1, header(1, blocks-1, 2))
                          ('backup', blocks-1, backup), *extra):
     source = disk.parent / (label+'.bin')
     source.write_bytes(data)
-    subprocess.run([a.qemu_io, '-f', 'qcow2', '-c',
-                    f'write -q -s {source.name} {lba*512} {len(data)}', str(disk)],
-                   cwd=disk.parent, check=True)
+    if a.raw:
+        if disk.stat().st_size != blocks*512: raise SystemExit('Exact disposable fixture size required')
+        with disk.open('r+b') as f:
+            f.seek(lba*512); f.write(data)
+    else:
+        if not a.qemu_io: raise SystemExit('--qemu-io required for qcow2')
+        subprocess.run([a.qemu_io, '-f', 'qcow2', '-c',
+                        f'write -q -s {source.name} {lba*512} {len(data)}', str(disk)],
+                       cwd=disk.parent, check=True)

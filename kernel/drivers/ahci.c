@@ -153,6 +153,9 @@ void ahci_tick(void)
         }
     }
 }
+#ifdef SEYRIX_4K_RUNBOUND
+#include <seyrix/physical_run.h>
+#endif
 #ifdef SEYRIX_PARTITION_PREFLIGHT
 static bool physical_matches(const struct sata_port *);
 static unsigned int physical_match_count(struct sata_port **);
@@ -194,6 +197,9 @@ static enum block_result submit(struct sata_port *p,uint8_t opcode,uint64_t lba,
         if (opcode==0xec) { p->diagnostic.reason="IDENTIFY not submitted: command table/PRDT validation failed"; }
         arch_irq_restore(f); return BLOCK_INVALID;
     }
+#ifdef SEYRIX_4K_RUNBOUND
+    if (!run_submit_gate(p->block,opcode)) { arch_irq_restore(f);return BLOCK_UNSUPPORTED; }
+#endif
     memset(p->fis.address,0,256);
     pwr(p,0x10,UINT32_MAX); wr(p->hba,8,1u<<p->number);
     p->done=false; p->outstanding=true; p->expected=(uint32_t)bytes; p->result=BLOCK_IO;
@@ -804,7 +810,15 @@ static void physical_preflight(const struct sata_port *p,unsigned int matches)
     physical_bool_row("Combined authorization",true,physical_matches(p) && matches==1,physical_matches(p) && matches==1);
 #endif
 }
+#if defined(SEYRIX_4K_RUNBOUND) || defined(SEYRIX_4K_RUNBOUND_VERIFY)
+#include "physical_run_console.inc"
+#endif
 #ifdef SEYRIX_AUTH_DIAGNOSTIC
+#if defined(SEYRIX_PATRIOT_4K_VERIFY) && !defined(SEYRIX_4K_RUNBOUND_VERIFY)
+#include <seyrix/physical_acceptance.h>
+static void patriot_verify_report(const char *stage,uint64_t value)
+{ physical_text(stage); physical_text(": "); report_number(value); physical_text("\n"); }
+#endif
 void ahci_authorization_report(void)
 {
 #if SEYRIX_BOOT_TRACE
@@ -828,14 +842,20 @@ void ahci_authorization_report(void)
     framebuffer_boot_trace(35);
 #endif
 #ifdef SEYRIX_PARTITION_PREFLIGHT
+#ifdef SEYRIX_4K_RUNBOUND_VERIFY
+    const unsigned int diagnostic_count=8;
+    physical_text("READ-ONLY RUNBOUND PREFLIGHT -- ZERO WRITE/FLUSH\nScratch: 468861000..468861007; 8 sectors; 4096 bytes.\n");
+#else
+    const unsigned int diagnostic_count=32;
     physical_text("READ-ONLY PARTITION PREFLIGHT -- WRITES AND FLUSHES NOT ARMED\nProposed scratch: 468861000..468861031; 32 sectors; 16384 bytes.\n");
+#endif
     struct sata_port *target=0;
     if (physical_match_count(&target)!=1 || !target || !physical_matches(target)) {
         physical_text("SCRATCH AUDIT FAIL: exact unique target unavailable; no sector reads.\n");
     } else {
         static struct gpt_table layout;
         struct gpt_scratch_evidence evidence;
-        enum gpt_result result=gpt_scratch_inspect(target->block,UINT64_C(468861000),32,&layout,&evidence);
+        enum gpt_result result=gpt_scratch_inspect(target->block,UINT64_C(468861000),diagnostic_count,&layout,&evidence);
         physical_text("GPT audit result code: "); report_number(result); physical_text("\n");
         for (unsigned int i=0;i<layout.count;++i) {
             physical_text("Partition "); report_number(layout.partitions[i].index);
@@ -852,6 +872,27 @@ void ahci_authorization_report(void)
             physical_text("SCRATCH APPROVAL PENDING: unpartitioned space is not a reservation; filesystem/orphan metadata ownership unproven.\n");
         }
     }
+#if defined(SEYRIX_PATRIOT_4K_VERIFY) && !defined(SEYRIX_4K_RUNBOUND_VERIFY)
+    /* Re-select exact unique target, audit both GPT copies for the exact extent,
+     * reject signatures; matching deterministic bytes alone proves no new run. */
+    struct sata_port *verify_target=0;
+    static struct gpt_table verify_layout;
+    static uint8_t verify_scratch[ACCEPTANCE_BYTES];
+    struct gpt_scratch_evidence verify_evidence;
+    if (physical_match_count(&verify_target)==1 && verify_target && physical_matches(verify_target) &&
+        gpt_scratch_inspect(verify_target->block,ACCEPTANCE_FIRST,ACCEPTANCE_COUNT,&verify_layout,&verify_evidence)==GPT_OK &&
+        !(verify_evidence.signatures & (GPT_SIGNATURE_RAID|GPT_SIGNATURE_LVM)) &&
+        block_read(verify_target->block,ACCEPTANCE_FIRST,ACCEPTANCE_COUNT,verify_scratch,sizeof(verify_scratch))==BLOCK_OK &&
+        !gpt_storage_signatures(verify_scratch,sizeof(verify_scratch)) &&
+        !acceptance_gpt_marker(verify_scratch,sizeof(verify_scratch))) {
+        bool match=acceptance_verify(verify_target->block,patriot_verify_report);
+        physical_text(match ? "4K READ-ONLY BYTE MATCH; PERSISTENCE INCONCLUSIVE WITHOUT MATCHING SUCCESSFUL RUN COMMITMENT\n" : "4K READ-ONLY BYTE MISMATCH; PERSISTENCE NOT ESTABLISHED\n");
+    } else { physical_text("4K VERIFIER REJECTED: fresh identity/GPT/signature clearance failed\n"); }
+    physical_text("4K VERIFIER COMPLETE -- ZERO WRITE/FLUSH; NO ARMING\n");
+#endif
+#ifdef SEYRIX_4K_RUNBOUND_VERIFY
+    run_persistence_verifier();
+#endif
     physical_text("PREFLIGHT COMPLETE -- ZERO WRITE/FLUSH; NO CONFIRMATION OR ACCEPTANCE MODE\n");
 #endif
     physical_text("AUTHORIZATION REPORT COMPLETE -- NO WRITE OR FLUSH; REVIEW READY\nPage Up / Page Down: history; End: newest. Character input ignored.\n");

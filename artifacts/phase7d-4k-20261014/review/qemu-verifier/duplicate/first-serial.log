@@ -1,0 +1,627 @@
+[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01HBdsDxe: loading Boot0001 "UEFI QEMU QEMU USB HARDDRIVE 1-0000:00:03.0-2" from PciRoot(0x0)/Pci(0x3,0x0)/USB(0x1,0x0)
+BdsDxe: starting Boot0001 "UEFI QEMU QEMU USB HARDDRIVE 1-0000:00:03.0-2" from PciRoot(0x0)/Pci(0x3,0x0)/USB(0x1,0x0)
+[2J[01;01H[01;01H[2J[01;01H[01;01HBOOT handoff done
+BOOT framebuffer enter
+FB response present
+FB framebuffer count: 0x0000000000000001
+FB candidate index: 0x0000000000000000
+FB address (Limine virtual): 0xffff800080000000
+FB width: 0x0000000000000500
+FB height: 0x0000000000000320
+FB pitch: 0x0000000000001400
+FB bpp: 0x0000000000000020
+FB memory model: 0x0000000000000001
+FB red mask size: 0x0000000000000008
+FB red mask shift: 0x0000000000000010
+FB green mask size: 0x0000000000000008
+FB green mask shift: 0x0000000000000008
+FB blue mask size: 0x0000000000000008
+FB blue mask shift: 0x0000000000000000
+FB physical: 0x0000000080000000
+FB byte size: 0x00000000003e8000
+FB aligned start: 0x0000000080000000
+FB aligned end (exclusive): 0x00000000803e8000
+FB mapping page count: 0x00000000000003e8
+FB selected index: 0x0000000000000000
+FB CHECKPOINT A
+BOOT framebuffer done
+Seyrix Kernel
+Architecture: x86_64
+Kernel initialization started.
+BOOT gdt enter
+BOOT gdt done
+BOOT early-idt enter
+BOOT early-idt done
+GDT initialized.
+BOOT tss enter
+BOOT tss done
+TSS initialized.
+BOOT idt enter
+BOOT idt done
+IDT initialized.
+Exception handlers installed.
+BOOT responses enter
+BOOT responses enter
+Limine module count: 0x0000000000000001
+Limine module response revision: 0x0000000000000002
+Limine module size: 0x000000000001a669
+Memory regions: 0x0000000000000028
+FB CHECKPOINT B
+Usable bytes: 0x000000001cd06000
+Reserved bytes: 0x00000003107c9000
+ACPI reclaimable bytes: 0x0000000000012000
+ACPI NVS bytes: 0x0000000000202000
+Bad bytes: 0x0000000000000000
+Bootloader reserved bytes: 0x0000000002b28000
+Kernel/modules bytes: 0x0000000000195000
+Framebuffer bytes: 0x00000000003e8000
+BOOT responses done
+Memory map validated.
+BOOT pmm enter
+PMM metadata physical: 0x0000000000001000
+PMM free frames: 0x000000000001ccfd
+BOOT pmm done
+Physical memory manager initialized.
+BOOT vmm enter
+Inherited CR3: 0x000000001fe11000
+FB CHECKPOINT C
+BOOT paging enter
+FB CHECKPOINT D
+BOOT paging done
+Seyrix CR3: 0x0000000000009000
+BOOT vmm done
+Paging initialized.
+BOOT acpi enter
+ACPI PCI routing: namespace cached
+ACPI temporary pages released: 0x000000000000000d
+ACPI permanent page-table frames: 0x0000000000000001
+ACPI: RSDP OK
+ACPI RSDP physical: 0x000000001f77e014
+ACPI: XSDT OK
+ACPI root physical: 0x000000001f77d0e8
+ACPI: MADT OK
+ACPI LAPIC address: 0x00000000fee00000
+ACPI IOAPIC count: 0x0000000000000001
+ACPI IOAPIC id: 0x0000000000000000
+ACPI IOAPIC address: 0x00000000fec00000
+ACPI IOAPIC GSI base: 0x0000000000000000
+ACPI ISO IRQ: 0x0000000000000000
+ACPI ISO GSI: 0x0000000000000002
+ACPI ISO low/level: 0x0000000000000000
+ACPI ISO IRQ: 0x0000000000000005
+ACPI ISO GSI: 0x0000000000000005
+ACPI ISO low/level: 0x0000000000000002
+ACPI ISO IRQ: 0x0000000000000009
+ACPI ISO GSI: 0x0000000000000009
+ACPI ISO low/level: 0x0000000000000002
+ACPI ISO IRQ: 0x000000000000000a
+ACPI ISO GSI: 0x000000000000000a
+ACPI ISO low/level: 0x0000000000000002
+ACPI ISO IRQ: 0x000000000000000b
+ACPI ISO GSI: 0x000000000000000b
+ACPI ISO low/level: 0x0000000000000002
+ACPI: MCFG OK
+ACPI ECAM regions: 0x0000000000000001
+BOOT acpi done
+BOOT pci-config enter
+BOOT pci-config done
+BOOT stack enter
+BOOT stack done
+Kernel stack protection initialized.
+Phase 1 foundations initialized.
+BOOT interrupts enter
+Interrupt controller initialized.
+BOOT interrupts done
+IRQ subsystem initialized.
+BOOT timer enter
+BOOT timer done
+Timer initialized.
+Phase8F diagnostic clock: delivered PIT fallback; masked time lost.
+PASS: IF clear through Phase 2 initialization.
+Interrupts enabled.
+BOOT irq-live enter
+BOOT irq-live done
+Phase 2 complete.
+BOOT scheduler enter
+Scheduler initialized: bootstrap and guarded idle stack.
+BOOT scheduler done
+BOOT tty enter
+BOOT tty done
+PHASE 7D READ-ONLY PREFLIGHT BOOT -- NO DISK WRITE OR FLUSH
+Console ready; starting AHCI discovery/IDENTIFY.
+BOOT ahci enter
+BOOT pci-enumeration enter
+PCI segment: 0x0000000000000000
+PCI bus: 0x0000000000000000
+PCI device/function: 0x0000000000000000
+PCI backend: ECAM
+PCI segment: 0x0000000000000000
+PCI bus: 0x0000000000000000
+PCI device/function: 0x0000000000000008
+PCI backend: ECAM
+PCI segment: 0x0000000000000000
+PCI bus: 0x0000000000000000
+PCI device/function: 0x0000000000000010
+PCI backend: ECAM
+PCI segment: 0x0000000000000000
+PCI bus: 0x0000000000000000
+PCI device/function: 0x0000000000000018
+PCI backend: ECAM
+PCI segment: 0x0000000000000000
+PCI bus: 0x0000000000000000
+PCI device/function: 0x0000000000000020
+PCI backend: ECAM
+PCI segment: 0x0000000000000000
+PCI bus: 0x0000000000000000
+PCI device/function: 0x0000000000000028
+PCI backend: ECAM
+PCI segment: 0x0000000000000000
+PCI bus: 0x0000000000000000
+PCI device/function: 0x00000000000000f8
+PCI backend: ECAM
+PCI segment: 0x0000000000000000
+PCI bus: 0x0000000000000000
+PCI device/function: 0x00000000000000fa
+PCI backend: ECAM
+AHCI controller detected.
+USB IRQ: LAPIC xAPIC BSP, UC MMIO, PIC virtual wire.
+USB LAPIC destination: 0x0000000000000000
+AHCI IRQ: MSI
+AHCI absent port.
+AHCI absent port.
+AHCI absent port.
+AHCI absent port.
+AHCI absent port.
+AHCI absent port.
+PCI segment: 0x0000000000000000
+PCI bus: 0x0000000000000000
+PCI device/function: 0x00000000000000fb
+PCI backend: ECAM
+PCI segment: 0x0000000000000000
+PCI bus: 0x0000000000000001
+PCI device/function: 0x0000000000000008
+PCI backend: ECAM
+PCI segment: 0x0000000000000000
+PCI bus: 0x0000000000000002
+PCI device/function: 0x0000000000000000
+PCI backend: ECAM
+PCI segment: 0x0000000000000000
+PCI bus: 0x0000000000000002
+PCI device/function: 0x0000000000000001
+PCI backend: ECAM
+AHCI controller detected.
+AHCI IRQ: MSI
+AHCI SATA device: sata0
+  model: TOSHIBA HDWD120
+  serial: TOSHIBA-PROTECTED
+  blocks: 0x0000000000002000
+  block size: 0x0000000000000200
+AHCI SATA device: sata1
+  model: Patriot Burst
+  serial: 7FEF070A0C0800285881
+  blocks: 0x000000001bf244b0
+  block size: 0x0000000000000200
+AHCI absent port.
+AHCI absent port.
+AHCI SATA device: sata2
+  model: Patriot Burst
+  serial: 7FEF070A0C0800285881
+  blocks: 0x000000001bf244b0
+  block size: 0x0000000000000200
+AHCI absent port.
+BOOT pci-enumeration done
+BOOT ahci done
+AHCI initialization returned; starting keyboard setup.
+BOOT keyboard enter
+PASS: Phase5C keyboard queue FIFO and drop-newest overflow.
+BOOT keyboard done
+PS2 initialization returned: ready. Starting USB keyboard setup.
+PASS: Phase6A PCI MSI capability cycles, alignment, bounds, overlaps and duplicates.
+PASS: Phase6A PCI 32/64-bit BAR and malformed layout validation.
+PASS: Phase6A ring Link TRB and two cycle transitions.
+USB protocol major: 0x0000000000000003
+USB protocol first port: 0x0000000000000001
+USB protocol port count: 0x0000000000000004
+USB protocol major: 0x0000000000000002
+USB protocol first port: 0x0000000000000005
+USB protocol port count: 0x0000000000000004
+USB protocol major: 0x0000000000000003
+USB protocol first port: 0x0000000000000001
+USB protocol port count: 0x0000000000000004
+USB protocol major: 0x0000000000000003
+USB protocol first port: 0x0000000000000001
+USB protocol port count: 0x0000000000000004
+USB protocol major: 0x0000000000000003
+USB protocol first port: 0x0000000000000001
+USB protocol port count: 0x0000000000000004
+USB protocol major: 0x0000000000000003
+USB protocol first port: 0x0000000000000001
+USB protocol port count: 0x0000000000000004
+USB protocol major: 0x0000000000000002
+USB protocol first port: 0x0000000000000005
+USB protocol port count: 0x0000000000000004
+PASS: Phase6B4 protocol overlap/range/PSI bounds and arbitrary USB2 speed IDs.
+USB protocol major: 0x0000000000000003
+USB protocol first port: 0x0000000000000001
+USB protocol port count: 0x0000000000000004
+USB protocol major: 0x0000000000000003
+USB protocol first port: 0x0000000000000001
+USB protocol port count: 0x0000000000000002
+USB protocol major: 0x0000000000000002
+USB protocol first port: 0x0000000000000005
+USB protocol port count: 0x0000000000000002
+USB protocol major: 0x0000000000000002
+USB protocol first port: 0x0000000000000007
+USB protocol port count: 0x0000000000000002
+PASS: Phase6B4 multiple USB2 protocol records, noncontiguous ranges and unknown capability bounds.
+PASS: Phase6A Gen2 capability coexistence, USB2 speed validation and capability bounds.
+PASS: Phase6A command error matching, unexpected event and stale completion rejection.
+PASS: Phase6A descriptors reject truncation, zero/oversized lengths, invalid endpoint, mouse and nonboot HID.
+PASS: Phase6A HID malformed reports, simultaneous keys, Shift, Enter, Backspace, Tab and held-key suppression.
+BOOT pci-enumeration enter
+PCI segment: 0x0000000000000000
+PCI bus: 0x0000000000000000
+PCI device/function: 0x0000000000000000
+PCI backend: ECAM
+PCI segment: 0x0000000000000000
+PCI bus: 0x0000000000000000
+PCI device/function: 0x0000000000000008
+PCI backend: ECAM
+PCI segment: 0x0000000000000000
+PCI bus: 0x0000000000000000
+PCI device/function: 0x0000000000000010
+PCI backend: ECAM
+PCI segment: 0x0000000000000000
+PCI bus: 0x0000000000000000
+PCI device/function: 0x0000000000000018
+PCI backend: ECAM
+USB PHASE: PCI xHCI controller found.
+USB PCI bus: 0x0000000000000000
+USB PCI device: 0x0000000000000003
+USB PCI function: 0x0000000000000000
+USB PHASE: xHCI MMIO mapped.
+USB xHCI version: 0x0000000000000100
+USB xHCI MaxSlots: 0x0000000000000040
+USB xHCI MaxPorts: 0x0000000000000008
+USB xHCI MaxInterrupters: 0x0000000000000010
+USB xHCI context bytes: 0x0000000000000020
+USB xHCI HCSPARAMS2: 0x000000000000000f
+USB xHCI HCSPARAMS3: 0x0000000000000000
+USB xHCI HCCPARAMS1: 0x0000000000087001
+USB xHCI HCCPARAMS2: 0x0000000000000000
+USB protocol major: 0x0000000000000002
+USB protocol first port: 0x0000000000000005
+USB protocol port count: 0x0000000000000004
+USB protocol major: 0x0000000000000003
+USB protocol first port: 0x0000000000000001
+USB protocol port count: 0x0000000000000004
+USB PHASE: reset complete, controller ready.
+USB IRQ: MSI-X supported
+USB IRQ: MSI not supported
+USB PHASE: DMA rings and contexts installed.
+USB IRQ: using MSI-X vector 52
+USB message vector: 0x0000000000000052
+USB PHASE: controller running, message interrupts enabled.
+USB interrupt dispatch ID: 0x0000000000000052
+USB PHASE: first xHCI interrupt.
+USB root port: 0x0000000000000002
+USB route string: 0x0000000000000000
+USB hub depth: 0x0000000000000000
+USB port speed ID: 0x0000000000000004
+USB decoded speed: 0x0000000000000004
+USB PHASE: device addressed.
+USB PHASE: first transfer event.
+USB device class: 0x0000000000000000
+USB VID: 0x00000000000046f4
+USB PID: 0x0000000000000001
+USB PHASE: device descriptor validated.
+USB: unsupported interface or malformed configuration.
+USB: device rejected; shell continues.
+USB DIAG: retiring device (inactive/error, topology change, unplug or failed enumeration; identity follows)
+USB DIAG: keyboard/unsupported
+ controller PCI: 0x0000000000000300
+ VID/PID: 0x0000000046f40001
+ slot: 0x0000000000000001
+ root port: 0x0000000000000002
+ route: 0x0000000000000000
+ interface: 0x0000000000000000
+ endpoint: 0x0000000000000000
+ PORTSC: 0x0000000000001203
+ active: 0x0000000000000000
+ report completions: 0x0000000000000000
+ report valid: 0x0000000000000000
+ report invalid: 0x0000000000000000
+ report arms: 0x0000000000000000
+ completion code: 0x0000000000000000
+ residual bytes: 0x0000000000000000
+ armed bytes: 0x0000000000000000
+ last boot prefix (buttons/X/Y): 0x0000000000000000
+ report intervals: 0x0000000000000000
+ report interval min ns: 0x0000000000000000
+ report interval max ns: 0x0000000000000000
+ report parse/queue/rearm max ns: 0x0000000000000000
+ ISR calls: 0x0000000000000007
+ polled events: 0x0000000000000000
+USB PHASE: device detached, slot and DMA retired.
+USB root port: 0x0000000000000005
+USB route string: 0x0000000000000000
+USB hub depth: 0x0000000000000000
+USB port speed ID: 0x0000000000000003
+USB decoded speed: 0x0000000000000003
+USB PHASE: device addressed.
+USB device class: 0x0000000000000000
+USB VID: 0x0000000000000627
+USB PID: 0x0000000000000001
+USB PHASE: device descriptor validated.
+USB PHASE: HID keyboard interface found.
+USB PHASE: configuration selected.
+USB PHASE: endpoint configured.
+USB PHASE: HID boot keyboard configured, interrupt IN armed.
+USB xHCI ISR calls after enumeration: 0x0000000000000013
+USB polled events after enumeration: 0x0000000000000000
+USB resident DMA pages: 0x0000000000000034
+USB resident MMIO page-table pages: 0x0000000000000002
+PCI segment: 0x0000000000000000
+PCI bus: 0x0000000000000000
+PCI device/function: 0x0000000000000020
+PCI backend: ECAM
+PCI segment: 0x0000000000000000
+PCI bus: 0x0000000000000000
+PCI device/function: 0x0000000000000028
+PCI backend: ECAM
+PCI segment: 0x0000000000000000
+PCI bus: 0x0000000000000000
+PCI device/function: 0x00000000000000f8
+PCI backend: ECAM
+PCI segment: 0x0000000000000000
+PCI bus: 0x0000000000000000
+PCI device/function: 0x00000000000000fa
+PCI backend: ECAM
+PCI segment: 0x0000000000000000
+PCI bus: 0x0000000000000000
+PCI device/function: 0x00000000000000fb
+PCI backend: ECAM
+PCI segment: 0x0000000000000000
+PCI bus: 0x0000000000000001
+PCI device/function: 0x0000000000000008
+PCI backend: ECAM
+PCI segment: 0x0000000000000000
+PCI bus: 0x0000000000000002
+PCI device/function: 0x0000000000000000
+PCI backend: ECAM
+PCI segment: 0x0000000000000000
+PCI bus: 0x0000000000000002
+PCI device/function: 0x0000000000000001
+PCI backend: ECAM
+BOOT pci-enumeration done
+USB initialization returned; generating authorization report.
+PHASE 7D READ-ONLY PREFLIGHT -- IDENTIFY AND EXACT-TARGET GPT READS
+Capability flags describe production availability; no write/flush callbacks exist.
+AUTHORIZATION PREFLIGHT -- WRITES AND FLUSHES DISARMED
+Device (display only): sata0
+Backend: expected [AHCI/SATA] observed [AHCI/SATA] PASS
+Model: expected [Patriot Burst] observed [TOSHIBA HDWD120] FAIL
+Model length: expected [13] observed [15] FAIL
+Serial: expected [7FEF070A0C0800285881] observed [TOSHIBA-PROTECTED] FAIL
+Serial length: expected [20] observed [17] FAIL
+Sector count: expected [468862128] observed [8192] FAIL
+Logical sector size: expected [512] observed [512] PASS
+WWN advertised: expected [no] observed [no] PASS
+Pinned policy: expected [yes] observed [yes] PASS
+Stable topology policy: expected [yes] observed [yes] PASS
+PCI: expected [0000:02:00.1] observed [0000:02:00.1] PASS
+AHCI port: expected [4] observed [0] FAIL
+Topology policy match: expected [yes] observed [no] FAIL
+FLUSH CACHE EXT: expected [yes] observed [yes] PASS
+Uniqueness (identity/capability matches): expected [1] observed [2] FAIL
+Port failed: expected [no] observed [no] PASS
+Controller failed: expected [no] observed [no] PASS
+Block registered: expected [yes] observed [yes] PASS
+Block offline: expected [no] observed [no] PASS
+Block writable: expected [yes] observed [yes] PASS
+Block flushable: expected [yes] observed [yes] PASS
+complete_match = false
+complete_match_count = 2
+Combined authorization: expected [yes] observed [no] FAIL
+RAW ATA IDENTIFY SERIAL AUDIT -- OPCODE 0xEC
+Raw serial field: exactly 20 bytes; no added terminator.
+Raw DMA bytes at offsets 20-39 (local index 0 = offset 20) (index:hex):
+0:4f 1:54 2:48 3:53 4:42 5:49 6:2d
+7:41 8:52 9:50 10:54 11:4f 12:43 13:45
+14:45 15:54 16:20 17:44 18:20 19:20
+ATA words 10-19: canonical pair = raw[odd], raw[even].
+For canonical index i: raw offset = 20 + (i XOR 1).
+Word-swapped bytes before normalization (index:hex):
+0:54 1:4f 2:53 3:48 4:49 5:42 6:41
+7:2d 8:50 9:52 10:4f 11:54 12:45 13:43
+14:54 15:45 16:44 17:20 18:20 19:20
+Production rules: nonprintable -> '?'; trim trailing spaces; append NUL.
+Frozen raw response production reparse: expected [yes] observed [yes] PASS
+Raw/canonical consistency: expected [yes] observed [yes] PASS
+Canonical serial from original parse: [TOSHIBA-PROTECTED]
+Canonical serial from frozen raw reparse: [TOSHIBA-PROTECTED]
+SERIAL BYTE AUDIT -- SAME PRODUCTION COMPARISON
+Expected serial length: expected [20] observed [20] PASS
+Observed serial length: 17
+Buffer capacities expected/observed: 21/21
+Terminating-NUL index expected/observed: 20/17
+Expected serial bytes (index:hex):
+0:37 1:46 2:45 3:46 4:30 5:37 6:30
+7:41 8:30 9:43 10:30 11:38 12:30 13:30
+14:32 15:38 16:35 17:38 18:38 19:31 20:00
+Observed canonical serial bytes (index:hex):
+0:54 1:4f 2:53 3:48 4:49 5:42 6:41
+7:2d 8:50 9:52 10:4f 11:54 12:45 13:43
+14:54 15:45 16:44 17:00 18:20 19:20 20:00
+Comparison stop index: 0
+First mismatching index/value: 0
+Expected mismatch byte (index:hex):
+0:37
+Observed mismatch byte (index:hex):
+0:54
+serial && observed: expected [yes] observed [yes] PASS
+*serial != 0: expected [yes] observed [yes] PASS
+n < 21: expected [yes] observed [yes] PASS
+!serial[n]: expected [yes] observed [no] FAIL
+!observed[n]: expected [yes] observed [no] FAIL
+Loop stop serial[n]!=0: expected [no] observed [yes] FAIL
+Loop stop serial[n]==observed[n]: expected [yes] observed [no] FAIL
+Serial predicate conjunction: expected [yes] observed [no] FAIL
+Loop: n<21 && serial[n]!=0 && serial[n]==observed[n]
+Serial: expected [7FEF070A0C0800285881] observed [TOSHIBA-PROTECTED] FAIL
+Serial length: expected [20] observed [17] FAIL
+complete_match = false
+complete_match_count = 2
+Combined authorization: expected [yes] observed [no] FAIL
+AUTHORIZATION PREFLIGHT -- WRITES AND FLUSHES DISARMED
+Device (display only): sata1
+Backend: expected [AHCI/SATA] observed [AHCI/SATA] PASS
+Model: expected [Patriot Burst] observed [Patriot Burst] PASS
+Model length: expected [13] observed [13] PASS
+Serial: expected [7FEF070A0C0800285881] observed [7FEF070A0C0800285881] PASS
+Serial length: expected [20] observed [20] PASS
+Sector count: expected [468862128] observed [468862128] PASS
+Logical sector size: expected [512] observed [512] PASS
+WWN advertised: expected [no] observed [no] PASS
+Pinned policy: expected [yes] observed [yes] PASS
+Stable topology policy: expected [yes] observed [yes] PASS
+PCI: expected [0000:02:00.1] observed [0000:02:00.1] PASS
+AHCI port: expected [4] observed [1] FAIL
+Topology policy match: expected [yes] observed [no] FAIL
+FLUSH CACHE EXT: expected [yes] observed [yes] PASS
+Uniqueness (identity/capability matches): expected [1] observed [2] FAIL
+Port failed: expected [no] observed [no] PASS
+Controller failed: expected [no] observed [no] PASS
+Block registered: expected [yes] observed [yes] PASS
+Block offline: expected [no] observed [no] PASS
+Block writable: expected [yes] observed [yes] PASS
+Block flushable: expected [yes] observed [yes] PASS
+complete_match = false
+complete_match_count = 2
+Combined authorization: expected [yes] observed [no] FAIL
+RAW ATA IDENTIFY SERIAL AUDIT -- OPCODE 0xEC
+Raw serial field: exactly 20 bytes; no added terminator.
+Raw DMA bytes at offsets 20-39 (local index 0 = offset 20) (index:hex):
+0:46 1:37 2:46 3:45 4:37 5:30 6:41
+7:30 8:43 9:30 10:38 11:30 12:30 13:30
+14:38 15:32 16:38 17:35 18:31 19:38
+ATA words 10-19: canonical pair = raw[odd], raw[even].
+For canonical index i: raw offset = 20 + (i XOR 1).
+Word-swapped bytes before normalization (index:hex):
+0:37 1:46 2:45 3:46 4:30 5:37 6:30
+7:41 8:30 9:43 10:30 11:38 12:30 13:30
+14:32 15:38 16:35 17:38 18:38 19:31
+Production rules: nonprintable -> '?'; trim trailing spaces; append NUL.
+Frozen raw response production reparse: expected [yes] observed [yes] PASS
+Raw/canonical consistency: expected [yes] observed [yes] PASS
+Canonical serial from original parse: [7FEF070A0C0800285881]
+Canonical serial from frozen raw reparse: [7FEF070A0C0800285881]
+SERIAL BYTE AUDIT -- SAME PRODUCTION COMPARISON
+Expected serial length: expected [20] observed [20] PASS
+Observed serial length: 20
+Buffer capacities expected/observed: 21/21
+Terminating-NUL index expected/observed: 20/20
+Expected serial bytes (index:hex):
+0:37 1:46 2:45 3:46 4:30 5:37 6:30
+7:41 8:30 9:43 10:30 11:38 12:30 13:30
+14:32 15:38 16:35 17:38 18:38 19:31 20:00
+Observed canonical serial bytes (index:hex):
+0:37 1:46 2:45 3:46 4:30 5:37 6:30
+7:41 8:30 9:43 10:30 11:38 12:30 13:30
+14:32 15:38 16:35 17:38 18:38 19:31 20:00
+Comparison stop index: 20
+First mismatching index/value: NONE (including terminating NUL)
+serial && observed: expected [yes] observed [yes] PASS
+*serial != 0: expected [yes] observed [yes] PASS
+n < 21: expected [yes] observed [yes] PASS
+!serial[n]: expected [yes] observed [yes] PASS
+!observed[n]: expected [yes] observed [yes] PASS
+Loop stop serial[n]!=0: expected [no] observed [no] PASS
+Loop stop serial[n]==observed[n]: expected [yes] observed [yes] PASS
+Serial predicate conjunction: expected [yes] observed [yes] PASS
+Loop: n<21 && serial[n]!=0 && serial[n]==observed[n]
+Serial: expected [7FEF070A0C0800285881] observed [7FEF070A0C0800285881] PASS
+Serial length: expected [20] observed [20] PASS
+complete_match = false
+complete_match_count = 2
+Combined authorization: expected [yes] observed [no] FAIL
+AUTHORIZATION PREFLIGHT -- WRITES AND FLUSHES DISARMED
+Device (display only): sata2
+Backend: expected [AHCI/SATA] observed [AHCI/SATA] PASS
+Model: expected [Patriot Burst] observed [Patriot Burst] PASS
+Model length: expected [13] observed [13] PASS
+Serial: expected [7FEF070A0C0800285881] observed [7FEF070A0C0800285881] PASS
+Serial length: expected [20] observed [20] PASS
+Sector count: expected [468862128] observed [468862128] PASS
+Logical sector size: expected [512] observed [512] PASS
+WWN advertised: expected [no] observed [no] PASS
+Pinned policy: expected [yes] observed [yes] PASS
+Stable topology policy: expected [yes] observed [yes] PASS
+PCI: expected [0000:02:00.1] observed [0000:02:00.1] PASS
+AHCI port: expected [4] observed [4] PASS
+Topology policy match: expected [yes] observed [yes] PASS
+FLUSH CACHE EXT: expected [yes] observed [yes] PASS
+Uniqueness (identity/capability matches): expected [1] observed [2] FAIL
+Port failed: expected [no] observed [no] PASS
+Controller failed: expected [no] observed [no] PASS
+Block registered: expected [yes] observed [yes] PASS
+Block offline: expected [no] observed [no] PASS
+Block writable: expected [yes] observed [yes] PASS
+Block flushable: expected [yes] observed [yes] PASS
+complete_match = true
+complete_match_count = 2
+Combined authorization: expected [yes] observed [no] FAIL
+RAW ATA IDENTIFY SERIAL AUDIT -- OPCODE 0xEC
+Raw serial field: exactly 20 bytes; no added terminator.
+Raw DMA bytes at offsets 20-39 (local index 0 = offset 20) (index:hex):
+0:46 1:37 2:46 3:45 4:37 5:30 6:41
+7:30 8:43 9:30 10:38 11:30 12:30 13:30
+14:38 15:32 16:38 17:35 18:31 19:38
+ATA words 10-19: canonical pair = raw[odd], raw[even].
+For canonical index i: raw offset = 20 + (i XOR 1).
+Word-swapped bytes before normalization (index:hex):
+0:37 1:46 2:45 3:46 4:30 5:37 6:30
+7:41 8:30 9:43 10:30 11:38 12:30 13:30
+14:32 15:38 16:35 17:38 18:38 19:31
+Production rules: nonprintable -> '?'; trim trailing spaces; append NUL.
+Frozen raw response production reparse: expected [yes] observed [yes] PASS
+Raw/canonical consistency: expected [yes] observed [yes] PASS
+Canonical serial from original parse: [7FEF070A0C0800285881]
+Canonical serial from frozen raw reparse: [7FEF070A0C0800285881]
+SERIAL BYTE AUDIT -- SAME PRODUCTION COMPARISON
+Expected serial length: expected [20] observed [20] PASS
+Observed serial length: 20
+Buffer capacities expected/observed: 21/21
+Terminating-NUL index expected/observed: 20/20
+Expected serial bytes (index:hex):
+0:37 1:46 2:45 3:46 4:30 5:37 6:30
+7:41 8:30 9:43 10:30 11:38 12:30 13:30
+14:32 15:38 16:35 17:38 18:38 19:31 20:00
+Observed canonical serial bytes (index:hex):
+0:37 1:46 2:45 3:46 4:30 5:37 6:30
+7:41 8:30 9:43 10:30 11:38 12:30 13:30
+14:32 15:38 16:35 17:38 18:38 19:31 20:00
+Comparison stop index: 20
+First mismatching index/value: NONE (including terminating NUL)
+serial && observed: expected [yes] observed [yes] PASS
+*serial != 0: expected [yes] observed [yes] PASS
+n < 21: expected [yes] observed [yes] PASS
+!serial[n]: expected [yes] observed [yes] PASS
+!observed[n]: expected [yes] observed [yes] PASS
+Loop stop serial[n]!=0: expected [no] observed [no] PASS
+Loop stop serial[n]==observed[n]: expected [yes] observed [yes] PASS
+Serial predicate conjunction: expected [yes] observed [yes] PASS
+Loop: n<21 && serial[n]!=0 && serial[n]==observed[n]
+Serial: expected [7FEF070A0C0800285881] observed [7FEF070A0C0800285881] PASS
+Serial length: expected [20] observed [20] PASS
+complete_match = true
+complete_match_count = 2
+Combined authorization: expected [yes] observed [no] FAIL
+READ-ONLY PARTITION PREFLIGHT -- WRITES AND FLUSHES NOT ARMED
+Proposed scratch: 468861000..468861031; 32 sectors; 16384 bytes.
+SCRATCH AUDIT FAIL: exact unique target unavailable; no sector reads.
+4K VERIFIER REJECTED: fresh identity/GPT/signature clearance failed
+4K VERIFIER COMPLETE -- ZERO WRITE/FLUSH; NO ARMING
+PREFLIGHT COMPLETE -- ZERO WRITE/FLUSH; NO CONFIRMATION OR ACCEPTANCE MODE
+AUTHORIZATION REPORT COMPLETE -- NO WRITE OR FLUSH; REVIEW READY
+Page Up / Page Down: history; End: newest. Character input ignored.

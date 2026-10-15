@@ -23,17 +23,22 @@ void usb_storage_report(void)
         text(" blocks: "); number(d->blocks); text(usb_storage_online(d->context) ? " online\n" : " OFFLINE (retained)\n");
         unsigned int children=0;
         for (unsigned int j=0;j<BLOCK_LIMIT;++j) { struct block_device *p=block_at(j); if (p && p->parent==d) { ++children; text("    "); text(p->name); text("\n"); } }
-        text("GPT partitions: "); number(children); text("\n");
+        text("Partitions: "); number(children); text("\n");
         flags=arch_irq_save(); block_release(d); arch_irq_restore(flags);
     }
 }
 #endif
 void storage_report(void)
 {
+#ifdef SEYRIX_USB_STORAGE_READONLY_DIAGNOSTIC
+    text("USB-only read-only diagnostic build; other storage controllers are disabled.\n");
+    usb_storage_report();
+#else
 #ifdef SEYRIX_STORAGE_IDENTITY
     ahci_identity_report();
 #else
     nvme_report(); ahci_report(); usb_storage_report(); virtio_block_report();
+#endif
 #endif
     for (unsigned int i=0;i<BLOCK_LIMIT;++i) {
         struct block_device *d=block_at(i); if (!d) { continue; }

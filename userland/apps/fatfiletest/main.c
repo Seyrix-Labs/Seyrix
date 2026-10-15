@@ -19,7 +19,9 @@ int main(void)
     CHECK(seek(fd,INT64_MAX,1)==-SEYRIX_ERR_OVERFLOW);
     CHECK(read(fd,(void *)UINT64_C(0xffffffff80000000),1)==-SEYRIX_ERR_FAULT);
     CHECK(write(fd,buffer,1)==-SEYRIX_ERR_ROFS);
-    CHECK(unmount()==-SEYRIX_ERR_BUSY);
+    /* Ordinary child apps do not hold PROCESS_CAP_MOUNT. The syscall must
+     * preserve that boundary instead of reaching the VFS BUSY check. */
+    CHECK(unmount()==-SEYRIX_ERR_ACCESS);
     CHECK(close(fd)==0 && close(fd)==-SEYRIX_ERR_BADF);
     for (unsigned int i=0;i<16;++i) { fd=open("/hello.txt"); CHECK(fd==3 && read(fd,buffer,sizeof(buffer))==28 && close(fd)==0); }
     for (unsigned int i=3;i<SEYRIX_FD_LIMIT;++i) { CHECK(open("/hello.txt")==i); }

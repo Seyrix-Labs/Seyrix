@@ -49,7 +49,7 @@ foreach ($layout in @('Clear','Overlap','Corrupt','Mismatch','Unknown','Signatur
 }
 if (!$NoBootVisibility) {
     $firmware=Get-UefiFirmware
-    $python=if ($env:SEYRIX_PYTHON) {$env:SEYRIX_PYTHON} else {Join-Path $env:USERPROFILE '.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe'}
+    $python=if ($env:SEYRIX_PYTHON) {$env:SEYRIX_PYTHON} else {(Get-Command python.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source}
     foreach ($noCom1 in @($false,$true)) {
         $arguments=@("$stage/tests/boot_checkpoint_qemu.py",'--qemu',(Get-Qemu),'--image',$image,'--code',$firmware.Code,'--vars',$firmware.Vars,'--out',(Join-Path $destination $(if ($noCom1) {'verification-boot-no-com1'} else {'verification-boot-com1'})))
         if ($noCom1) {$arguments+='--no-com1'}

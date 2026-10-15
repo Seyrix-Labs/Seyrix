@@ -1,0 +1,28 @@
+{
+  "date": "2026-10-14",
+  "source": "Current user message; physical hardware execution performed by user previously",
+  "photographs": {
+    "provided": false,
+    "reviewed": false
+  },
+  "machineCapturedPhysicalLogs": {
+    "provided": false,
+    "reviewed": false
+  },
+  "reported": {
+    "PatriotIdentitySerialAhciPort": "PASS",
+    "FLUSH_CACHE_EXT": "PASS",
+    "GPTStructuralClearance": "PASS",
+    "ScratchOwnership": "PENDING",
+    "PhysicalWritesFlushes": "NOT ARMED",
+    "EarlierToshibaIdentityMismatch": "OBSERVED; likely expected safe rejection; event evidence absent"
+  },
+  "interpretation": {
+    "FLUSH_CACHE_EXT": "Preflight code checks IDENTIFY capability and excludes actual flush commands. Reported PASS cannot be promoted to executed physical flush success.",
+    "Toshiba": "Exact Patriot model+serial+geometry+WWN+topology predicates reject Toshiba by design; earlier event itself remains unconfirmed."
+  },
+  "physicalWrite": "NOT RUN BY THIS SESSION",
+  "physicalReadback": "NOT RUN",
+  "physicalPersistence": "NOT RUN",
+  "approval": "NONE; current task blocks execution"
+}

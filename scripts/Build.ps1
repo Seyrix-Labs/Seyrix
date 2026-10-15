@@ -1,8 +1,8 @@
-param([switch]$GraphicsTest, [switch]$NoFramebuffer, [switch]$PhysicalAcceptance, [switch]$PhysicalPartitionPreflight, [switch]$PhysicalBootTrace, [ValidateRange(0,8)][int]$ConsoleVisibility=0, [ValidateRange(0,24)][int]$StartupCheckpoint=0, [ValidateRange(0,20)][int]$DescriptorCheckpoint=0, [switch]$EarlyFramebufferDiagnostic, [ValidateRange(0,11)][int]$BootCheckpoint=11, [switch]$NvmeDiagnostic, [switch]$DisableNvme, [switch]$PanicTest, [switch]$Regression, [switch]$UsbPoll, [switch]$Phase6B1, [switch]$Phase6B2, [switch]$Phase7A, [switch]$PciLegacy, [switch]$PciIrqDeliveryTest,
+param([switch]$Patriot4KActivation, [switch]$Patriot4KActivationVerifier, [switch]$Patriot4KActivationFixture, [switch]$Patriot4KActivationVerifierFixture, [switch]$Patriot4KCandidate, [switch]$Patriot4KVerifier, [switch]$GraphicsTest, [switch]$NoFramebuffer, [switch]$PhysicalAcceptance, [switch]$PhysicalPartitionPreflight, [switch]$PhysicalBootTrace, [ValidateRange(0,8)][int]$ConsoleVisibility=0, [ValidateRange(0,24)][int]$StartupCheckpoint=0, [ValidateRange(0,20)][int]$DescriptorCheckpoint=0, [switch]$EarlyFramebufferDiagnostic, [ValidateRange(0,11)][int]$BootCheckpoint=11, [switch]$NvmeDiagnostic, [switch]$DisableNvme, [switch]$PanicTest, [switch]$Regression, [switch]$UsbPoll, [switch]$Phase6B1, [switch]$Phase6B2, [switch]$Phase7A, [switch]$PciLegacy, [switch]$PciIrqDeliveryTest,
     [ValidateSet('None','Bar','Reset','Cnr','Capability','CommandError','CompletionTimeout')]
     [string]$UsbFault='None',
     [ValidateSet('Default','MSI','INTx')][string]$NvmeIrq='Default',
-    [ValidateSet('Default','MSI','INTx')][string]$AhciIrq='Default',
+    [ValidateSet('Default','MSI','INTx')][string]$AhciIrq='Default', [switch]$UsbStorageReadOnlyDiagnostic,
     [switch]$Phase7C1, [switch]$Phase7C3, [switch]$Phase7D, [switch]$Phase8A, [switch]$Phase8B, [switch]$Phase8C, [ValidateRange(0,3)][int]$Phase8CInterruptionStage=0, [switch]$PhysicalStorageWriteTest, [switch]$PhysicalStorageIdentity, [switch]$PhysicalAuthorizationDiagnostic,
     [string]$PhysicalStorageWriteTarget='', [string]$PhysicalStorageWriteConfirmation='',
     [string]$PhysicalStorageWriteSerial='', [string]$PhysicalStorageWriteWwn='',
@@ -10,11 +10,33 @@ param([switch]$GraphicsTest, [switch]$NoFramebuffer, [switch]$PhysicalAcceptance
     [ValidateSet('Normal', 'Divide', 'InvalidOpcode', 'PageFault', 'Guard', 'MissingResponse', 'MalformedResponse', 'Memory', 'StackOverflow', 'WriteProtect', 'NoExecute', 'Timer', 'Unrouted')]
     [string]$Test = 'Normal')
 . "$PSScriptRoot/Common.ps1"
+$runWriter=$Patriot4KActivation -or $Patriot4KActivationFixture
+$runVerifier=$Patriot4KActivationVerifier -or $Patriot4KActivationVerifierFixture
+$runFixture=$Patriot4KActivationFixture -or $Patriot4KActivationVerifierFixture
+$profileSerial=if ($runFixture) {'QEMU4K-ACTIVATION-01'} else {'7FEF070A0C0800285881'}
+if ($runWriter -or $runVerifier) {
+    if (@($Patriot4KActivation,$Patriot4KActivationVerifier,$Patriot4KActivationFixture,$Patriot4KActivationVerifierFixture | Where-Object { $_ }).Count -ne 1 -or $Patriot4KCandidate -or $Patriot4KVerifier) { throw 'Choose one isolated run-bound profile; no mode overrides.' }
+    if ($runWriter) { $Patriot4KCandidate=[switch]::new($true) } else { $Patriot4KVerifier=[switch]::new($true) }
+}
+if ($Patriot4KCandidate -or $Patriot4KVerifier) {
+    if ($Patriot4KCandidate -and $Patriot4KVerifier) { throw 'Choose one 4KiB mode.' }
+    if ($PhysicalAcceptance -or $PhysicalStorageIdentity -or $PhysicalAuthorizationDiagnostic -or $PhysicalPartitionPreflight -or $PhysicalStorageWriteTest -or $PhysicalStorageWriteSerial -or $PhysicalStorageWriteWwn -or $PhysicalStorageWriteController -or $PhysicalStorageWritePort -ne -1) { throw '4KiB mode uses only the compiled profile; overrides forbidden.' }
+    if ($Patriot4KCandidate) { $PhysicalAcceptance=[switch]::new($true) }
+    else {
+        $PhysicalAuthorizationDiagnostic=[switch]::new($true)
+        $PhysicalPartitionPreflight=[switch]::new($true)
+        $PhysicalStorageWriteSerial=$profileSerial
+        $PhysicalStorageWriteWwn='absent'
+        $PhysicalStorageWriteController='0000:02:00.1'
+        $PhysicalStorageWritePort=4
+    }
+}
 if ($GraphicsTest -and ($Regression -or $PhysicalAcceptance -or $PhysicalAuthorizationDiagnostic -or $PhysicalStorageWriteTest -or $PhysicalStorageIdentity -or $PhysicalPartitionPreflight -or $Phase8A -or $Phase8B -or $Phase8C -or $NoFramebuffer -or $Test -ne 'Normal')) { throw 'GraphicsTest requires an isolated framebuffer QEMU fixture.' }
 if ($Phase8CInterruptionStage -and !$Phase8C) { throw 'Interruption fixture requires Phase8C.' }
 if (($Phase8C -and ($Phase8A -or $Phase8B)) -or ($Phase8B -and $Phase8A)) { throw 'Select one SXFS format version.' }
 if ($Phase8B -or $Phase8C) { $Phase8A=[switch]::new($true) }
 if ($Phase8A -and ($PhysicalAcceptance -or $PhysicalStorageIdentity -or $PhysicalStorageWriteTest -or $PhysicalAuthorizationDiagnostic -or $PhysicalPartitionPreflight -or $Phase7D -or $Regression -or $Phase7A -or $Phase7C1 -or $Phase7C3 -or $Phase6B1 -or $Phase6B2 -or $Test -ne 'Normal')) { throw 'Phase8A requires an isolated virtual-filesystem build; physical and other test modes are forbidden.' }
+if ($UsbStorageReadOnlyDiagnostic -and ($PhysicalAcceptance -or $PhysicalStorageIdentity -or $PhysicalStorageWriteTest -or $PhysicalAuthorizationDiagnostic -or $PhysicalPartitionPreflight -or $PhysicalBootTrace -or $EarlyFramebufferDiagnostic -or $NoFramebuffer -or $StartupCheckpoint -or $DescriptorCheckpoint -or $ConsoleVisibility -or $Phase7D -or $Regression -or $Phase7A -or $Phase7C1 -or $Phase7C3 -or $Phase8A -or $Phase8B -or $Phase8C -or $Phase6B1 -or $Phase6B2 -or $GraphicsTest -or $PanicTest -or $UsbPoll -or $UsbFault -ne 'None' -or $NvmeDiagnostic -or $DisableNvme -or $PciLegacy -or $PciIrqDeliveryTest -or $NvmeIrq -ne 'Default' -or $AhciIrq -ne 'Default' -or $BootCheckpoint -ne 0 -or $Test -ne 'Normal')) { throw 'USB storage read-only diagnostic requires an isolated normal boot with no physical authorization or test mode.' }
 $temporaryBuild = Join-Path $script:Build '.tmp/build'
 if (Test-Path -LiteralPath $temporaryBuild) { Remove-Item -LiteralPath $temporaryBuild -Recurse -Force }
 New-Item -ItemType Directory -Path $temporaryBuild -Force | Out-Null
@@ -22,7 +44,7 @@ if ($PhysicalAcceptance) {
     if ($PhysicalStorageWriteTest -or $PhysicalStorageIdentity -or $PhysicalAuthorizationDiagnostic -or $PhysicalPartitionPreflight -or $PhysicalStorageWriteConfirmation -or $PhysicalStorageWriteTarget -or $PhysicalStorageWriteSerial -or $PhysicalStorageWriteWwn -or $PhysicalStorageWriteController -or $PhysicalStorageWritePort -ne -1) { throw 'Acceptance uses only the compiled fixed profile; no overrides or legacy modes.' }
     $PhysicalAuthorizationDiagnostic=[switch]::new($true)
     $PhysicalPartitionPreflight=[switch]::new($true)
-    $PhysicalStorageWriteSerial='7FEF070A0C0800285881'
+    $PhysicalStorageWriteSerial=$profileSerial
     $PhysicalStorageWriteWwn='absent'
     $PhysicalStorageWriteController='0000:02:00.1'
     $PhysicalStorageWritePort=4
@@ -31,7 +53,7 @@ if ($PhysicalPartitionPreflight -and !$PhysicalAuthorizationDiagnostic) { throw 
 if ($PhysicalBootTrace -and !$PhysicalAuthorizationDiagnostic) { throw "PhysicalBootTrace requires read-only authorization diagnostic." }
 if ($PhysicalAuthorizationDiagnostic) {
     if ($PhysicalStorageWriteTest -or $PhysicalStorageIdentity -or $PhysicalStorageWriteConfirmation -or
-        $PhysicalStorageWriteTarget -or $PhysicalStorageWriteSerial -cne '7FEF070A0C0800285881' -or
+        $PhysicalStorageWriteTarget -or $PhysicalStorageWriteSerial -cne $profileSerial -or
         $PhysicalStorageWriteWwn -cne 'absent' -or $PhysicalStorageWriteController -cne '0000:02:00.1' -or $PhysicalStorageWritePort -ne 4) {
         throw 'Authorization diagnostic requires the exact real Patriot identity/topology and excludes destructive mode/confirmation.'
     }
@@ -80,10 +102,11 @@ $sources += @('kernel/drivers/graphics.c','kernel/drivers/framebuffer.c','kernel
 $sources += @('kernel/arch/x86_64/lapic.c','kernel/arch/x86_64/pci.c','kernel/drivers/pci.c','kernel/drivers/pci_irq.c','kernel/drivers/pci_mapping.c','kernel/drivers/phase6b2_test.c','kernel/drivers/usb/usb.c','kernel/drivers/usb/xhci_irq.c','kernel/drivers/usb/xhci.c','kernel/drivers/usb/xhci_ring.c','kernel/drivers/usb/xhci_device.c','kernel/drivers/usb/hid_keyboard.c')
 $sources += @('kernel/firmware/acpi.c','kernel/firmware/acpi_boot.c','kernel/firmware/acpi_routing.c','kernel/firmware/power.c','kernel/firmware/power_sync.c','kernel/drivers/pci_routing.c')
 $sources += @('kernel/arch/x86_64/ioapic.c','kernel/arch/x86_64/physical.c','kernel/interrupts/ioapic_model.c','kernel/interrupts/phase6b1_test.c')
-$sources += @('kernel/memory/dma.c','kernel/drivers/block.c','kernel/drivers/gpt.c','kernel/drivers/nvme_model.c','kernel/drivers/nvme.c','kernel/drivers/storage_test.c')
+$sources += @('kernel/memory/dma.c','kernel/drivers/block.c','kernel/drivers/gpt.c','kernel/drivers/mbr.c','kernel/drivers/nvme_model.c','kernel/drivers/nvme.c','kernel/drivers/storage_test.c')
 $sources += @('kernel/drivers/ahci_model.c','kernel/drivers/ahci.c','kernel/drivers/storage.c')
 $sources += @('kernel/drivers/usb/usb_storage.c','kernel/drivers/virtio_block_model.c','kernel/drivers/virtio_block.c')
-if ($PhysicalAcceptance) { $sources += 'kernel/drivers/physical_acceptance.c' }
+if ($PhysicalAcceptance -or $Patriot4KVerifier) { $sources += 'kernel/drivers/physical_acceptance.c' }
+if ($runWriter -or $runVerifier) { $sources += 'kernel/drivers/physical_run.c' }
 if ($PhysicalStorageIdentity) {
     $sources = @($sources | Where-Object { ($_ -notlike 'kernel/drivers/usb/*' -or ($PhysicalAuthorizationDiagnostic -and $_ -ne 'kernel/drivers/usb/usb_storage.c')) -and $_ -notin @('kernel/drivers/nvme.c','kernel/drivers/nvme_model.c','kernel/drivers/virtio_block.c','kernel/drivers/virtio_block_model.c','kernel/drivers/storage_test.c') })
 }
@@ -101,8 +124,14 @@ foreach ($source in $sources) {
     if ($PanicTest) { $arguments += '-DSEYRIX_TEST_PANIC=1' }
     $arguments += "-DSEYRIX_TEST_MODE=$testMode"
     if ($PhysicalAcceptance) { $arguments += '-DSEYRIX_PHYSICAL_ACCEPTANCE=1' }
+    if ($Patriot4KCandidate) { $arguments += '-DSEYRIX_PATRIOT_4K=1' }
+    if ($runWriter) { $arguments += '-DSEYRIX_4K_RUNBOUND=1' }
+    if ($runVerifier) { $arguments += '-DSEYRIX_4K_RUNBOUND_VERIFY=1' }
+    if ($runFixture) { $arguments += '-DSEYRIX_4K_FIXTURE=1' }
+    if ($Patriot4KVerifier) { $arguments += '-DSEYRIX_PATRIOT_4K_VERIFY=1' }
     if ($Phase7D) { $arguments += "-DSEYRIX_PHASE7D=1" }
     if ($Phase8A) { $arguments += '-DSEYRIX_PHASE8A=1' }
+    if ($UsbStorageReadOnlyDiagnostic) { $arguments += '-DSEYRIX_USB_STORAGE_READONLY_DIAGNOSTIC=1' }
     if ($Phase8B) { $arguments += '-DSEYRIX_PHASE8B=1' }
     if ($Phase8C) { $arguments += '-DSEYRIX_PHASE8C=1' }
     if ($Phase8CInterruptionStage) { $arguments += "-DSEYRIX_PHASE8C_INTERRUPT=$Phase8CInterruptionStage" }

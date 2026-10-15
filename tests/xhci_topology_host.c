@@ -288,11 +288,14 @@ __declspec(dllexport) int validate_xhci_storage(void)
         d->report_trb=0; d->speed=1;
         d->storage_interface=(struct usb_storage_interface){.configuration=1,.in=0x81,.out=2,.in_packet=64,.out_packet=64};
         storage_mock=true;
-        CHECK(configure_storage(d) && d->block && !d->block->writable && !d->block->flushable && d->bot.blocks==100 && d->bot.sector==512);
+        CHECK(configure_storage(d) && d->block && !d->block->writable && !d->block->flushable && !d->block->write && !d->block->flush && d->bot.blocks==100 && d->bot.sector==512);
         CHECK(allocated==48 && ((d->output[3*8+1]>>3)&7)==6 && ((d->output[4*8+1]>>3)&7)==2);
         CHECK(d->output[3*8+4]==4096 && d->output[4*8+4]==4096);
         struct block_device *root=d->block;
-        struct block_device *partition=block_partition(root,"fixture-part",1,98); CHECK(partition);
+        struct block_device *partition=block_partition(root,"fixture-part",1,98); CHECK(partition && !partition->writable && !partition->flushable && !partition->write && !partition->flush);
+        uint8_t denied[512]={0}; unsigned int read_only_calls=bulk_calls;
+        CHECK(block_write(root,0,1,denied,512)==BLOCK_UNSUPPORTED && block_flush(root)==BLOCK_UNSUPPORTED);
+        CHECK(block_write(partition,0,1,denied,512)==BLOCK_UNSUPPORTED && block_flush(partition)==BLOCK_UNSUPPORTED && bulk_calls==read_only_calls);
         if (!mode) { fixture.ports=2; attach(&fixture,0,2,1,1); concurrent_keyboard=&fixture.devices[1]; }
         uint8_t read[8193];
         CHECK(block_read(root,0,16,read+1,8192)==BLOCK_OK);
@@ -311,7 +314,7 @@ __declspec(dllexport) int validate_xhci_storage(void)
         } else if (mode==1) {
             CHECK(block_retain(root)); detach(d); CHECK(d->occupied); block_release(root); detach(d); CHECK(!d->occupied && !block_at(0));
         } else if (mode==2) {
-            bulk_disconnect=true; CHECK(block_read(root,0,1,read+1,512)==BLOCK_IO && !d->bot.online && !fixture.storage_busy);
+            bulk_disconnect=true; CHECK(block_read(root,0,1,read+1,512)==BLOCK_OFFLINE && !d->bot.online && !fixture.storage_busy);
             bulk_disconnect=false; detach(d); CHECK(!d->occupied && !block_at(0));
         } else if (mode==3) {
             bulk_timeout=true; CHECK(block_read(root,0,1,read+1,512)==BLOCK_TIMEOUT && fixture.failed && !fixture.storage_busy);
@@ -342,7 +345,8 @@ __declspec(dllexport) int validate_xhci_storage(void)
     uint8_t hub_read[512]; hub->hub_pending=true;
     CHECK(block_read(d->block,0,1,hub_read,512)==BLOCK_OK && d->bot.online); hub->hub_pending=false;
     d->suppressed=true; unsigned int saved_bulk=bulk_calls;
-    CHECK(block_read(d->block,0,1,hub_read,512)==BLOCK_IO && bulk_calls==saved_bulk); d->suppressed=false;
+    CHECK(block_read(d->block,0,1,hub_read,512)==BLOCK_BUSY && bulk_calls==saved_bulk); d->suppressed=false;
+    hub->suppressed=true; CHECK(block_read(d->block,0,1,hub_read,512)==BLOCK_BUSY && bulk_calls==saved_bulk); hub->suppressed=false;
     struct block_device *p=block_partition(d->block,"retained-hub-child",1,98); CHECK(p && block_retain(p));
     detach(hub); CHECK(hub->occupied && hub->slot && !hub->active && d->occupied && d->storage_retired && d->parent==hub);
     block_release(p); detach(hub); CHECK(!occupied_count() && allocated==48 && !block_at(0));

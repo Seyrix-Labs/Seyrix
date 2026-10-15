@@ -1,0 +1,1 @@
+PASS: actual acceptance AHCI fresh IDENTIFY, serial/controller/port/WWN/geometry/offline/duplicate/handle/GPT/signature/link rejection, disarmed/out-of-scratch submission, write/flush completion and IRQ timeout unknown/no-retry.

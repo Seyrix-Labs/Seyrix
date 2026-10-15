@@ -1,0 +1,4 @@
+PASS: candidate clear
+PASS: candidate model
+PASS: candidate duplicate
+PASS: virtual refusal/read-only verification only; physical writes NOT RUN

@@ -5,6 +5,7 @@ static uint32_t le32(const uint8_t *p) { return p[0]|(uint32_t)p[1]<<8|(uint32_t
 static void putle(uint8_t *p,uint32_t v) { for (unsigned int i=0;i<4;++i) { p[i]=(uint8_t)v; v>>=8; } }
 static uint64_t be(const uint8_t *p,unsigned int n) { uint64_t v=0; while (n--) { v=(v<<8)|*p++; } return v; }
 static void putbe(uint8_t *p,uint64_t v,unsigned int n) { while (n) { p[--n]=(uint8_t)v; v>>=8; } }
+static bool zero(const uint8_t *p,unsigned int n) { for (unsigned int i=0;i<n;++i) { if (p[i]) { return false; } } return true; }
 bool usb_storage_configuration(const uint8_t *d,size_t n,struct usb_storage_interface *out)
 {
     /* Reuse the common structural validator, including interface/alternate
@@ -48,18 +49,13 @@ static bool command_allowed(const uint8_t *c,unsigned int n,uint32_t bytes)
 {
     if (!c || !n || n>16) { return false; }
     switch (c[0]) {
-    case 0: return n==6 && !bytes;
-    case 0x12: return n==6 && bytes==36 && c[4]==36 && !c[1];
-    case 3: return n==6 && bytes==18 && c[4]==18 && !c[1];
-    case 0x25: return n==10 && bytes==8;
-    case 0x9e: return n==16 && c[1]==0x10 && bytes==32 && be(c+10,4)==32;
-    case 0x1a: return n==6 && bytes==4 && c[4]==4 && c[2]==0x3f;
-    case 0xa3: return n==12 && c[1]==0x0c && c[2]==1 && c[3]==0x35 && bytes==4 && be(c+6,4)==4;
-    case 0x35: return n==10 && !bytes && !c[1];
-    case 0x2a:
-    case 0x28: return n==10 && bytes && be(c+7,2);
-    case 0x8a:
-    case 0x88: return n==16 && bytes && be(c+10,4);
+    case 0: return n==6 && !bytes && zero(c+1,5);
+    case 0x12: return n==6 && bytes==36 && c[1]==0 && c[2]==0 && c[3]==0 && c[4]==36 && c[5]==0;
+    case 3: return n==6 && bytes==18 && c[1]==0 && c[2]==0 && c[3]==0 && c[4]==18 && c[5]==0;
+    case 0x25: return n==10 && bytes==8 && zero(c+1,9);
+    case 0x9e: return n==16 && c[1]==0x10 && zero(c+2,8) && be(c+10,4)==32 && c[14]==0 && c[15]==0 && bytes==32;
+    case 0x28: return n==10 && c[1]==0 && be(c+7,2) && c[6]==0 && c[9]==0 && bytes;
+    case 0x88: return n==16 && c[1]==0 && be(c+10,4) && c[14]==0 && c[15]==0 && bytes;
     default: return false;
     }
 }
@@ -67,7 +63,7 @@ bool usb_cbw(uint8_t out[31],uint32_t tag,const uint8_t *c,unsigned int n,uint32
 {
     if (!out || !tag || !command_allowed(c,n,bytes)) { return false; }
     memset(out,0,31); putle(out,UINT32_C(0x43425355)); putle(out+4,tag); putle(out+8,bytes);
-    out[12]=bytes && c[0]!=0x2a && c[0]!=0x8a ? 0x80 : 0; out[14]=(uint8_t)n; memcpy(out+15,c,n); return true;
+    out[12]=bytes ? 0x80 : 0; out[14]=(uint8_t)n; memcpy(out+15,c,n); return true;
 }
 enum usb_scsi_result usb_csw(const uint8_t *d,size_t n,uint32_t tag,uint32_t bytes,uint32_t actual)
 {
@@ -117,7 +113,7 @@ enum usb_scsi_result usb_bot_command(struct usb_bot *b,const uint8_t *c,unsigned
 {
     uint8_t cbw[31],csw[13]; size_t actual=0, received=0;
     if (!b || !b->online) { return USB_SCSI_GONE; }
-    if (c && n && (((c[0]==0x28 || c[0]==0x2a) && n==10) || ((c[0]==0x88 || c[0]==0x8a) && n==16))) {
+    if (c && n && ((c[0]==0x28 && n==10) || (c[0]==0x88 && n==16))) {
         uint64_t count=be(c+(n==10 ? 7 : 10),n==10 ? 2 : 4);
         uint64_t lba=be(c+2,n==10 ? 4 : 8);
         if (!b->sector || !count || count>UINT32_MAX/b->sector || length!=count*b->sector ||
@@ -128,9 +124,8 @@ enum usb_scsi_result usb_bot_command(struct usb_bot *b,const uint8_t *c,unsigned
     enum usb_bulk_result r=b->bulk(b->context,false,cbw,31,&actual);
     if (r!=USB_BULK_OK || actual!=31) { return transport_error(b,r); }
     if (length) {
-        bool input=c[0]!=0x2a && c[0]!=0x8a;
-        r=b->bulk(b->context,input,data,length,&received);
-        if (r==USB_BULK_STALL) { if (!b->clear(b->context,input)) { return transport_error(b,r); } }
+        r=b->bulk(b->context,true,data,length,&received);
+        if (r==USB_BULK_STALL) { if (!b->clear(b->context,true)) { return transport_error(b,r); } }
         else if (r!=USB_BULK_OK) { return transport_error(b,r); }
         if (received>length) { return transport_error(b,USB_BULK_IO); }
     }
@@ -150,20 +145,21 @@ enum usb_scsi_result usb_scsi_command(struct usb_bot *b,const uint8_t *c,unsigne
     }
     return r;
 }
-enum block_result usb_scsi_sync_cache(struct usb_bot *b)
+static void inquiry_text(char *out,size_t capacity,const uint8_t *source,size_t length)
 {
-    uint8_t command[10]={0x35}; enum usb_scsi_result r=usb_scsi_command(b,command,10,0,0);
-    if(r==USB_SCSI_OK)return BLOCK_OK;
-    if(r==USB_SCSI_FAILED&&b->sense.key==5&&(b->sense.asc==0x20||b->sense.asc==0x24))return BLOCK_UNSUPPORTED;
-    if(r==USB_SCSI_TIMEOUT)return BLOCK_TIMEOUT;
-    if(r==USB_SCSI_GONE)return BLOCK_OFFLINE;
-    return r==USB_SCSI_FAILED?BLOCK_IO:BLOCK_WRITE_UNKNOWN;
+    size_t n=length<capacity-1?length:capacity-1;
+    while (n && source[n-1]==' ') { --n; }
+    for (size_t i=0;i<n;++i) { uint8_t c=source[i]; out[i]=(char)(c>=32 && c<=126 ? c : '?'); }
+    out[n]=0;
 }
 bool usb_scsi_discover(struct usb_bot *b)
 {
     uint8_t data[36],inquiry[6]={0x12,0,0,0,36,0},tur[6]={0};
     if (usb_scsi_command(b,inquiry,6,data,36)!=USB_SCSI_OK || data[0]!=0 || data[4]<31 || (data[1]&0x7f)) { return false; }
     b->removable=(data[1]&128)!=0;
+    inquiry_text(b->vendor,sizeof(b->vendor),data+8,8);
+    inquiry_text(b->product,sizeof(b->product),data+16,16);
+    inquiry_text(b->revision,sizeof(b->revision),data+32,4);
     bool ready=false;
     for (unsigned int attempt=0;attempt<20;++attempt) {
         enum usb_scsi_result r=usb_scsi_command(b,tur,6,0,0);
@@ -172,18 +168,6 @@ bool usb_scsi_discover(struct usb_bot *b)
         if (attempt<19 && b->delay) { b->delay(b->context); }
     }
     if (!ready) { return false; }
-    uint8_t mode[6]={0x1a,0,0x3f,0,4,0};
-    b->writable=usb_scsi_command(b,mode,6,data,4)==USB_SCSI_OK && data[0]>=3 && !(data[2]&0x80);
-    uint8_t supported[12]={0xa3,0x0c,1,0x35,0,0,0,0,0,4,0,0};
-    b->flushable=usb_scsi_command(b,supported,12,data,4)==USB_SCSI_OK && ((data[1]&7)==3 || (data[1]&7)==5) && be(data+2,2)==10;
-    /* Older SBC devices may lack REPORT SUPPORTED OPERATION CODES. A
-     * successful non-data, non-IMMED synchronization proves support. This
-     * probe is never sent to a write-protected/unknown-protection device. */
-#ifndef SEYRIX_PHYSICAL_WRITE
-    if (b->writable && !b->flushable && b->online) {
-        b->flushable=usb_scsi_sync_cache(b)==BLOCK_OK;
-    }
-#endif
     uint8_t capacity[10]={0x25};
     if (usb_scsi_command(b,capacity,10,data,8)!=USB_SCSI_OK) { return false; }
     if (be(data,4)==UINT32_MAX) {

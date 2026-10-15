@@ -44,7 +44,10 @@ EXPORT int64_t fs_read(unsigned int fd,uint64_t at,void *buffer,size_t length) {
 EXPORT int64_t fs_seek(unsigned int fd,int64_t at,unsigned int whence) { return fd<VFS_FILES ? vfs_seek(handles[fd],at,whence) : -SEYRIX_ERR_BADF; }
 EXPORT int fs_enum(unsigned int fd,uint64_t at,struct seyrix_dirent *out) { if (fd>=VFS_FILES || !handles[fd]) { return -SEYRIX_ERR_BADF; } handles[fd]->offset=at; return vfs_readdir(handles[fd],out); }
 EXPORT int fs_close(unsigned int fd) { if (fd>=VFS_FILES || !handles[fd]) { return -1; } vfs_close(handles[fd]); handles[fd]=0; return 0; }
-EXPORT int fs_unmount(void) { return vfs_unmount(); }
+/* The host harness calls the kernel VFS API directly, representing an
+ * authorized kernel context that has already passed the syscall capability
+ * gate. This keeps the BUSY assertion independent of process permissions. */
+EXPORT int fs_vfs_unmount(void) { return vfs_unmount(); }
 EXPORT int fs_pinned(void) { return !block_unregister(device); }
 EXPORT void fs_fail_reads(int fail) { fail_reads=fail!=0; }
 EXPORT uint64_t fs_reads(void) { return reads; }

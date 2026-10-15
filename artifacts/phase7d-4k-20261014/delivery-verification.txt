@@ -1,0 +1,3 @@
+PASS: all 734 bundled file hashes verified.
+PASS: complete patch applies to a fresh actual checkout with repository line-ending attributes.
+Physical writes/readback/persistence NOT RUN; no merge.

@@ -236,6 +236,7 @@ static _Noreturn void phase1_on_stack(void)
     for (;;) { arch_idle_wait(); }
 #endif
 #endif
+#ifndef SEYRIX_USB_STORAGE_READONLY_DIAGNOSTIC
     boot_checkpoint(BOOT_NVME,BOOT_ENTER);
     nvme_init();
     boot_checkpoint(BOOT_NVME,BOOT_DONE);
@@ -246,6 +247,9 @@ static _Noreturn void phase1_on_stack(void)
     boot_checkpoint(BOOT_VIRTIO,BOOT_ENTER);
     virtio_block_init();
     boot_checkpoint(BOOT_VIRTIO,BOOT_DONE);
+#else
+    log_text("USB-only read-only diagnostic: NVMe, AHCI and VirtIO block initialization disabled.\n");
+#endif
     boot_checkpoint(BOOT_VFS,BOOT_ENTER);
     if (!initramfs_mount(boot_initramfs.address,(size_t)boot_initramfs.size)) { kernel_panic("Initramfs mount"); }
     boot_checkpoint(BOOT_VFS,BOOT_DONE);

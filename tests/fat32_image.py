@@ -13,7 +13,9 @@ def fnv(data):
         h = ((h ^ b) * 1099511628211) & ((1 << 64) - 1)
     return f'{h:016x}'
 
-def fixture(path, sector=512, fault='none', gpt=False, spc=1):
+def fixture(path, sector=512, fault='none', gpt=False, spc=1, mbr=False):
+    if gpt and mbr:
+        raise ValueError('Choose GPT or MBR, not both.')
     clusters = 65530
     reserved = 32
     fatsz = ((clusters + 2) * 4 + sector - 1) // sector
@@ -21,7 +23,7 @@ def fixture(path, sector=512, fault='none', gpt=False, spc=1):
     data = reserved + fats * fatsz
     total = data + clusters * spc
     cluster_bytes = sector * spc
-    base = 64 if gpt else 0
+    base = 64 if gpt or mbr else 0
     blocks = base + total + (64 if gpt else 0)
     boot = bytearray(sector)
     boot[:3] = b'\xeb\x58\x90'
@@ -120,13 +122,19 @@ def fixture(path, sector=512, fault='none', gpt=False, spc=1):
             struct.pack_into('<B3sB3sII', mbr, 446, 0, bytes(3), 0xee, bytes(3), 1, blocks - 1)
             put(0, mbr); put(1, header(1, blocks - 1, 2)); put(2, entries_gpt)
             put(blocks - arr - 1, entries_gpt); put(blocks - 1, header(blocks - 1, 1, blocks - arr - 1))
+        elif mbr:
+            mbr_sector = bytearray(sector)
+            struct.pack_into('<B3sB3sII', mbr_sector, 446, 0, bytes(3), 0x0c, bytes(3),
+                             base * (sector // 512), total * (sector // 512))
+            mbr_sector[510:512] = b'\x55\xaa'
+            put(0, mbr_sector)
         if fault == 'truncated': f.truncate((total - 1) * sector)
     manifest = {name: {'size':len(b), 'sha256':hashlib.sha256(b).hexdigest(), 'fnv1a64':fnv(b)} for name,b in files.items()}
     path.with_suffix('.json').write_text(json.dumps(manifest, indent=2))
     return path, files
 
 if __name__ == '__main__':
-    p = argparse.ArgumentParser(); p.add_argument('path'); p.add_argument('--sector', type=int, default=512); p.add_argument('--gpt', action='store_true'); p.add_argument('--fault', default='none'); p.add_argument('--inject', action='store_true')
+    p = argparse.ArgumentParser(); p.add_argument('path'); p.add_argument('--sector', type=int, default=512); p.add_argument('--gpt', action='store_true'); p.add_argument('--mbr', action='store_true'); p.add_argument('--fault', default='none'); p.add_argument('--inject', action='store_true')
     a = p.parse_args()
     if a.inject:
         assert a.gpt and a.fault in ('root-loop','premature')
@@ -139,4 +147,4 @@ if __name__ == '__main__':
             f.seek((64 + reserved) * a.sector + (2 if a.fault == 'root-loop' else 7) * 4)
             f.write(struct.pack('<I', 2 if a.fault == 'root-loop' else 0x0fffffff))
     else:
-        fixture(a.path, a.sector, a.fault, a.gpt)
+        fixture(a.path, a.sector, a.fault, a.gpt, mbr=a.mbr)

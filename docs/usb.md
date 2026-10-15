@@ -47,7 +47,9 @@ setting indices below 32 for descriptor validation. SuperSpeed hubs/HID,
 other host controller types, generic HID, UAS and unrelated Phase 6
 subsystems remain unsupported. USB mouse remains deferred until desktop/windowing.
 
-Phase7C.2 adds read-only BOT/SCSI storage on USB2 and direct SuperSpeed roots.
-The existing block/GPT/VFS/FAT32 path publishes `usb0` and `usb0p1`; multiple
-disks coexist with keyboards. See [USB storage report](phase7c2-usb-storage-report.md)
-for descriptor validation, DMA, recovery, LUN zero and offline mount ownership.
+Phase7C.2 introduced BOT/SCSI storage on USB2 and direct SuperSpeed roots.
+Phase8A removes its writable/flushable SCSI path and adds read-only MBR fallback.
+The current implementation and safety boundaries are in the
+[Phase 8A read-only report](phase8a-usb-mass-storage-readonly.md); the earlier
+[Phase 7C.2 report](phase7c2-usb-storage-report.md) records the original
+implementation and QEMU matrix.

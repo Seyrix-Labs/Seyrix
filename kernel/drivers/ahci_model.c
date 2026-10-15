@@ -58,6 +58,10 @@ bool ahci_build(struct ahci_header *h,struct ahci_table *t,uint64_t table,uint64
     if (opcode!=0xec) { return false; }
 #endif
 #endif
+#ifdef SEYRIX_PATRIOT_4K
+    /* Independent command construction fence, beyond block and submission. */
+    if (opcode==0x35 && (lba!=UINT64_C(468861000) || sectors!=8 || bytes!=4096)) { return false; }
+#endif
     if (!h || !t || !table || (table&127) || !data || (data&1) || (!bytes && opcode!=0xea) || bytes>AHCI_TRANSFER || (bytes&1) ||
         table>UINT64_MAX-sizeof(*t) || (bytes && data>UINT64_MAX-(bytes-1)) ||
         (!wide && (table+sizeof(*t)-1>UINT32_MAX || data+bytes-1>UINT32_MAX))) { return false; }

@@ -10,6 +10,7 @@ class Entry(C.Structure):
     _fields_ = [('size',C.c_uint64),('type',C.c_uint32),('reserved',C.c_uint32),('name',C.c_char*128)]
 lib.fs_attach.argtypes = [C.c_void_p,C.c_uint64,C.c_uint32]
 lib.fs_open.argtypes = [C.c_char_p,C.c_int]
+lib.fs_vfs_unmount.restype = C.c_int
 lib.fs_read.argtypes = [C.c_uint,C.c_uint64,C.c_void_p,C.c_size_t]; lib.fs_read.restype = C.c_int64
 lib.fs_seek.argtypes = [C.c_uint,C.c_int64,C.c_uint]; lib.fs_seek.restype = C.c_int64
 lib.fs_enum.argtypes = [C.c_uint,C.c_uint64,C.POINTER(Entry)]
@@ -36,7 +37,7 @@ for sector, spc in ((512,1),(4096,1),(512,2),(4096,2)):
                     else:
                         for name, expected in files.items():
                             fd = lib.fs_open(name.encode(),0); assert fd >= 0, (sector,fault,name,fd)
-                            assert lib.fs_unmount() == -16
+                            assert lib.fs_vfs_unmount() == -16, (sector,fault,name,'authorized VFS unmount must report BUSY')
                             assert lib.fs_seek(fd,0,2) == len(expected)
                             assert lib.fs_seek(fd,-len(expected)-1,2) == -22
                             observed = bytearray()
@@ -80,3 +81,4 @@ for sector, spc in ((512,1),(4096,1),(512,2),(4096,2)):
             finally:
                 del array
 print('PASS: production VFS/FAT32 contents verified with independent SHA256, offsets, EOF, fragmented chains, directory boundaries, handle exhaustion and mount recovery.')
+print('PASS: authorized kernel VFS calls return BUSY while a FAT32 handle is open; the unprivileged fatfiletest asserts ACCESS at the syscall boundary.')

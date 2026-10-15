@@ -40,7 +40,7 @@ static void worker(void *arg)
         if (graphics_active()) { continue; }
         int event=(int8_t)c;
         if (event<0 && event>=-(int)CONSOLE_END) { framebuffer_console_navigate((enum console_navigation)-event); }
-#if !defined(SEYRIX_AUTH_DIAGNOSTIC) || defined(SEYRIX_PHYSICAL_ACCEPTANCE)
+#if !defined(SEYRIX_AUTH_DIAGNOSTIC) || defined(SEYRIX_PHYSICAL_ACCEPTANCE) || defined(SEYRIX_4K_RUNBOUND_VERIFY)
         else { tty_key(c); }
 #endif
 #ifndef SEYRIX_STORAGE_IDENTITY
@@ -64,6 +64,6 @@ void keyboard_init(void)
     arch_irq_restore(flags);
 }
 unsigned int keyboard_dropped(void) { return dropped; }
-#if defined(SEYRIX_PHYSICAL_WRITE) || defined(SEYRIX_PHYSICAL_ACCEPTANCE)
+#if defined(SEYRIX_PHYSICAL_WRITE) || defined(SEYRIX_PHYSICAL_ACCEPTANCE) || defined(SEYRIX_4K_RUNBOUND_VERIFY)
 void keyboard_discard_input(void) { irq_state f=arch_irq_save(); head=tail=used=0; arch_irq_restore(f); }
 #endif
