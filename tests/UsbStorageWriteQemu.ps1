@@ -98,7 +98,7 @@ function Start-ExperimentQemu([string]$iso,[string]$manifestPath,[string]$caseNa
         if ($manifest.scenario -in @('success','readonly','decoy-target','first-valid-lba','last-valid-lba')) {
             $null=Await-Serial $serialLog $manifest.confirmation $process 60
             Send-Confirmation $writer $reader $manifest.confirmation
-            if ($manifest.scenario -eq 'readonly') { $caseResult='WRITE_OUTCOME_UNKNOWN: WRITE transport/CSW ambiguous' }
+            if ($manifest.scenario -eq 'readonly') { $caseResult='WRITE_OUTCOME_UNKNOWN:' }
             else { $caseResult='USB_WRITE_PASS: exact pattern readback verified' }
         } elseif ($manifest.scenario -eq 'missing-target' -or $manifest.scenario -eq 'duplicate-target') {
             $caseResult='USB experimental target selection rejected'

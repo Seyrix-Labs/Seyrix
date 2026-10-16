@@ -11,6 +11,9 @@
 #include <seyrix/mbr.h>
 #include <seyrix/memory.h>
 #include <seyrix/tty.h>
+#ifdef SEYRIX_USB_STORAGE_FAULT_INJECTION
+#include <seyrix/arch.h>
+#endif
 #ifdef SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL
 #include <usb_storage_write_config.h>
 #endif
@@ -427,6 +430,42 @@ static bool storage_connected(struct xhci_device *d)
     }
     return true;
 }
+#ifdef SEYRIX_USB_STORAGE_FAULT_INJECTION
+static bool storage_fault_gate(void *context,unsigned int raw_point)
+{
+    struct xhci_device *d=context;
+    enum usb_storage_experiment_fault_point point=(enum usb_storage_experiment_fault_point)raw_point;
+    bool disconnect_fault=(USBW_FAULT_TYPE==USB_STORAGE_FAULT_DISCONNECT_AFTER_WRITE_DATA &&
+        point==USB_STORAGE_FAULT_POINT_AFTER_WRITE_DATA) ||
+        (USBW_FAULT_TYPE==USB_STORAGE_FAULT_DISCONNECT_BEFORE_READBACK &&
+        point==USB_STORAGE_FAULT_POINT_BEFORE_READBACK);
+    if (!disconnect_fault || raw_point!=(unsigned int)USBW_FAULT_POINT) { return true; }
+    static bool used;
+    if (used) { log_text("USB_FAULT_GATE_REJECTED: one-shot gate reused.\n"); return false; }
+    used=true;
+    log_text("USB_FAULT_GATE_WAIT {\"fault_id\":\""); log_text(USBW_FAULT_ID);
+    log_text("\",\"point\":\""); log_text(usb_storage_experiment_fault_point_name(point)); log_text("\"}\n");
+    uint64_t deadline=kernel_ticks()+5000;
+    bool acknowledged=false;
+    for (unsigned int i=0;i<200000000u && kernel_ticks()<deadline;++i) {
+        uint8_t value;
+        if (arch_fault_control_read(&value)) {
+            if (value!=0xa5u) { log_text("USB_FAULT_GATE_REJECTED: invalid host control byte.\n"); return false; }
+            acknowledged=true; break;
+        }
+        __asm__ volatile ("pause" : : : "memory");
+    }
+    if (!acknowledged) { log_text("USB_FAULT_GATE_TIMEOUT: no host QMP completion acknowledgement.\n"); return false; }
+    if (storage_connected(d)) { log_text("USB_FAULT_GATE_REJECTED: QMP acknowledgement arrived while target remained connected.\n"); return false; }
+    log_text("USB_FAULT_FIRED {\"fault_id\":\""); log_text(USBW_FAULT_ID);
+    log_text("\",\"fault_type\":\"");
+    log_text(USBW_FAULT_TYPE==USB_STORAGE_FAULT_DISCONNECT_AFTER_WRITE_DATA ? "disconnect-after-write-data" : "disconnect-before-readback");
+    log_text("\",\"point\":\""); log_text(usb_storage_experiment_fault_point_name(point));
+    log_text("\",\"host_qmp_device_deleted\":true,\"guest_target_disconnected\":true}\n");
+    d->controller->fault_gate_fired=true;
+    return true;
+}
+#endif
 bool usb_storage_online(void *context)
 {
     struct xhci_device *d=context;
@@ -450,7 +489,11 @@ static enum usb_bulk_result storage_bulk(void *context,bool in,void *data,size_t
     unsigned int dci=(endpoint&15u)*2u+(in ? 1u : 0u);
     struct xhci_ring *ring=in ? &d->interrupt : &d->bulk_out;
     irq_state flags=arch_irq_save();
-    c->request=(struct xhci_request){.slot=d->slot,.endpoint=dci};
+    c->request=(struct xhci_request){.slot=d->slot,.endpoint=dci
+#ifdef SEYRIX_USB_STORAGE_FAULT_INJECTION
+        ,.fault_point=d->bot.fault_point
+#endif
+    };
     c->request.expected=xhci_ring_push(ring,d->buffer_phys,(uint32_t)length,(1u<<10)|(1u<<5)|(1u<<2));
     xhci_doorbell(c,d->slot,dci); arch_irq_restore(flags);
     bool ok=xhci_request_wait(c);
@@ -592,7 +635,11 @@ static bool configure_storage(struct xhci_device *d)
     if (d->speed==4) { input_context(d,in+1)[1]|=(uint32_t)s->in_burst<<8; input_context(d,out+1)[1]|=(uint32_t)s->out_burst<<8; }
     if (!xhci_command(c,d->input_phys,(12u<<10)|(d->slot<<24),0)) { return false; }
     d->storage=true; d->active=true;
-    d->bot=(struct usb_bot){.context=d,.bulk=storage_bulk,.clear=storage_clear,.reset=storage_reset,.delay=storage_ready_delay,.online=true};
+    d->bot=(struct usb_bot){.context=d,.bulk=storage_bulk,.clear=storage_clear,.reset=storage_reset,.delay=storage_ready_delay,.online=true
+#ifdef SEYRIX_USB_STORAGE_FAULT_INJECTION
+        ,.fault_gate=storage_fault_gate
+#endif
+    };
     if (!usb_scsi_discover(&d->bot)) { d->active=false; return false; }
     log_text("USB SCSI INQUIRY (device/bridge reported): ");
     log_text(d->bot.vendor); log_text(" | "); log_text(d->bot.product); log_text(" | "); log_text(d->bot.revision); log_text("\n");
@@ -1223,14 +1270,20 @@ bool xhci_storage_experimental_controller(struct xhci_controller *c)
     }
     log_text("USB experimental one-time run-bound authorization accepted.\n");
     enum usb_storage_experiment_failure failure=USB_STORAGE_EXPERIMENT_FAILURE_NONE;
-    enum usb_storage_experiment_result result=usb_storage_experimental_transaction(&target->bot,target->block,owner_token,&failure);
+    enum usb_storage_experiment_transport transport=USB_STORAGE_TRANSPORT_OK;
+    enum usb_storage_experiment_transport_stage transport_stage=USB_STORAGE_STAGE_NONE;
+    enum usb_storage_experiment_result result=usb_storage_experimental_transaction(&target->bot,target->block,owner_token,
+        &failure,&transport,&transport_stage);
     const char *result_name=result==USB_STORAGE_EXPERIMENT_PATTERN_VERIFIED ? "PATTERN_VERIFIED" :
         result==USB_STORAGE_EXPERIMENT_OUTCOME_UNKNOWN ? "WRITE_OUTCOME_UNKNOWN" :
         result==USB_STORAGE_EXPERIMENT_PREFLIGHT_FAILED ? "PREFLIGHT_FAILED" : "REJECTED";
     const char *failure_name=failure==USB_STORAGE_EXPERIMENT_FAILURE_NONE ? "none" :
         failure==USB_STORAGE_EXPERIMENT_FAILURE_PREFLIGHT_INVALID ? "preflight_invalid" :
+        failure==USB_STORAGE_EXPERIMENT_FAILURE_PREWRITE_READ ? "prewrite_read_failed" :
         failure==USB_STORAGE_EXPERIMENT_FAILURE_SNAPSHOT_MISMATCH ? "snapshot_mismatch" :
         failure==USB_STORAGE_EXPERIMENT_FAILURE_WRITE_TRANSPORT_OR_CSW ? "write_transport_or_csw_uncertain" :
+        failure==USB_STORAGE_EXPERIMENT_FAILURE_WRITE_DEVICE_ERROR ? "write_device_error_uncertain" :
+        failure==USB_STORAGE_EXPERIMENT_FAILURE_WRITE_XHCI_COMPLETION ? "write_xhci_completion_uncertain" :
         failure==USB_STORAGE_EXPERIMENT_FAILURE_SYNCHRONIZE_CACHE ? "synchronize_cache_uncertain" : "readback_failed_or_mismatched";
     const char *outcome=result==USB_STORAGE_EXPERIMENT_PATTERN_VERIFIED ? "pattern_verified" :
         result==USB_STORAGE_EXPERIMENT_OUTCOME_UNKNOWN ? "unknown" : "write_not_submitted";
@@ -1244,11 +1297,28 @@ bool xhci_storage_experimental_controller(struct xhci_controller *c)
     } else {
         flags=arch_irq_save(); lease_released=block_usb_experiment_release(target->block,owner_token,false); arch_irq_restore(flags);
     }
-    log_text("USB_WRITE_TRANSACTION_RESULT {\"schema\":1,\"run_id\":\""); log_text(USBW_RUN_ID);
+    log_text("USB_WRITE_TRANSACTION_RESULT {\"schema\":2,\"run_id\":\""); log_text(USBW_RUN_ID);
     log_text("\",\"result\":\""); log_text(result_name); log_text("\",\"failure_reason\":\"");
     log_text(failure_name); log_text("\",\"outcome\":\""); log_text(outcome);
+    log_text("\",\"transport_outcome\":\""); log_text(usb_storage_experiment_transport_name(transport));
+    log_text("\",\"transport_stage\":\""); log_text(usb_storage_experiment_stage_name(transport_stage));
     log_text("\",\"lease_frozen\":"); log_text(lease_frozen ? "true" : "false");
-    log_text(",\"lease_released\":"); log_text(lease_released ? "true" : "false"); log_text("}\n");
+    log_text(",\"lease_released\":"); log_text(lease_released ? "true" : "false");
+    log_text(",\"controller_failed\":"); log_text(target->controller->failed ? "true" : "false");
+    log_text(",\"dma_quarantined\":"); log_text(target->controller->quarantined ? "true" : "false");
+    log_text(",\"interrupts_masked\":"); log_text(target->controller->containment_interrupt_masked ? "true" : "false");
+    log_text(",\"halt_requested\":"); log_text(target->controller->containment_halt_requested ? "true" : "false");
+    log_text(",\"halt_confirmed\":"); log_text(target->controller->containment_halt_confirmed ? "true" : "false");
+    log_text(",\"pci_bus_master_disabled\":"); log_text(target->controller->containment_bus_master_disabled ? "true" : "false");
+#ifdef SEYRIX_USB_STORAGE_FAULT_INJECTION
+    log_text(",\"fault_id\":\""); log_text(USBW_FAULT_ID);
+    log_text("\",\"fault_event_fired\":"); log_text(target->controller->fault_event_fired ? "true" : "false");
+    log_text(",\"fault_gate_fired\":"); log_text(target->controller->fault_gate_fired ? "true" : "false");
+    log_text(",\"fault_device_error_observed\":"); log_text(target->bot.fault_fired ? "true" : "false");
+#else
+    log_text(",\"fault_id\":null,\"fault_event_fired\":false");
+#endif
+    log_text("}\n");
     return result==USB_STORAGE_EXPERIMENT_PATTERN_VERIFIED && lease_released;
 }
 #endif

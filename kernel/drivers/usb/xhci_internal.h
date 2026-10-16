@@ -60,6 +60,9 @@ struct xhci_request {
     volatile unsigned int code, result_slot, remaining;
     volatile bool done;
     bool stop_command;
+#ifdef SEYRIX_USB_STORAGE_FAULT_INJECTION
+    uint8_t fault_point;
+#endif
 };
 struct xhci_controller {
     struct pci_device pci;
@@ -69,6 +72,7 @@ struct xhci_controller {
     uint32_t op, runtime, doorbell, context_size;
     unsigned int ports, slots, irq, device_count, event_index;
     bool event_cycle, running, failed, stopping, quarantined, first_input, published, capabilities_valid, port_power_control;
+    bool containment_interrupt_masked, containment_halt_requested, containment_halt_confirmed, containment_bus_master_disabled;
     bool irq_owned, message_irq, using_msix, first_transfer, poll_mode;
     struct pci_irq *pci_irq;
     uint64_t poll_events, isr_calls;
@@ -87,6 +91,11 @@ struct xhci_controller {
     uint64_t topology_owner;
     uint64_t next_poll;
     uint64_t interrupts, reports, unexpected, errors;
+#ifdef SEYRIX_USB_STORAGE_FAULT_INJECTION
+    bool fault_event_fired, fault_gate_fired, fault_completion_deferred;
+    uint64_t fault_completion_release_tick;
+    struct xhci_trb fault_completion_event;
+#endif
 };
 uint32_t xhci_read(struct xhci_controller *c, uint32_t offset);
 void xhci_write(struct xhci_controller *c, uint32_t offset, uint32_t value);

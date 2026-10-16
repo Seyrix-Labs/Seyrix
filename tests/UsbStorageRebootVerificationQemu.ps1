@@ -249,8 +249,9 @@ foreach ($test in $matrix) {
         $null=Await-Serial $bootA.serialLog 'USB WRITE EXPERIMENTAL build: no initramfs mount, shell, or syscall initialization.' $bootA.process
         $null=Await-Serial $bootA.serialLog $manifest.confirmation $bootA.process
         Send-Confirmation $bootA.writer $bootA.reader $manifest.confirmation
-        $transactionText=if ($readonlyA) { 'WRITE_OUTCOME_UNKNOWN: WRITE transport/CSW ambiguous' } else { 'USB_WRITE_PASS: exact pattern readback verified' }
-        $writerLog=Await-Serial $bootA.serialLog $transactionText $bootA.process
+        $transactionText=if ($readonlyA) { 'WRITE_OUTCOME_UNKNOWN:' } else { 'USB_WRITE_PASS: exact pattern readback verified' }
+        $null=Await-Serial $bootA.serialLog $transactionText $bootA.process
+        $writerLog=Await-Serial $bootA.serialLog 'USB_WRITE_TRANSACTION_RESULT {' $bootA.process
         $writerResult=Parse-WriterResult $writerLog
         if ($writerResult.run_id -cne $manifest.run_id) { throw 'Writer transaction result run ID does not match the fixture.' }
         if ($readonlyA) {

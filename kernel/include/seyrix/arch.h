@@ -10,5 +10,8 @@ void arch_disable_interrupts(void);
 _Noreturn void arch_halt(void);
 bool arch_serial_init(void);
 bool arch_serial_write(const char *text);
+#ifdef SEYRIX_USB_STORAGE_FAULT_INJECTION
+bool arch_fault_control_read(uint8_t *value);
+#endif
 
 #endif

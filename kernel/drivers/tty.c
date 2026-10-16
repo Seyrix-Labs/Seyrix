@@ -8,6 +8,9 @@
 #include <seyrix/time.h>
 #include <seyrix/process.h>
 #include <seyrix/syscall.h>
+#ifdef SEYRIX_USB_STORAGE_FAULT_INJECTION
+#include <seyrix/arch.h>
+#endif
 #if defined(SEYRIX_4K_RUNBOUND) || defined(SEYRIX_4K_RUNBOUND_VERIFY) || defined(SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL)
 #include <seyrix/memory.h>
 #endif
@@ -143,6 +146,9 @@ bool tty_runbound_line(char *out,size_t capacity)
     if (!out || capacity<2) { return false; }
     irq_state flags=arch_irq_save();confirmation_armed=false;keyboard_discard_input();editing=available=consumed=0;overflow=false;
     tty_write("\n> ",3);reader=thread_current_id();confirmation_armed=true;
+#ifdef SEYRIX_USB_STORAGE_FAULT_INJECTION
+    (void)arch_serial_write("USB_RUNBOUND_INPUT_ARMED\n");
+#endif
     while (!available) { thread_block_locked(); }
     bool valid=!overflow && available<capacity && available && complete[available-1]=='\n';
     if (valid) { memcpy(out,complete,available-1);out[available-1]=0; }

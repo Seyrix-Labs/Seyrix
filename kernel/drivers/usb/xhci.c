@@ -10,6 +10,9 @@
 #include <seyrix/keyboard.h>
 #include <seyrix/panic.h>
 #include <seyrix/scheduler.h>
+#ifdef SEYRIX_USB_STORAGE_FAULT_INJECTION
+#include <usb_storage_write_config.h>
+#endif
 #define CONTROLLERS 2u
 #define MMIO_BASE UINT64_C(0xffffffffa8000000)
 static struct xhci_controller controllers[CONTROLLERS];
@@ -138,6 +141,53 @@ void xhci_doorbell(struct xhci_controller *c, unsigned int slot, unsigned int en
     __asm__ volatile ("sfence" : : : "memory");
     xhci_write(c,c->doorbell+slot*4,endpoint);
 }
+static void xhci_mask_interrupter(struct xhci_controller *c)
+{
+    if (!c || !c->runtime) { return; }
+    uint32_t iman=xhci_read(c,c->runtime+0x20);
+    /* IMAN.IP is write-one-to-clear; IMAN.IE is a separate writable bit. */
+    xhci_write(c,c->runtime+0x20,iman&1u);
+}
+static void xhci_mark_devices_quarantined(struct xhci_controller *c,bool disconnect_inputs)
+{
+    for (unsigned int i=0;i<XHCI_DEVICES;++i) {
+        struct xhci_device *d=&c->devices[i];
+        if (!d->occupied) { continue; }
+        d->active=false; d->quarantined=true;
+        if (d->storage) { d->bot.online=false; }
+        if (disconnect_inputs) { xhci_input_disconnect(d); }
+    }
+}
+static void xhci_timeout_quarantine(struct xhci_controller *c)
+{
+    c->failed=true; c->quarantined=true;
+    xhci_mark_devices_quarantined(c,true);
+    if (c->published && c->capabilities_valid) {
+        xhci_mask_interrupter(c);
+        uint32_t command=xhci_read(c,c->op);
+        xhci_write(c,c->op,command&~(1u<<2)); /* USBCMD.INTE */
+        bool pci_irq_masked=!c->pci_irq || pci_interrupt_disable(c->pci_irq);
+        uint16_t pci_command_value=(uint16_t)pci_read(c->pci,4);
+        pci_command(c->pci,(uint16_t)(pci_command_value|(1u<<10))); /* Disable legacy INTx. */
+        bool intx_masked=(pci_read(c->pci,4)&(1u<<10))!=0;
+        c->containment_interrupt_masked=!(xhci_read(c,c->runtime+0x20)&2u) &&
+            !(xhci_read(c,c->op)&(1u<<2)) && pci_irq_masked && intx_masked;
+        command=xhci_read(c,c->op);
+        xhci_write(c,c->op,command&~1u); /* Ask the controller to halt. */
+        c->containment_halt_requested=true;
+        c->containment_halt_confirmed=xhci_wait(c,c->op+4,1u,1u,100);
+    }
+    uint16_t pci_command_value=(uint16_t)pci_read(c->pci,4);
+    pci_command(c->pci,(uint16_t)(pci_command_value&~4u)); /* PCI Command.BusMaster */
+    c->containment_bus_master_disabled=(pci_read(c->pci,4)&4u)==0;
+    log_text("USB_XHCI_QUARANTINE_RESULT {\"interrupts_masked\":");
+    log_text(c->containment_interrupt_masked ? "true" : "false");
+    log_text(",\"halt_requested\":"); log_text(c->containment_halt_requested ? "true" : "false");
+    log_text(",\"halt_confirmed\":"); log_text(c->containment_halt_confirmed ? "true" : "false");
+    log_text(",\"pci_bus_master_disabled\":"); log_text(c->containment_bus_master_disabled ? "true" : "false");
+    log_text(",\"dma_resources_retained\":true,\"controller_submissions_blocked\":true,\"device_slots_invalidated\":true}\n");
+    log_hex("USB_XHCI_DMA_PAGES_RETAINED: ",c->page_count);
+}
 static void request_event(struct xhci_controller *c, const struct xhci_trb *e)
 {
     struct xhci_request *r = &c->request;
@@ -152,6 +202,24 @@ static void request_event(struct xhci_controller *c, const struct xhci_trb *e)
     if (pointer == r->data && type == 32 && code == 13) { r->remaining = e->status & 0xffffff; return; }
     if (pointer != r->expected && !(type == 32 && code != 1 && code != 13 &&
         (pointer == r->data || pointer == r->setup))) { ++c->unexpected; return; }
+#ifdef SEYRIX_USB_STORAGE_FAULT_INJECTION
+    if (!c->fault_event_fired && type==32 && code==1 && r->endpoint &&
+        r->fault_point==USBW_FAULT_POINT &&
+        (USBW_FAULT_TYPE==USB_STORAGE_FAULT_LOSE_XHCI_WRITE_DATA_COMPLETION ||
+         USBW_FAULT_TYPE==USB_STORAGE_FAULT_DELAY_XHCI_WRITE_DATA_COMPLETION ||
+         USBW_FAULT_TYPE==USB_STORAGE_FAULT_LOSE_XHCI_FLUSH_CSW_COMPLETION)) {
+        c->fault_event_fired=true;
+        log_text("USB_XHCI_FAULT_FIRED {\"fault_id\":\""); log_text(USBW_FAULT_ID);
+        log_text("\",\"point\":\""); log_text(usb_storage_experiment_fault_point_name((enum usb_storage_experiment_fault_point)r->fault_point));
+        log_text("\",\"event_code\":1,\"controller_transfer_completed\":true,\"completion_delivered_to_request\":false}\n");
+        if (USBW_FAULT_TYPE==USB_STORAGE_FAULT_DELAY_XHCI_WRITE_DATA_COMPLETION) {
+            c->fault_completion_event=*e;
+            c->fault_completion_release_tick=kernel_ticks()+USBW_FAULT_DELAY_TICKS;
+            c->fault_completion_deferred=true;
+        }
+        return;
+    }
+#endif
     r->code = code; r->result_slot = e->control >> 24;
     if (type == 32 && pointer == r->expected && (r->endpoint!=1 || code != 1)) { r->remaining = e->status & 0xffffff; }
     __asm__ volatile ("" : : : "memory"); r->done = true;
@@ -236,10 +304,8 @@ static void drain_events(struct xhci_controller *c, bool polling)
 
     uint32_t status = xhci_read(c,c->op+4);
     if (status & ((1u << 2) | (1u << 12))) {
-        ++c->errors; c->failed = true;
-        xhci_write(c,c->runtime+0x20,1); /* IP W1C, IE clear. */
-        xhci_write(c,c->op,xhci_read(c,c->op) & ~5u);
-        pci_command(c->pci,(uint16_t)(pci_read(c->pci,4) & ~4u));
+        ++c->errors;
+        xhci_timeout_quarantine(c);
         return;
     }
     if (!polling && !(status & (1u << 3))) { return; }
@@ -305,6 +371,13 @@ bool xhci_request_wait(struct xhci_controller *c)
     uint64_t deadline = kernel_ticks()+200;
     for (unsigned int i = 0; i < 100000000u && !c->request.done && !c->failed; ++i) {
         diagnostic_poll(c);
+#ifdef SEYRIX_USB_STORAGE_FAULT_INJECTION
+        if (c->fault_completion_deferred && kernel_ticks()>=c->fault_completion_release_tick) {
+            struct xhci_trb deferred=c->fault_completion_event;
+            c->fault_completion_deferred=false;
+            request_event(c,&deferred);
+        }
+#endif
         if (kernel_ticks() >= deadline) { break; }
         __asm__ volatile ("pause" : : : "memory");
     }
@@ -319,30 +392,14 @@ bool xhci_request_wait(struct xhci_controller *c)
         /* Timed-out ring cannot be reused: late completion must never satisfy
          * another request at the same address after wrap. Quarantine controller. */
         if (!c->request.done) {
-            c->failed = true;
-#ifdef SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL
-            c->quarantined=true;
-            if (c->published && c->capabilities_valid) {
-                /* A late transfer may still reference controller-owned DMA.
-                 * Mask device interrupts, request halt, then disable PCI bus
-                 * mastering. Keep every DMA page resident for the reboot. */
-                xhci_write(c,c->runtime+0x20,1u);
-                xhci_write(c,c->op,xhci_read(c,c->op)&~5u);
-                xhci_irq_disable(c);
-                for (unsigned int i=0;i<XHCI_DEVICES;++i) {
-                    struct xhci_device *d=&c->devices[i];
-                    if (d->occupied) {
-                        d->active=false; d->quarantined=true;
-                        if (d->storage) { d->bot.online=false; }
-                        xhci_input_disconnect(d);
-                    }
-                }
-                xhci_diagnostic("USB: timed-out xHCI controller quarantined; interrupts masked, bus mastering disabled, DMA retained.\n");
-            }
-#endif
+            xhci_timeout_quarantine(c);
         }
     }
-    c->request.expected = 0; c->request.data = 0; c->request.setup = 0; return ok;
+    /* Keep the timed-out request's TRB and DMA addresses as evidence while
+     * quarantined pages remain resident. A future completion must not be
+     * mistaken for a new submission using the same ring address. */
+    if (!c->quarantined) { c->request.expected = 0; c->request.data = 0; c->request.setup = 0; }
+    return ok;
 }
 bool xhci_command(struct xhci_controller *c, uint64_t parameter, uint32_t control, unsigned int *slot)
 {
@@ -541,7 +598,7 @@ bool xhci_init(struct pci_device pci)
         xhci_irq_disable(c);
         bool quiesced = !c->published;
         if (c->published && c->capabilities_valid) {
-            xhci_write(c,c->runtime+0x20,1);
+            xhci_mask_interrupter(c);
             xhci_write(c,c->op,xhci_read(c,c->op) & ~5u);
             if (xhci_wait(c,c->op+4,1,1,100)) {
                 xhci_write(c,c->op,2);
@@ -549,7 +606,7 @@ bool xhci_init(struct pci_device pci)
             }
         }
         pci_command(pci,(uint16_t)(pci_read(pci,4) & ~4u));
-        if (quiesced) { xhci_dma_release_tail(c,0); }
+        if (quiesced && !c->quarantined) { xhci_dma_release_tail(c,0); }
         if (c->pci_irq && pci_release_interrupt(c->pci_irq)) { c->pci_irq=0; c->irq_owned=false; }
         if (quiesced && !c->pci_irq && c->bar_mapping.active) {
             if (pci_unmap_bar(&c->bar_mapping)) { c->mmio=0; c->poll_mode=false; c->running=false; }
@@ -608,11 +665,11 @@ struct shutdown_result xhci_shutdown(void)
         }
         result.stage="endpoint/ring ownership";
         if (c->storage_busy || c->servicing || c->request.expected) {
-            xhci_write(c,c->runtime+0x20,1);xhci_irq_disable(c);
+            xhci_mask_interrupter(c);xhci_irq_disable(c);
             pci_command(c->pci,(uint16_t)((pci_read(c->pci,4)|0x400u)&~4u));
             c->quarantined=true;result.state=SHUTDOWN_DEFERRED;result.dma_quarantined=true;return result;
         }
-        result.stage="interrupt mask";xhci_write(c,c->runtime+0x20,1);xhci_irq_disable(c);
+        result.stage="interrupt mask";xhci_mask_interrupter(c);xhci_irq_disable(c);
         result.stage="controller halt";xhci_write(c,c->op,xhci_read(c,c->op)&~5u);
         if (!shutdown_wait_halted(c)) {
             result.native_error=xhci_read(c,c->op+4);result.state=SHUTDOWN_TIMEOUT;

@@ -2,9 +2,13 @@
 #include "io.h"
 
 #define COM1 0x3f8
+#define COM2 0x2f8
 #define POLL_LIMIT 1000000u
 
 static bool serial_ready;
+#ifdef SEYRIX_USB_STORAGE_FAULT_INJECTION
+static bool fault_control_ready;
+#endif
 
 bool arch_serial_init(void)
 {
@@ -29,6 +33,18 @@ bool arch_serial_init(void)
         __asm__ volatile ("pause");
     }
     outb(COM1 + 4, 0x03); /* Normal mode, DTR and RTS. */
+#ifdef SEYRIX_USB_STORAGE_FAULT_INJECTION
+    fault_control_ready = inb(COM2 + 5) != 0xff;
+    if (fault_control_ready) {
+        outb(COM2 + 1, 0x00);
+        outb(COM2 + 3, 0x80);
+        outb(COM2 + 0, 0x01);
+        outb(COM2 + 1, 0x00);
+        outb(COM2 + 3, 0x03);
+        outb(COM2 + 2, 0xc7);
+        outb(COM2 + 4, 0x03);
+    }
+#endif
     return serial_ready;
 }
 
@@ -63,3 +79,15 @@ bool arch_serial_write(const char *text)
     }
     return true;
 }
+
+#ifdef SEYRIX_USB_STORAGE_FAULT_INJECTION
+bool arch_fault_control_read(uint8_t *value)
+{
+    if (!fault_control_ready || !value) { return false; }
+    uint8_t status=inb(COM2+5);
+    if (status==0xff) { fault_control_ready=false; return false; }
+    if (!(status&1u)) { return false; }
+    *value=inb(COM2);
+    return true;
+}
+#endif
