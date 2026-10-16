@@ -1,13 +1,32 @@
-param([switch]$Phase8A,[switch]$Phase8B,[switch]$Phase8C,[switch]$Phase8E,[switch]$Phase8F,[switch]$Phase8G,[switch]$Hardening)
+param([switch]$Phase8A,[switch]$Phase8B,[switch]$Phase8C,[switch]$Phase8E,[switch]$Phase8F,[switch]$Phase8G,[switch]$Hardening,[switch]$UsbStorageWriteExperimental,[string]$ExperimentalOutputRoot='')
+if ($UsbStorageWriteExperimental -and ($Phase8A -or $Phase8B -or $Phase8C -or $Phase8E -or $Phase8F -or $Phase8G -or $Hardening)) { throw 'USB storage write experiment image excludes filesystem builds.' }
 if (($Phase8C -and ($Phase8A -or $Phase8B)) -or ($Phase8B -and $Phase8A)) { throw 'Select one SXFS format version.' }
 if ($Phase8B -or $Phase8C) { $Phase8A=[switch]::new($true) }
 . "$PSScriptRoot/Common.ps1"
+$imageRoot=$script:Build
+if ($UsbStorageWriteExperimental) {
+    if (!$ExperimentalOutputRoot) { throw 'Experimental ISO packaging requires its isolated build output root.' }
+    $imageRoot=[IO.Path]::GetFullPath($ExperimentalOutputRoot)
+    $expectedRoot=[IO.Path]::GetFullPath((Join-Path $script:Build 'usb-write-experimental'))
+    if ($imageRoot -cne $expectedRoot) { throw 'Experimental ISO output must use its dedicated build directory.' }
+    $markerPath=Join-Path $imageRoot 'experimental-build.json'
+    $modulePath=Join-Path $imageRoot 'initramfs.sxr'
+    if (!(Test-Path -LiteralPath $markerPath -PathType Leaf) -or !(Test-Path -LiteralPath $modulePath -PathType Leaf)) { throw 'Experimental kernel marker or isolated boot module is missing.' }
+    $marker=Get-Content -LiteralPath $markerPath -Raw | ConvertFrom-Json
+    if (!$marker.experimental -or $marker.run_id -cnotmatch '^[0-9a-f]{32}$' -or !(Test-Path -LiteralPath $marker.config_path -PathType Leaf)) { throw 'Experimental build marker is malformed.' }
+    $config=Get-Content -LiteralPath $marker.config_path -Raw | ConvertFrom-Json
+    if ($config.run_id -cne $marker.run_id -or [IO.Path]::GetFullPath([string]$config.target_path) -cne [IO.Path]::GetFullPath([string]$marker.target_path) -or (Get-FileHash -LiteralPath $marker.target_path -Algorithm SHA256).Hash.ToLowerInvariant() -cne $marker.target_sha256) { throw 'Experimental build marker does not match its fresh run config and target image.' }
+    $moduleBytes=[IO.File]::ReadAllBytes($modulePath)
+    $moduleZero=$true
+    foreach ($byte in $moduleBytes) { if ($byte -ne 0) { $moduleZero=$false; break } }
+    if ($moduleBytes.Length -ne 64 -or !$moduleZero) { throw 'Experimental boot module must be the exact inert 64-byte placeholder.' }
+} elseif ($ExperimentalOutputRoot) { throw 'ExperimentalOutputRoot requires UsbStorageWriteExperimental.' }
 $limine = Assert-Limine
 $xorriso = Find-Tool 'xorriso.exe' 'SEYRIX_XORRISO'
-if (!(Test-Path -LiteralPath "$script:Build/seyrix-kernel.elf")) { throw 'Build the kernel first: .\scripts\Build.ps1' }
-if (!(Test-Path -LiteralPath "$script:Build/hello.elf")) { throw 'Build the independent userspace ELF first: .\scripts\Build.ps1' }
-$stage = Join-Path $script:Build 'iso-root'
-if ([IO.Path]::GetFullPath($stage) -ne [IO.Path]::GetFullPath((Join-Path $script:Root 'build/iso-root'))) {
+if (!(Test-Path -LiteralPath (Join-Path $imageRoot 'seyrix-kernel.elf'))) { throw 'Build the kernel first: .\scripts\Build.ps1' }
+if (!$UsbStorageWriteExperimental -and !(Test-Path -LiteralPath "$script:Build/hello.elf")) { throw 'Build the independent userspace ELF first: .\scripts\Build.ps1' }
+$stage = Join-Path $imageRoot 'iso-root'
+if ([IO.Path]::GetFullPath($stage) -ne [IO.Path]::GetFullPath((Join-Path $imageRoot 'iso-root'))) {
     throw "Refusing to stage an ISO outside this project's build directory: $stage"
 }
 if (Test-Path -LiteralPath $stage) {
@@ -19,22 +38,23 @@ if (Test-Path -LiteralPath $stage) {
     Remove-Item -LiteralPath $stage -Recurse -Force
 }
 New-Item -ItemType Directory -Force "$stage/boot/limine", "$stage/EFI/BOOT" | Out-Null
-Copy-Item -LiteralPath "$script:Build/seyrix-kernel.elf" -Destination "$stage/boot/seyrix-kernel.elf"
-& "$PSScriptRoot/New-Initramfs.ps1" -Phase8A:$Phase8A -Phase8E:$Phase8E -Phase8F:$Phase8F -Phase8G:$Phase8G -Hardening:$Hardening
-Copy-Item -LiteralPath "$script:Build/initramfs.sxr" -Destination "$stage/boot/initramfs.sxr"
+Copy-Item -LiteralPath (Join-Path $imageRoot 'seyrix-kernel.elf') -Destination "$stage/boot/seyrix-kernel.elf"
+if (!$UsbStorageWriteExperimental) { & "$PSScriptRoot/New-Initramfs.ps1" -Phase8A:$Phase8A -Phase8E:$Phase8E -Phase8F:$Phase8F -Phase8G:$Phase8G -Hardening:$Hardening }
+Copy-Item -LiteralPath (Join-Path $imageRoot 'initramfs.sxr') -Destination "$stage/boot/initramfs.sxr"
 Copy-Item -LiteralPath "$script:Root/tools/limine.conf" -Destination "$stage/limine.conf"
 foreach ($file in @('limine-bios.sys', 'limine-bios-cd.bin', 'limine-uefi-cd.bin')) {
     Copy-Item -LiteralPath "$limine/$file" -Destination "$stage/boot/limine/$file"
 }
 Copy-Item -LiteralPath "$limine/BOOTX64.EFI" -Destination "$stage/EFI/BOOT/BOOTX64.EFI"
-Push-Location $script:Build
+$isoName=if ($UsbStorageWriteExperimental) {'seyrix-usb-write-experimental.iso'} else {'seyrix.iso'}
+Push-Location $imageRoot
 try {
 Invoke-Tool $xorriso @('-as', 'mkisofs', '-R', '-r', '-J',
     '-b', 'boot/limine/limine-bios-cd.bin', '-no-emul-boot', '-boot-load-size', '4', '-boot-info-table',
     '--efi-boot', 'boot/limine/limine-uefi-cd.bin', '-efi-boot-part', '--efi-boot-image',
-    '--protective-msdos-label', 'iso-root', '-o', 'seyrix.iso')
+    '--protective-msdos-label', 'iso-root', '-o', $isoName)
 } finally { Pop-Location }
 # The ISO now contains the staged files; keep no redundant copy in build/.
 Remove-Item -LiteralPath $stage -Recurse -Force
 # El Torito CD boot needs no BIOS hard-disk installation step.
-Write-Host "Created $script:Build/seyrix.iso"
+Write-Host "Created $(Join-Path $imageRoot $isoName)"

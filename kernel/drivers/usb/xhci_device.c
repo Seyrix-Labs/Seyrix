@@ -11,6 +11,9 @@
 #include <seyrix/mbr.h>
 #include <seyrix/memory.h>
 #include <seyrix/tty.h>
+#ifdef SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL
+#include <usb_storage_write_config.h>
+#endif
 static bool enumerate_device(struct xhci_device *d);
 static void attach(struct xhci_controller *c, struct xhci_device *parent, unsigned int port, unsigned int speed, unsigned int speed_id);
 static void detach(struct xhci_device *d);
@@ -70,6 +73,50 @@ static bool descriptor(struct xhci_device *d, unsigned int type, uint16_t size, 
 {
     return control_transfer(d,128,6,(uint16_t)(type << 8),0,size,actual);
 }
+#ifdef SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL
+static bool usb_string_ascii(struct xhci_device *d,uint8_t index,char *out,size_t capacity,size_t *length)
+{
+    size_t actual=0;
+    if (!index || !out || capacity<2 || !length ||
+        !control_transfer(d,0x80,6,(uint16_t)(0x0300u|index),0x0409,128,&actual) ||
+        actual<2 || d->buffer[1]!=3 || d->buffer[0]<2 || d->buffer[0]>actual ||
+        (d->buffer[0]&1) || (d->buffer[0]-2)/2>=capacity) { return false; }
+    size_t n=(d->buffer[0]-2)/2;
+    for (size_t i=0;i<n;++i) {
+        uint8_t low=d->buffer[2+i*2],high=d->buffer[3+i*2];
+        if (high || low<33 || low>126) { return false; }
+        out[i]=(char)low;
+    }
+    out[n]=0; *length=n; return n!=0;
+}
+static bool usb_text_equal(const char *a,const char *b)
+{
+    if (!a || !b) { return false; }
+    while (*a && *a==*b) { ++a; ++b; }
+    return *a==*b;
+}
+static bool vpd83_well_formed(const uint8_t *p,size_t n)
+{
+    if (!n) { return true; }
+    if (!p || n<8 || p[0]!=0 || p[1]!=0x83 || (((size_t)p[2]<<8)|p[3])+4!=n) { return false; }
+    bool logical_unit=false; size_t at=4;
+    while (at<n) {
+        if (n-at<4 || !p[at+3] || p[at+3]>n-at-4 || (p[at+1]&0x40)) { return false; }
+        unsigned int association=(p[at+1]>>4)&3u, type=p[at+1]&15u;
+        if (association==0 && (type==0 || type==1 || type==2 || type==3 || type==8)) { logical_unit=true; }
+        at+=4u+p[at+3];
+    }
+    return at==n && logical_unit;
+}
+static void log_vpd(const char *label,const uint8_t *p,size_t n)
+{
+    static const char digits[]="0123456789abcdef";
+    char out[2*255+2]; size_t at=0;
+    if (!n) { log_text(label); log_text("unavailable (target reports unsupported VPD page)\n"); return; }
+    for (size_t i=0;i<n && at+2<sizeof(out);++i) { out[at++]=digits[p[i]>>4]; out[at++]=digits[p[i]&15]; }
+    out[at++]='\n'; out[at]=0; log_text(label); log_text(out);
+}
+#endif
 static bool allocate_device(struct xhci_controller *c, struct xhci_device *d)
 {
     for (unsigned int i = 0; i < 6; ++i) {
@@ -291,6 +338,7 @@ static enum block_result storage_read(void *context,uint64_t lba,uint32_t count,
 }
 static unsigned int storage_number;
 static void storage_ready_delay(void *context) { (void)context; xhci_delay(50); }
+#ifndef SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL
 static const char *gpt_status(enum gpt_result result)
 {
     switch (result) {
@@ -314,6 +362,7 @@ static const char *mbr_status(enum mbr_result result)
     }
     return "unknown";
 }
+#endif
 static bool configure_storage(struct xhci_device *d)
 {
     struct xhci_controller *c=d->controller; struct usb_storage_interface *s=&d->storage_interface;
@@ -335,6 +384,27 @@ static bool configure_storage(struct xhci_device *d)
     if (!usb_scsi_discover(&d->bot)) { d->active=false; return false; }
     log_text("USB SCSI INQUIRY (device/bridge reported): ");
     log_text(d->bot.vendor); log_text(" | "); log_text(d->bot.product); log_text(" | "); log_text(d->bot.revision); log_text("\n");
+#ifdef SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL
+    if (d->bot.blocks!=USBW_BLOCKS || d->bot.sector!=USBW_SECTOR) {
+        log_hex("USB experimental geometry block count: ",d->bot.blocks);
+        log_hex("USB experimental geometry sector size: ",d->bot.sector);
+        d->active=false; log_text("USB experimental identity rejected: capacity mismatch.\n"); return false;
+    }
+    if (!usb_text_equal(d->bot.vendor,USBW_VENDOR) || !usb_text_equal(d->bot.product,USBW_PRODUCT) ||
+        !usb_text_equal(d->bot.revision,USBW_REVISION) || !d->usb_serial_length || !usb_text_equal(d->usb_serial,USBW_SERIAL)) {
+        log_text("USB experimental identity rejected: INQUIRY or USB serial mismatch.\n");
+        d->active=false; return false;
+    }
+    if (!usb_storage_experimental_vpd(&d->bot,d->vpd80,&d->vpd80_length,d->vpd83,&d->vpd83_length)) {
+        d->active=false; log_text("USB experimental identity rejected: VPD page query failed.\n"); return false;
+    }
+    log_text("USB SCSI VPD 0x80/0x83 (device/bridge reported, byte hex):\n");
+    log_vpd("USB VPD 0x80: ",d->vpd80,d->vpd80_length); log_vpd("USB VPD 0x83: ",d->vpd83,d->vpd83_length);
+    if (!vpd83_well_formed(d->vpd83,d->vpd83_length)) {
+        d->active=false;
+        log_text("USB experimental identity rejected: VPD 0x83 is malformed.\n"); return false;
+    }
+#endif
     char name[BLOCK_NAME]={'u','s','b'}; char digits[10]; unsigned int k=0,v=storage_number,n=3;
     do { digits[k++]=(char)('0'+v%10); v/=10; } while (v); while (k) { name[n++]=digits[--k]; } name[n]=0;
     irq_state flags=arch_irq_save(); d->block=block_register(name,d->bot.sector,d->bot.blocks,storage_read,d);
@@ -349,7 +419,7 @@ static bool configure_storage(struct xhci_device *d)
     log_hex("USB logical block bytes: ",d->bot.sector);
     log_hex("USB logical block count: ",d->bot.blocks);
     log_text("USB storage: "); log_text(name); log_text(" read-only BOT LUN0\n");
-#ifndef SEYRIX_PHYSICAL_WRITE
+#if !defined(SEYRIX_PHYSICAL_WRITE) && !defined(SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL)
     static struct gpt_table table;
     enum gpt_result g=gpt_scan(d->block,&table);
     if (g==GPT_OK) {
@@ -368,6 +438,8 @@ static bool configure_storage(struct xhci_device *d)
     } else {
         log_text("USB GPT "); log_text(name); log_text(" scan: "); log_text(gpt_status(g)); log_text("; MBR fallback skipped\n");
     }
+#elif defined(SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL)
+    log_text("USB experimental build: GPT/MBR scans and partition publication disabled.\n");
 #endif
     return true;
 }
@@ -411,6 +483,13 @@ static bool enumerate_device(struct xhci_device *d)
     log_hex("USB PID: ",d->buffer[10] | (unsigned int)d->buffer[11] << 8);
     d->vid=(uint16_t)(d->buffer[8]|(unsigned int)d->buffer[9]<<8);
     d->pid=(uint16_t)(d->buffer[10]|(unsigned int)d->buffer[11]<<8);
+#ifdef SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL
+    d->bcd_device=(uint16_t)(d->buffer[12]|(unsigned int)d->buffer[13]<<8);
+    d->usb_serial[0]=0; d->usb_serial_length=0;
+    if (d->buffer[16] && !usb_string_ascii(d,d->buffer[16],d->usb_serial,sizeof(d->usb_serial),&d->usb_serial_length)) { return false; }
+    log_hex("USB bcdDevice: ",d->bcd_device);
+    if (d->usb_serial_length) { log_text("USB serial descriptor: "); log_text(d->usb_serial); log_text("\n"); }
+#endif
     if (configurations > USB_CONFIGURATIONS) { return false; }
     xhci_diagnostic("USB PHASE: device descriptor validated.\n");
     bool found = false;
@@ -818,3 +897,111 @@ void xhci_report_event(struct xhci_controller *c, const struct xhci_trb *e)
     }
     ++c->unexpected;
 }
+
+#ifdef SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL
+static bool usbw_revalidate(struct xhci_device *d)
+{
+    size_t actual=0,serial_length=0,vpd80_length=0,vpd83_length=0;
+    uint8_t serial_index=0, vpd80[255],vpd83[255]; char serial[64];
+    uint16_t packet=0;
+    if (!d || !storage_connected(d) || d->controller->failed ||
+        !descriptor(d,1,18,&actual) || !usb_device_descriptor(d->buffer,actual,d->speed,&packet) ||
+        d->buffer[8]!=(uint8_t)USBW_VID || d->buffer[9]!=(uint8_t)(USBW_VID>>8) ||
+        d->buffer[10]!=(uint8_t)USBW_PID || d->buffer[11]!=(uint8_t)(USBW_PID>>8) ||
+        ((uint16_t)d->buffer[12]|(uint16_t)d->buffer[13]<<8)!=USBW_BCD_DEVICE) { return false; }
+    serial_index=d->buffer[16];
+    if (!usb_string_ascii(d,serial_index,serial,sizeof(serial),&serial_length) ||
+        !usb_text_equal(serial,USBW_SERIAL) || !usb_scsi_discover(&d->bot) ||
+        d->bot.blocks!=USBW_BLOCKS || d->bot.sector!=USBW_SECTOR ||
+        !usb_text_equal(d->bot.vendor,USBW_VENDOR) || !usb_text_equal(d->bot.product,USBW_PRODUCT) ||
+        !usb_text_equal(d->bot.revision,USBW_REVISION) ||
+        !usb_storage_experimental_vpd(&d->bot,vpd80,&vpd80_length,vpd83,&vpd83_length) ||
+        vpd80_length!=d->vpd80_length || vpd83_length!=d->vpd83_length ||
+        memcmp(vpd80,d->vpd80,vpd80_length) || memcmp(vpd83,d->vpd83,vpd83_length) ||
+        !vpd83_well_formed(vpd83,vpd83_length) || serial_length!=d->usb_serial_length ||
+        memcmp(serial,d->usb_serial,serial_length)) { return false; }
+    return storage_connected(d);
+}
+
+bool xhci_storage_experimental_controller(struct xhci_controller *c)
+{
+    if (!c || c->failed || c->quarantined || c->pci.vendor_id!=USBW_PCI_VENDOR || c->pci.device_id!=USBW_PCI_DEVICE_ID ||
+        c->pci.segment!=USBW_PCI_SEGMENT || c->pci.bus!=USBW_PCI_BUS ||
+        c->pci.device!=USBW_PCI_DEVICE || c->pci.function!=USBW_PCI_FUNCTION) {
+        log_text("USB experimental controller identity rejected.\n"); return false;
+    }
+    struct xhci_device *target=0; unsigned int serial_matches=0,keyboards=0,storage_count=0;
+    for (unsigned int i=0;i<XHCI_DEVICES;++i) {
+        struct xhci_device *d=&c->devices[i];
+        if (!d->occupied) { continue; }
+        if (d->storage) {
+            ++storage_count;
+            if (usb_text_equal(d->usb_serial,USBW_SERIAL)) { ++serial_matches; target=d; }
+        } else if (d->active && !d->hub && !d->mouse && d->report_trb) { ++keyboards; }
+    }
+    if (serial_matches!=1 || !target || !target->active || target->retiring || target->parent ||
+        target->vid!=USBW_VID || target->pid!=USBW_PID || target->bcd_device!=USBW_BCD_DEVICE ||
+        target->port!=USBW_ROOT_PORT || target->route!=USBW_ROUTE || target->depth!=USBW_DEPTH ||
+        target->bot.blocks!=USBW_BLOCKS || target->bot.sector!=USBW_SECTOR || !keyboards || !storage_count) {
+        log_text("USB experimental target selection rejected: no unique exact device, geometry, topology or USB keyboard.\n"); return false;
+    }
+    if (!usbw_revalidate(target)) { log_text("USB experimental target identity revalidation failed before authorization.\n"); return false; }
+    log_text("USB experimental run ID: "); log_text(USBW_RUN_ID); log_text("\n");
+    log_hex("USB experiment controller PCI segment/bus/device/function: ",
+        ((uint64_t)c->pci.segment<<24)|((uint64_t)c->pci.bus<<16)|((uint64_t)c->pci.device<<8)|c->pci.function);
+    log_hex("USB experiment root port/route/depth: ",((uint64_t)target->port<<40)|((uint64_t)target->route<<8)|target->depth);
+    log_text("USB experiment target VID:PID / bcdDevice: "); log_hex("VID:PID: ",((uint64_t)target->vid<<16)|target->pid);
+    log_hex("bcdDevice: ",target->bcd_device);
+    log_text("USB experiment serial: "); log_text(target->usb_serial); log_text("\n");
+    log_text("USB experiment SCSI INQUIRY: "); log_text(target->bot.vendor); log_text(" | ");
+    log_text(target->bot.product); log_text(" | "); log_text(target->bot.revision); log_text("\n");
+    log_text("USB experiment block bytes/count: "); log_hex("sector: ",target->bot.sector); log_hex("blocks: ",target->bot.blocks);
+    log_vpd("USB experiment VPD 0x80: ",target->vpd80,target->vpd80_length);
+    log_vpd("USB experiment VPD 0x83: ",target->vpd83,target->vpd83_length);
+    log_hex("USB experimental scratch start LBA: ",USBW_LBA);
+    log_hex("USB experimental scratch count: ",USBW_COUNT);
+    log_hex("USB experimental scratch last LBA: ",USBW_LBA+USBW_COUNT-1);
+    log_text("USB experimental snapshot SHA-256: "); log_text(USBW_SNAPSHOT_SHA256); log_text("\n");
+    log_text("USB experimental pattern SHA-256: "); log_text(USBW_PATTERN_SHA256); log_text("\n");
+    static const char owner_token[]="Seyrix Phase 8B.2 disposable QEMU lease";
+    irq_state flags=arch_irq_save();
+    bool claimed=block_usb_experiment_claim(target->block,owner_token,USBW_LBA,USBW_COUNT);
+    arch_irq_restore(flags);
+    if (!claimed) { log_text("USB experimental ownership lease rejected; no write command submitted.\n"); return false; }
+
+    static const char prompt[]="Disposable QEMU regular-file USB write experiment. One run-bound 4096-byte scratch transaction; no restoration.\n";
+    static const char instruction[]="Type the exact one-time confirmation shown below on the USB keyboard.\n";
+    tty_write(prompt,sizeof(prompt)-1); tty_write(instruction,sizeof(instruction)-1);
+    tty_write(USBW_CONFIRMATION,sizeof(USBW_CONFIRMATION)-1); tty_write("\n> ",3);
+    char confirmation[96];
+    if (!tty_runbound_line(confirmation,sizeof(confirmation)) || !usb_text_equal(confirmation,USBW_CONFIRMATION)) {
+        flags=arch_irq_save(); (void)block_usb_experiment_release(target->block,owner_token,false); arch_irq_restore(flags);
+        log_text("USB experimental confirmation rejected; no write command submitted.\n"); return false;
+    }
+    /* Freshly rediscover USB and SCSI identity after confirmation. The exact
+     * current topology must still select this sole run-serial match. */
+    serial_matches=0;
+    for (unsigned int i=0;i<XHCI_DEVICES;++i) {
+        struct xhci_device *d=&c->devices[i];
+        if (d->occupied && d->storage && usb_text_equal(d->usb_serial,USBW_SERIAL)) { ++serial_matches; }
+    }
+    if (serial_matches!=1 || !usbw_revalidate(target)) {
+        flags=arch_irq_save(); (void)block_usb_experiment_release(target->block,owner_token,false); arch_irq_restore(flags);
+        log_text("USB experimental post-confirmation rediscovery failed; no write command submitted.\n"); return false;
+    }
+    log_text("USB experimental one-time run-bound authorization accepted.\n");
+    enum usb_storage_experiment_result result=usb_storage_experimental_transaction(&target->bot,target->block,owner_token);
+    if (result==USB_STORAGE_EXPERIMENT_PATTERN_VERIFIED) {
+        flags=arch_irq_save(); bool released=block_usb_experiment_release(target->block,owner_token,false); arch_irq_restore(flags);
+        if (!released) { log_text("USB experiment lease release failed after verified readback.\n"); return false; }
+        return true;
+    }
+    if (result==USB_STORAGE_EXPERIMENT_OUTCOME_UNKNOWN) {
+        target->bot.online=false;
+        flags=arch_irq_save(); (void)block_usb_experiment_release(target->block,owner_token,true); arch_irq_restore(flags);
+    } else {
+        flags=arch_irq_save(); (void)block_usb_experiment_release(target->block,owner_token,false); arch_irq_restore(flags);
+    }
+    return false;
+}
+#endif

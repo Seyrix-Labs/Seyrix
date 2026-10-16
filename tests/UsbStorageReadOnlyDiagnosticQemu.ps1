@@ -60,7 +60,9 @@ if ($rawBoot) {
         ('-drive if=none,id=usbtest,format=raw,readonly=on,file="{0}"' -f $image),
         '-device usb-storage,drive=usbtest,bus=xhci.0,port=1','-device usb-kbd,bus=xhci.0,port=2')
 }
-$qemu=Start-Process -FilePath (Get-Qemu) -ArgumentList $arguments -RedirectStandardError $errors -WindowStyle Hidden -PassThru
+$launch=@{FilePath=(Get-Qemu);ArgumentList=$arguments;RedirectStandardError=$errors;PassThru=$true}
+if ($IsWindows) { $launch.WindowStyle='Hidden' }
+$qemu=Start-Process @launch
 $client=[Net.Sockets.TcpClient]::new()
 try {
     $deadline=[DateTime]::UtcNow.AddSeconds(30)

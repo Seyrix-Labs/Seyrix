@@ -29,4 +29,7 @@ void usb_input_notice(void);
 void usb_self_test(void);
 void usb_topology_tick(void);
 void usb_topology_start(void);
+#ifdef SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL
+bool usb_storage_experimental_run(void);
+#endif
 #endif

@@ -70,8 +70,12 @@ static enum block_result child_flush(void *context)
 }
 bool block_set_writable(struct block_device *d,block_write_fn write,block_flush_fn flush)
 {
+#ifdef SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL
+    (void)d; (void)write; (void)flush; (void)set_capabilities; return false;
+#else
     if (!set_capabilities(d,write!=0,flush!=0)) { return false; }
     d->write=write; d->flush=flush; d->durability=flush ? BLOCK_DURABILITY_FLUSH : BLOCK_DURABILITY_UNKNOWN; return true;
+#endif
 }
 #endif
 bool block_set_durability(struct block_device *d,enum block_driver driver,enum block_durability durability,enum block_operation operation)
@@ -106,6 +110,9 @@ void block_offline(struct block_device *d)
 }
 struct block_device *block_partition(struct block_device *parent,const char *name,uint64_t first,uint64_t count)
 {
+#ifdef SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL
+    if (live(parent) && parent->usb_write_owner) { return 0; }
+#endif
 #ifdef SEYRIX_PHASE8A
     if (live(parent) && parent->writer_owner) { return 0; }
 #endif
@@ -140,6 +147,38 @@ bool block_retain(struct block_device *d)
 }
 void block_release(struct block_device *d) { if (live(d) && d->references) { --d->references; } }
 struct block_device *block_at(unsigned int i) { return i<BLOCK_LIMIT && devices[i].id ? &devices[i] : 0; }
+#ifdef SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL
+bool block_usb_experiment_claim(struct block_device *d,const void *owner,uint64_t first,uint64_t count)
+{
+    if (!owner || !live(d) || d->driver!=BLOCK_DRIVER_USB_BOT || d->parent || d->offline ||
+        !d->readable || d->writable || d->write || d->flush || d->references ||
+        d->usb_write_owner || d->outstanding_writes || d->uncertain_write || d->sync_frozen ||
+        !count || !first || first>=d->blocks || count>d->blocks-first) { return false; }
+    for (unsigned int i=0;i<BLOCK_LIMIT;++i) {
+        if (devices[i].id && devices[i].parent==d) { return false; }
+    }
+    irq_state f=arch_irq_save();
+    if (!block_retain(d)) { arch_irq_restore(f); return false; }
+    d->usb_write_owner=owner; d->usb_write_first=first; d->usb_write_count=count;
+    arch_irq_restore(f); return true;
+}
+bool block_usb_experiment_owns(const struct block_device *d,const void *owner,uint64_t first,uint64_t count)
+{
+    return owner && d && live(d) && d->driver==BLOCK_DRIVER_USB_BOT && d->usb_write_owner==owner &&
+        d->references==1 && d->usb_write_first==first && d->usb_write_count==count &&
+        !d->usb_write_outcome_unknown && !d->offline;
+}
+bool block_usb_experiment_release(struct block_device *d,const void *owner,bool outcome_unknown)
+{
+    if (!owner || !live(d) || d->parent || d->usb_write_owner!=owner || d->references!=1) { return false; }
+    if (outcome_unknown) {
+        d->usb_write_outcome_unknown=true; d->sync_frozen=true; d->uncertain_write=true;
+        return true; /* Keep the lease and reference until reboot. */
+    }
+    d->usb_write_owner=0; d->usb_write_first=0; d->usb_write_count=0;
+    block_release(d); return true;
+}
+#endif
 enum block_result block_validate(const struct block_device *d,uint64_t lba,uint32_t count,const void *buffer,size_t length)
 {
     if (!live(d) || !buffer || !count || count>SIZE_MAX/d->sector_size || length!=(size_t)count*d->sector_size) { return BLOCK_INVALID; }
@@ -150,6 +189,13 @@ enum block_result block_validate(const struct block_device *d,uint64_t lba,uint3
 enum block_result block_read(struct block_device *d,uint64_t lba,uint32_t count,void *buffer,size_t length)
 {
     enum block_result r=block_validate(d,lba,count,buffer,length);
+#ifdef SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL
+    if (r==BLOCK_OK) {
+        const struct block_device *root=d;
+        while (root->parent) { root=root->parent; }
+        if (root->usb_write_owner) { return BLOCK_BUSY; }
+    }
+#endif
 #ifdef SEYRIX_4K_RUNBOUND
     if (r!=BLOCK_OK || !run_read_gate(d,lba,count,length)) { return r!=BLOCK_OK ? r : BLOCK_UNSUPPORTED; }
     r=!d->readable ? BLOCK_UNSUPPORTED : d->read(d->context,lba,count,buffer,length);
@@ -201,7 +247,13 @@ static enum block_result write_with_owner(struct block_device *d,const void *own
     arch_irq_restore(f); return r;
 }
 enum block_result block_write(struct block_device *d,uint64_t lba,uint32_t count,const void *buffer,size_t length)
-{ return write_with_owner(d,0,lba,count,buffer,length); }
+{
+#ifdef SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL
+    (void)d; (void)lba; (void)count; (void)buffer; (void)length; (void)&write_with_owner; return BLOCK_UNSUPPORTED;
+#else
+    return write_with_owner(d,0,lba,count,buffer,length);
+#endif
+}
 #ifdef SEYRIX_PHASE8A
 bool block_writer_claim(struct block_device *d,const void *owner)
 {
@@ -232,6 +284,9 @@ enum block_result block_write_owned(struct block_device *d,const void *owner,uin
 { return !owner ? BLOCK_INVALID : write_with_owner(d,owner,lba,count,buffer,length); }
 #endif
 enum block_result block_flush(struct block_device *d) {
+#ifdef SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL
+    (void)d; return BLOCK_UNSUPPORTED;
+#else
 #if defined(SEYRIX_PHYSICAL_WRITE) || defined(SEYRIX_PHYSICAL_ACCEPTANCE)
     if (!physical_write_target || d!=physical_write_target) { return BLOCK_UNSUPPORTED; }
 #endif
@@ -248,7 +303,9 @@ enum block_result block_flush(struct block_device *d) {
 #ifdef SEYRIX_4K_RUNBOUND
     run_flush_result(r);
 #endif
-    return r; }
+    return r;
+#endif
+}
 #endif
 uint32_t block_sector_size(const struct block_device *d) { return live(d) ? d->sector_size : 0; }
 uint64_t block_sector_count(const struct block_device *d) { return live(d) ? d->blocks : 0; }

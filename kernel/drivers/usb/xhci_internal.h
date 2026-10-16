@@ -32,6 +32,12 @@ struct xhci_device {
     bool mouse, input_notified;
     uint64_t report_trb;
     uint16_t vid, pid;
+#ifdef SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL
+    uint16_t bcd_device;
+    char usb_serial[64];
+    size_t usb_serial_length, vpd80_length, vpd83_length;
+    uint8_t vpd80[255], vpd83[255];
+#endif
     uint32_t report_length, report_completions, report_valid, report_invalid, report_arms;
     uint32_t report_code, report_remaining;
     unsigned int diagnostic_samples;
@@ -94,6 +100,10 @@ bool xhci_command(struct xhci_controller *c, uint64_t parameter, uint32_t contro
 bool xhci_request_wait(struct xhci_controller *c);
 void xhci_delay(unsigned int ticks);
 void xhci_input_disconnect(struct xhci_device *);
+#ifdef SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL
+bool xhci_storage_experimental_controller(struct xhci_controller *);
+bool xhci_storage_experimental_run(void);
+#endif
 void xhci_mouse_diagnostics(struct xhci_controller *);
 void xhci_ports(struct xhci_controller *c);
 void xhci_topology_service(struct xhci_controller *c);

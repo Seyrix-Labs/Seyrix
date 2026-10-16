@@ -121,15 +121,31 @@ static _Noreturn void phase1_on_stack(void)
 #ifdef SEYRIX_REGRESSION
     process_basic_test();
 #endif
+#ifndef SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL
     framebuffer_startup_checkpoint(1);
     arch_syscall_init();
     framebuffer_startup_checkpoint(2);
     framebuffer_startup_checkpoint(3);
+#endif
     framebuffer_boot_trace(23);
     boot_checkpoint(BOOT_SCHEDULER,BOOT_ENTER);
     scheduler_init();
     boot_checkpoint(BOOT_SCHEDULER,BOOT_DONE);
     framebuffer_boot_trace(24);
+#ifdef SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL
+    scheduler_enable_preemption();
+    tty_init(); keyboard_init();
+    log_text("USB WRITE EXPERIMENTAL build: no initramfs mount, shell, or syscall initialization.\n");
+    boot_checkpoint(BOOT_USB,BOOT_ENTER);
+    bool experimental_usb=usb_init();
+    boot_checkpoint(BOOT_USB,experimental_usb ? BOOT_DONE : BOOT_UNAVAILABLE);
+    if (experimental_usb && usb_storage_experimental_run()) {
+        log_text("USB WRITE EXPERIMENTAL transaction completed. Idle until reboot; no restoration path is present.\n");
+    } else {
+        log_text("USB WRITE EXPERIMENTAL transaction rejected or outcome unknown. Idle until reboot.\n");
+    }
+    for (;;) { arch_idle_wait(); }
+#else
     framebuffer_startup_checkpoint(4);
 #if SEYRIX_PHASE7C3
     scheduler_enable_preemption();
@@ -389,6 +405,7 @@ static _Noreturn void phase1_on_stack(void)
     log_text("Entering kernel idle loop.\n");
     thread_block();
     kernel_panic("Bootstrap unexpectedly resumed");
+#endif
 }
 
 _Noreturn void kernel_main(void)

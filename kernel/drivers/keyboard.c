@@ -64,6 +64,6 @@ void keyboard_init(void)
     arch_irq_restore(flags);
 }
 unsigned int keyboard_dropped(void) { return dropped; }
-#if defined(SEYRIX_PHYSICAL_WRITE) || defined(SEYRIX_PHYSICAL_ACCEPTANCE) || defined(SEYRIX_4K_RUNBOUND_VERIFY)
+#if defined(SEYRIX_PHYSICAL_WRITE) || defined(SEYRIX_PHYSICAL_ACCEPTANCE) || defined(SEYRIX_4K_RUNBOUND_VERIFY) || defined(SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL)
 void keyboard_discard_input(void) { irq_state f=arch_irq_save(); head=tail=used=0; arch_irq_restore(f); }
 #endif

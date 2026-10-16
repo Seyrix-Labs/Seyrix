@@ -42,6 +42,11 @@ struct block_device {
 #ifdef SEYRIX_PHASE8A
     const void *writer_owner;
 #endif
+#ifdef SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL
+    const void *usb_write_owner;
+    uint64_t usb_write_first, usb_write_count;
+    bool usb_write_outcome_unknown;
+#endif
 };
 #ifdef SEYRIX_PHASE8A
 /* Registry control, IF clear. This reserves ownership; the SXFS adapter must
@@ -49,6 +54,13 @@ struct block_device {
 bool block_writer_claim(struct block_device *,const void *);
 bool block_writer_release(struct block_device *,const void *);
 enum block_result block_write_owned(struct block_device *,const void *,uint64_t,uint32_t,const void *,size_t);
+#endif
+#ifdef SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL
+/* The isolated QEMU experiment leases one disposable USB root and one exact
+ * interval. Generic block reads and writes remain disabled while leased. */
+bool block_usb_experiment_claim(struct block_device *,const void *,uint64_t,uint64_t);
+bool block_usb_experiment_owns(const struct block_device *,const void *,uint64_t,uint64_t);
+bool block_usb_experiment_release(struct block_device *,const void *,bool);
 #endif
 /* Kernel buffers only; synchronous, exact buffer length, no partial success.
  * Registry mutations: boot/control thread, IF clear. IDs never reused.

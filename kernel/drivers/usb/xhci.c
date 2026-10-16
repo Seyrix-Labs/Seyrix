@@ -318,7 +318,29 @@ bool xhci_request_wait(struct xhci_controller *c)
         ++c->errors;
         /* Timed-out ring cannot be reused: late completion must never satisfy
          * another request at the same address after wrap. Quarantine controller. */
-        if (!c->request.done) { c->failed = true; }
+        if (!c->request.done) {
+            c->failed = true;
+#ifdef SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL
+            c->quarantined=true;
+            if (c->published && c->capabilities_valid) {
+                /* A late transfer may still reference controller-owned DMA.
+                 * Mask device interrupts, request halt, then disable PCI bus
+                 * mastering. Keep every DMA page resident for the reboot. */
+                xhci_write(c,c->runtime+0x20,1u);
+                xhci_write(c,c->op,xhci_read(c,c->op)&~5u);
+                xhci_irq_disable(c);
+                for (unsigned int i=0;i<XHCI_DEVICES;++i) {
+                    struct xhci_device *d=&c->devices[i];
+                    if (d->occupied) {
+                        d->active=false; d->quarantined=true;
+                        if (d->storage) { d->bot.online=false; }
+                        xhci_input_disconnect(d);
+                    }
+                }
+                xhci_diagnostic("USB: timed-out xHCI controller quarantined; interrupts masked, bus mastering disabled, DMA retained.\n");
+            }
+#endif
+        }
     }
     c->request.expected = 0; c->request.data = 0; c->request.setup = 0; return ok;
 }
@@ -539,6 +561,13 @@ bool xhci_init(struct pci_device pci)
     log_hex("USB resident MMIO page-table pages: ",c->mapping_pages);
     return ok;
 }
+#ifdef SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL
+bool xhci_storage_experimental_run(void)
+{
+    if (controller_count!=1) { xhci_diagnostic("USB experimental run rejected: expected exactly one xHCI controller.\n"); return false; }
+    return xhci_storage_experimental_controller(&controllers[0]);
+}
+#endif
 static bool shutdown_wait_halted(struct xhci_controller *c)
 {
 #if defined(SEYRIX_PHASE7E_XHCI_TIMEOUT)

@@ -21,7 +21,7 @@ char ps2_keyboard_decode(struct ps2_decoder *,uint8_t);
 bool ps2_keyboard_init(void);
 void keyboard_push(char c);
 void keyboard_init(void);
-#if defined(SEYRIX_PHYSICAL_WRITE) || defined(SEYRIX_PHYSICAL_ACCEPTANCE) || defined(SEYRIX_4K_RUNBOUND_VERIFY)
+#if defined(SEYRIX_PHYSICAL_WRITE) || defined(SEYRIX_PHYSICAL_ACCEPTANCE) || defined(SEYRIX_4K_RUNBOUND_VERIFY) || defined(SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL)
 void keyboard_discard_input(void);
 #endif
 unsigned int keyboard_dropped(void);

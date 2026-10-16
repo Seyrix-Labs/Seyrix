@@ -100,10 +100,16 @@ static bool discover(struct pci_device d, uint32_t class_code, void *context)
 bool usb_init(void)
 {
     usb_self_test(); unsigned int found = 0;
-    pci_enumerate(discover,&found); usb_topology_start();
+    pci_enumerate(discover,&found);
+#ifndef SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL
+    usb_topology_start();
+#endif
     if (!found) { log_text("USB: no xHCI controller; PS/2 remains available.\n"); }
     return found != 0;
 }
+#ifdef SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL
+bool usb_storage_experimental_run(void) { return xhci_storage_experimental_run(); }
+#endif
 void usb_stats(void) { xhci_stats(); }
 static char emitted[32]; static unsigned int emitted_count;
 static void test_emit(char c, void *context)

@@ -3,6 +3,7 @@ param([switch]$Patriot4KActivation, [switch]$Patriot4KActivationVerifier, [switc
     [string]$UsbFault='None',
     [ValidateSet('Default','MSI','INTx')][string]$NvmeIrq='Default',
     [ValidateSet('Default','MSI','INTx')][string]$AhciIrq='Default', [switch]$UsbStorageReadOnlyDiagnostic,
+    [switch]$UsbStorageWriteExperimental, [string]$UsbWriteRunConfig='',
     [switch]$Phase7C1, [switch]$Phase7C3, [switch]$Phase7D, [switch]$Phase8A, [switch]$Phase8B, [switch]$Phase8C, [ValidateRange(0,3)][int]$Phase8CInterruptionStage=0, [switch]$PhysicalStorageWriteTest, [switch]$PhysicalStorageIdentity, [switch]$PhysicalAuthorizationDiagnostic,
     [string]$PhysicalStorageWriteTarget='', [string]$PhysicalStorageWriteConfirmation='',
     [string]$PhysicalStorageWriteSerial='', [string]$PhysicalStorageWriteWwn='',
@@ -37,9 +38,94 @@ if (($Phase8C -and ($Phase8A -or $Phase8B)) -or ($Phase8B -and $Phase8A)) { thro
 if ($Phase8B -or $Phase8C) { $Phase8A=[switch]::new($true) }
 if ($Phase8A -and ($PhysicalAcceptance -or $PhysicalStorageIdentity -or $PhysicalStorageWriteTest -or $PhysicalAuthorizationDiagnostic -or $PhysicalPartitionPreflight -or $Phase7D -or $Regression -or $Phase7A -or $Phase7C1 -or $Phase7C3 -or $Phase6B1 -or $Phase6B2 -or $Test -ne 'Normal')) { throw 'Phase8A requires an isolated virtual-filesystem build; physical and other test modes are forbidden.' }
 if ($UsbStorageReadOnlyDiagnostic -and ($PhysicalAcceptance -or $PhysicalStorageIdentity -or $PhysicalStorageWriteTest -or $PhysicalAuthorizationDiagnostic -or $PhysicalPartitionPreflight -or $PhysicalBootTrace -or $EarlyFramebufferDiagnostic -or $NoFramebuffer -or $StartupCheckpoint -or $DescriptorCheckpoint -or $ConsoleVisibility -or $Phase7D -or $Regression -or $Phase7A -or $Phase7C1 -or $Phase7C3 -or $Phase8A -or $Phase8B -or $Phase8C -or $Phase6B1 -or $Phase6B2 -or $GraphicsTest -or $PanicTest -or $UsbPoll -or $UsbFault -ne 'None' -or $NvmeDiagnostic -or $DisableNvme -or $PciLegacy -or $PciIrqDeliveryTest -or $NvmeIrq -ne 'Default' -or $AhciIrq -ne 'Default' -or $BootCheckpoint -ne 0 -or $Test -ne 'Normal')) { throw 'USB storage read-only diagnostic requires an isolated normal boot with no physical authorization or test mode.' }
-$temporaryBuild = Join-Path $script:Build '.tmp/build'
+$usbWriteConfig=$null
+if ($UsbStorageWriteExperimental) {
+    if (!$UsbWriteRunConfig -or !(Test-Path -LiteralPath $UsbWriteRunConfig -PathType Leaf)) { throw 'USB storage write experiment requires a freshly generated run config from tests/UsbStorageWriteQemu.ps1.' }
+    if ($UsbStorageReadOnlyDiagnostic -or $PhysicalAcceptance -or $PhysicalStorageIdentity -or $PhysicalStorageWriteTest -or $PhysicalAuthorizationDiagnostic -or $PhysicalPartitionPreflight -or $PhysicalBootTrace -or $Phase7D -or $Phase8A -or $Phase8B -or $Phase8C -or $Regression -or $Phase7A -or $Phase7C1 -or $Phase7C3 -or $Phase6B1 -or $Phase6B2 -or $GraphicsTest -or $PanicTest -or $UsbPoll -or $UsbFault -ne 'None' -or $NvmeDiagnostic -or $DisableNvme -or $PciLegacy -or $PciIrqDeliveryTest -or $NoFramebuffer -or $EarlyFramebufferDiagnostic -or $StartupCheckpoint -or $DescriptorCheckpoint -or $ConsoleVisibility -or $NvmeIrq -ne 'Default' -or $AhciIrq -ne 'Default' -or $BootCheckpoint -ne 0 -or $Test -ne 'Normal' -or $PhysicalStorageWriteTarget -or $PhysicalStorageWriteConfirmation -or $PhysicalStorageWriteSerial -or $PhysicalStorageWriteWwn -or $PhysicalStorageWriteController -or $PhysicalStorageWritePort -ne -1) { throw 'USB storage write experiment requires BootCheckpoint 0 and excludes every other diagnostic, physical-write, filesystem and test mode.' }
+    try { $usbWriteConfig=Get-Content -LiteralPath $UsbWriteRunConfig -Raw | ConvertFrom-Json -AsHashtable } catch { throw "Malformed USB write run config: $($_.Exception.Message)" }
+    foreach ($field in @('run_id','created_utc','fixture_directory','manifest_path','target_path','target_bytes','target_initial_sha256','physical_scratch_lba','usb_serial','confirmation','owner_declaration','scenario','sector_size','block_count','scratch_lba','scratch_count','write_opcode','snapshot_hex','pattern_hex','snapshot_sha256','pattern_sha256')) {
+        if (!$usbWriteConfig.ContainsKey($field)) { throw "USB write run config is missing '$field'." }
+    }
+    if ($usbWriteConfig.run_id -cnotmatch '^[0-9a-f]{32}$' -or $usbWriteConfig.usb_serial -cne "SYR-$($usbWriteConfig.run_id.Substring(0,16))" -or $usbWriteConfig.confirmation -cne "write-$($usbWriteConfig.run_id)" -or $usbWriteConfig.owner_declaration -cne 'fresh-disposable-regular-file-backed-qemu-disk') { throw 'USB write run config identity, owner declaration, or one-time confirmation is malformed.' }
+    if ($usbWriteConfig.scenario -notin @('success','readonly','missing-target','duplicate-target','decoy-target','out-of-bounds','first-valid-lba','last-valid-lba')) { throw 'Unknown USB write QEMU scenario.' }
+    if ([int]$usbWriteConfig.sector_size -notin @(512,4096) -or [long]$usbWriteConfig.block_count -ne (16777216/[int]$usbWriteConfig.sector_size) -or [int]$usbWriteConfig.scratch_count -ne (4096/[int]$usbWriteConfig.sector_size)) { throw 'USB write run config has invalid fixture geometry or a non-4096-byte transaction.' }
+    $requiredLba = switch ($usbWriteConfig.scenario) {
+        'out-of-bounds' { [long]$usbWriteConfig.block_count }
+        'first-valid-lba' { [long]1 }
+        'last-valid-lba' { [long]$usbWriteConfig.block_count-[long]$usbWriteConfig.scratch_count }
+        default { [long]128 }
+    }
+    if ([int]$usbWriteConfig.write_opcode -notin @(0x2a,0x8a) -or [long]$usbWriteConfig.scratch_lba -ne $requiredLba -or [long]$usbWriteConfig.scratch_lba -eq 0 -or [long]$usbWriteConfig.physical_scratch_lba -ne $(if ($usbWriteConfig.scenario -eq 'out-of-bounds') {128} else {$requiredLba})) { throw 'USB write run config has an unsupported command or scratch interval.' }
+    $fixtureRoot=[IO.Path]::GetFullPath((Join-Path $script:Build 'verification/usb-storage-write-qemu'))+[IO.Path]::DirectorySeparatorChar
+    $fixtureDirectory=[IO.Path]::GetFullPath([string]$usbWriteConfig.fixture_directory)
+    $fixtureManifestPath=[IO.Path]::GetFullPath([string]$usbWriteConfig.manifest_path)
+    $targetPath=[IO.Path]::GetFullPath([string]$usbWriteConfig.target_path)
+    if (!$fixtureDirectory.StartsWith($fixtureRoot,[StringComparison]::OrdinalIgnoreCase) -or [IO.Path]::GetDirectoryName($targetPath) -cne $fixtureDirectory -or [IO.Path]::GetFileName($targetPath) -cne 'target.img' -or [IO.Path]::GetDirectoryName($fixtureManifestPath) -cne $fixtureDirectory -or [IO.Path]::GetFileName($fixtureManifestPath) -cne 'manifest.json' -or !(Test-Path -LiteralPath $fixtureManifestPath -PathType Leaf) -or !(Test-Path -LiteralPath $targetPath -PathType Leaf)) { throw 'USB write fixture paths must remain inside a fresh build/verification fixture directory.' }
+    $fixtureProbe=$fixtureDirectory
+    while ($true) {
+        $fixtureItem=Get-Item -LiteralPath $fixtureProbe -Force
+        if ($fixtureItem.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'USB write fixture directories may not contain links or reparse points.' }
+        if ($fixtureProbe -ceq $fixtureRoot.TrimEnd([IO.Path]::DirectorySeparatorChar)) { break }
+        $fixtureParent=[IO.Path]::GetDirectoryName($fixtureProbe)
+        if ($fixtureParent -ceq $fixtureRoot.TrimEnd([IO.Path]::DirectorySeparatorChar)) { $fixtureProbe=$fixtureParent; continue }
+        if (!$fixtureParent.StartsWith($fixtureRoot,[StringComparison]::OrdinalIgnoreCase)) { throw 'USB write fixture path escaped the approved verification directory.' }
+        $fixtureProbe=$fixtureParent
+    }
+    $targetItem=Get-Item -LiteralPath $targetPath -Force
+    if (($targetItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -or [long]$targetItem.Length -ne 16777216 -or [long]$usbWriteConfig.target_bytes -ne 16777216 -or $usbWriteConfig.target_initial_sha256 -cnotmatch '^[0-9a-f]{64}$') { throw 'USB write target must be a fresh 16 MiB regular-file fixture.' }
+    $fixtureAge=[DateTimeOffset]::UtcNow-[DateTimeOffset]::Parse([string]$usbWriteConfig.created_utc)
+    if ($fixtureAge.TotalMinutes -lt 0 -or $fixtureAge.TotalMinutes -gt 30) { throw 'USB write fixture config is expired or has a future timestamp.' }
+    if ($usbWriteConfig.snapshot_hex -cnotmatch '^[0-9a-f]{8192}$' -or $usbWriteConfig.pattern_hex -cnotmatch '^[0-9a-f]{8192}$' -or $usbWriteConfig.snapshot_sha256 -cnotmatch '^[0-9a-f]{64}$' -or $usbWriteConfig.pattern_sha256 -cnotmatch '^[0-9a-f]{64}$') { throw 'USB write run config snapshot/pattern bytes or SHA-256 fields are malformed.' }
+    $snapshotBytes=[Convert]::FromHexString($usbWriteConfig.snapshot_hex); $patternBytes=[Convert]::FromHexString($usbWriteConfig.pattern_hex)
+    $sha=[Security.Cryptography.SHA256]::Create()
+    try {
+        $snapshotHash=[Convert]::ToHexString($sha.ComputeHash($snapshotBytes)).ToLowerInvariant()
+        $patternHash=[Convert]::ToHexString($sha.ComputeHash($patternBytes)).ToLowerInvariant()
+    } finally { $sha.Dispose() }
+    if ($snapshotHash -cne $usbWriteConfig.snapshot_sha256 -or $patternHash -cne $usbWriteConfig.pattern_sha256) { throw 'USB write run config byte arrays do not match their SHA-256 records.' }
+    $targetHash=(Get-FileHash -LiteralPath $targetPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($targetHash -cne $usbWriteConfig.target_initial_sha256) { throw 'USB write target bytes changed after the run config was generated.' }
+    $targetStream=[IO.File]::OpenRead($targetPath)
+    try {
+        $null=$targetStream.Seek([long]$usbWriteConfig.physical_scratch_lba*[long]$usbWriteConfig.sector_size,[IO.SeekOrigin]::Begin)
+        $observedSnapshot=[byte[]]::new(4096)
+        if ($targetStream.Read($observedSnapshot,0,$observedSnapshot.Length) -ne $observedSnapshot.Length -or [Convert]::ToHexString($observedSnapshot).ToLowerInvariant() -cne $usbWriteConfig.snapshot_hex) { throw 'USB write target scratch bytes do not match the external snapshot.' }
+    } finally { $targetStream.Dispose() }
+    $python=Find-Tool 'python3' 'SEYRIX_PYTHON'
+    & $python (Join-Path $PSScriptRoot '../tests/usbwrite/qemu_fixture.py') preflight --manifest $fixtureManifestPath | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Disposable regular-file QEMU fixture preflight failed.' }
+} elseif ($UsbWriteRunConfig) { throw 'UsbWriteRunConfig is valid only with UsbStorageWriteExperimental.' }
+$experimentalBuildRoot=Join-Path $script:Build 'usb-write-experimental'
+$buildRoot=if ($UsbStorageWriteExperimental) {$experimentalBuildRoot} else {$script:Build}
+$temporaryBuild = Join-Path $buildRoot '.tmp/build'
 if (Test-Path -LiteralPath $temporaryBuild) { Remove-Item -LiteralPath $temporaryBuild -Recurse -Force }
 New-Item -ItemType Directory -Path $temporaryBuild -Force | Out-Null
+if ($UsbStorageWriteExperimental) {
+    $snapshotC=(($snapshotBytes | ForEach-Object { '0x{0:x2}' -f $_ }) -join ',')
+    $patternC=(($patternBytes | ForEach-Object { '0x{0:x2}' -f $_ }) -join ',')
+    $header=@(
+        '#ifndef USB_STORAGE_WRITE_CONFIG_H','#define USB_STORAGE_WRITE_CONFIG_H','#include <stdint.h>',
+        "#define USBW_RUN_ID `"$($usbWriteConfig.run_id)`"",
+        "#define USBW_SERIAL `"$($usbWriteConfig.usb_serial)`"",
+        "#define USBW_CONFIRMATION `"$($usbWriteConfig.confirmation)`"",
+        '#define USBW_VENDOR "QEMU"','#define USBW_PRODUCT "QEMU HARDDISK"','#define USBW_REVISION "2.5+"',
+        '#define USBW_VID UINT16_C(0x46f4)','#define USBW_PID UINT16_C(0x0001)','#define USBW_BCD_DEVICE UINT16_C(0x0000)',
+        '#define USBW_PCI_VENDOR UINT16_C(0x1b36)','#define USBW_PCI_DEVICE_ID UINT16_C(0x000d)',
+        '#define USBW_PCI_SEGMENT UINT16_C(0)','#define USBW_PCI_BUS UINT8_C(0)','#define USBW_PCI_DEVICE UINT8_C(3)','#define USBW_PCI_FUNCTION UINT8_C(0)',
+        '#define USBW_ROOT_PORT 1u','#define USBW_ROUTE UINT32_C(0)','#define USBW_DEPTH 0u',
+        "#define USBW_SECTOR $([int]$usbWriteConfig.sector_size)u",
+        "#define USBW_BLOCKS UINT64_C($([long]$usbWriteConfig.block_count))",
+        "#define USBW_LBA UINT64_C($([long]$usbWriteConfig.scratch_lba))",
+        "#define USBW_COUNT $([int]$usbWriteConfig.scratch_count)u",
+        "#define USBW_OPCODE 0x$('{0:x2}' -f [int]$usbWriteConfig.write_opcode)",
+        "#define USBW_SNAPSHOT_SHA256 `"$($usbWriteConfig.snapshot_sha256)`"",
+        "#define USBW_PATTERN_SHA256 `"$($usbWriteConfig.pattern_sha256)`"",
+        "#define USBW_SNAPSHOT { $snapshotC }",
+        "#define USBW_PATTERN { $patternC }",
+        '#endif'
+    )
+    Set-Content -LiteralPath (Join-Path $temporaryBuild 'usb_storage_write_config.h') -Value $header -Encoding ascii
+}
 if ($PhysicalAcceptance) {
     if ($PhysicalStorageWriteTest -or $PhysicalStorageIdentity -or $PhysicalAuthorizationDiagnostic -or $PhysicalPartitionPreflight -or $PhysicalStorageWriteConfirmation -or $PhysicalStorageWriteTarget -or $PhysicalStorageWriteSerial -or $PhysicalStorageWriteWwn -or $PhysicalStorageWriteController -or $PhysicalStorageWritePort -ne -1) { throw 'Acceptance uses only the compiled fixed profile; no overrides or legacy modes.' }
     $PhysicalAuthorizationDiagnostic=[switch]::new($true)
@@ -76,8 +162,8 @@ if ($DescriptorCheckpoint -and (!$EarlyFramebufferDiagnostic -or $BootCheckpoint
 if ($StartupCheckpoint -and (!$EarlyFramebufferDiagnostic -or $BootCheckpoint -ne 0 -or $DescriptorCheckpoint -or !$DisableNvme -or $NvmeDiagnostic -or $Regression -or $Phase7A -or $Phase6B1 -or $Phase6B2 -or $PanicTest -or $Test -ne 'Normal')) { throw 'StartupCheckpoint requires EarlyFramebufferDiagnostic, BootCheckpoint 0, DisableNvme and the normal startup path.' }
 # A failed build must leave no usable stale deliverable.
 if ($ConsoleVisibility -and ($EarlyFramebufferDiagnostic -or $StartupCheckpoint -or $DescriptorCheckpoint -or !$DisableNvme -or $NvmeDiagnostic -or $Regression -or $Phase7A -or $Phase6B1 -or $Phase6B2 -or $PanicTest -or $Test -ne 'Normal')) { throw 'ConsoleVisibility requires DisableNvme and ordinary startup without early fills, startup checkpoints or alternate test modes.' }
-foreach ($name in @('seyrix-kernel.elf','libseyrix.o','hello.elf','abihello.elf','filetest.elf','fatfiletest.elf','sh.elf','ttytest.elf','ttyfault.elf','ttyprogress.elf','sxfstest.elf','initramfs.sxr','seyrix.iso')) {
-    $outputPath = Join-Path $script:Build $name
+foreach ($name in $(if ($UsbStorageWriteExperimental) {@('seyrix-kernel.elf','kernel.map','initramfs.sxr','seyrix-usb-write-experimental.iso','experimental-build.json')} else {@('seyrix-kernel.elf','libseyrix.o','hello.elf','abihello.elf','filetest.elf','fatfiletest.elf','sh.elf','ttytest.elf','ttyfault.elf','ttyprogress.elf','sxfstest.elf','initramfs.sxr','seyrix.iso')})) {
+    $outputPath = Join-Path $buildRoot $name
     if (Test-Path -LiteralPath $outputPath) { Remove-Item -LiteralPath $outputPath -Force }
 }
 & "$PSScriptRoot/Configure.ps1"
@@ -114,7 +200,7 @@ if ($PanicTest -and $Test -ne 'Normal') { throw 'PanicTest cannot be combined wi
 $flags = @('--target=x86_64-unknown-none-elf', '-ffreestanding', '-fno-stack-protector',
     '-fno-pic', '-fno-pie', '-mno-red-zone', '-mcmodel=kernel', '-mgeneral-regs-only',
     '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '-g', '-O2',
-    '-I', "$script:Root/kernel/include", '-I', "$script:Root/kernel/include/third_party")
+    '-I', "$script:Root/kernel/include", '-I', "$script:Root/kernel/include/third_party", '-I', $temporaryBuild)
 if ($GraphicsTest) { $flags += '-DSEYRIX_GRAPHICS_TEST' }
 foreach ($source in $sources) {
     $object = Join-Path $temporaryBuild (($source -replace '[/\\.]', '_') + '.o')
@@ -132,6 +218,7 @@ foreach ($source in $sources) {
     if ($Phase7D) { $arguments += "-DSEYRIX_PHASE7D=1" }
     if ($Phase8A) { $arguments += '-DSEYRIX_PHASE8A=1' }
     if ($UsbStorageReadOnlyDiagnostic) { $arguments += '-DSEYRIX_USB_STORAGE_READONLY_DIAGNOSTIC=1' }
+    if ($UsbStorageWriteExperimental) { $arguments += '-DSEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL=1' }
     if ($Phase8B) { $arguments += '-DSEYRIX_PHASE8B=1' }
     if ($Phase8C) { $arguments += '-DSEYRIX_PHASE8C=1' }
     if ($Phase8CInterruptionStage) { $arguments += "-DSEYRIX_PHASE8C_INTERRUPT=$Phase8CInterruptionStage" }
@@ -179,8 +266,21 @@ foreach ($source in $sources) {
 }
 Invoke-Tool $tools.Lld (@('-m', 'elf_x86_64', '-static', '--no-undefined', '--fatal-warnings',
     '-z', 'max-page-size=0x1000', '-z', 'noexecstack', '-T', "$script:Root/kernel/arch/x86_64/linker.ld",
-    '-Map', "$script:Build/kernel.map", '-o', "$script:Build/seyrix-kernel.elf") + $objects)
-Write-Host "Built $script:Build/seyrix-kernel.elf (PanicTest=$PanicTest, Test=$Test)"
+    '-Map', (Join-Path $buildRoot 'kernel.map'), '-o', (Join-Path $buildRoot 'seyrix-kernel.elf')) + $objects)
+Write-Host "Built $(Join-Path $buildRoot 'seyrix-kernel.elf') (PanicTest=$PanicTest, Test=$Test)"
+
+if ($UsbStorageWriteExperimental) {
+    # Limine requires one module for the shared boot contract. The isolated
+    # kernel never mounts or parses it; no shell or userspace image is built.
+    [IO.File]::WriteAllBytes((Join-Path $buildRoot 'initramfs.sxr'),[byte[]]::new(64))
+    $experimentMarker=[ordered]@{experimental=$true;run_id=$usbWriteConfig.run_id;config_path=[IO.Path]::GetFullPath($UsbWriteRunConfig);target_path=$targetPath;target_sha256=$targetHash;created_utc=$usbWriteConfig.created_utc}
+    $experimentMarker | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $buildRoot 'experimental-build.json') -Encoding ascii
+    Remove-Item -LiteralPath $temporaryBuild -Recurse -Force
+    & "$PSScriptRoot/New-Image.ps1" -UsbStorageWriteExperimental -ExperimentalOutputRoot $buildRoot
+    if (!$?) { throw 'Experimental USB write ISO packaging failed.' }
+    Write-Host "Built isolated USB write experiment at $(Join-Path $buildRoot 'seyrix-usb-write-experimental.iso') for run $($usbWriteConfig.run_id); no initramfs mount, shell, or syscall initialization."
+    return
+}
 
 $userFlags = @('--target=x86_64-unknown-none-elf', '-std=c17', '-Wall', '-Wextra', '-Werror', '-Wpedantic', '-ffreestanding', '-fno-builtin', '-fno-stack-protector', '-fno-pic', '-fno-pie', '-mno-red-zone', '-mgeneral-regs-only', '-mcmodel=small', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '-O2', '-I', "$script:Root/userland/libc/include", '-I', "$script:Root/userland/include", '-I', "$script:Root/kernel/include")
 $library = @()

@@ -23,6 +23,9 @@ struct usb_bot {
     uint32_t sector;
     char vendor[9], product[17], revision[5];
     bool removable, online;
+#ifdef SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL
+    bool experiment_used;
+#endif
 };
 bool usb_cbw(uint8_t [31], uint32_t, const uint8_t *, unsigned int, uint32_t);
 enum usb_scsi_result usb_csw(const uint8_t *, size_t, uint32_t, uint32_t, uint32_t);
@@ -34,4 +37,14 @@ enum usb_scsi_result usb_scsi_command(struct usb_bot *, const uint8_t *, unsigne
 bool usb_scsi_discover(struct usb_bot *);
 void usb_storage_report(void);
 bool usb_storage_online(void *);
+#ifdef SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL
+enum usb_storage_experiment_result {
+    USB_STORAGE_EXPERIMENT_REJECTED,
+    USB_STORAGE_EXPERIMENT_PREFLIGHT_FAILED,
+    USB_STORAGE_EXPERIMENT_OUTCOME_UNKNOWN,
+    USB_STORAGE_EXPERIMENT_PATTERN_VERIFIED
+};
+bool usb_storage_experimental_vpd(struct usb_bot *,uint8_t [255],size_t *,uint8_t [255],size_t *);
+enum usb_storage_experiment_result usb_storage_experimental_transaction(struct usb_bot *,struct block_device *,const void *);
+#endif
 #endif
