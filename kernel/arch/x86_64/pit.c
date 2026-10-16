@@ -25,11 +25,13 @@ static void timer_interrupt(void *context)
     scheduler_tick();
 #ifndef SEYRIX_STORAGE_IDENTITY
     usb_topology_tick();
+#ifndef SEYRIX_USB_STORAGE_REBOOT_VERIFIER
     nvme_tick();
 #endif
+#ifndef SEYRIX_USB_STORAGE_REBOOT_VERIFIER
     ahci_tick();
-#ifndef SEYRIX_STORAGE_IDENTITY
     virtio_block_tick();
+#endif
 #endif
     framebuffer_visibility_tick();
 }

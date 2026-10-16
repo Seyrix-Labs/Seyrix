@@ -568,6 +568,16 @@ bool xhci_storage_experimental_run(void)
     return xhci_storage_experimental_controller(&controllers[0]);
 }
 #endif
+#ifdef SEYRIX_USB_STORAGE_REBOOT_VERIFIER
+bool xhci_storage_reboot_verify_run(const void *manifest,size_t length)
+{
+    if (controller_count!=1) {
+        log_text("USB_REBOOT_VERIFY_RESULT {\"schema\":1,\"run_id\":\"\",\"classification\":\"VERIFICATION_ERROR\",\"reason\":\"controller_count\",\"lba\":0,\"count\":0,\"bytes\":0,\"snapshot_match\":false,\"pattern_match\":false}\n");
+        return false;
+    }
+    return xhci_storage_reboot_verify_controller(&controllers[0],manifest,length);
+}
+#endif
 static bool shutdown_wait_halted(struct xhci_controller *c)
 {
 #if defined(SEYRIX_PHASE7E_XHCI_TIMEOUT)

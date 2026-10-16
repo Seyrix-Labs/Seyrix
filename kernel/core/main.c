@@ -121,7 +121,7 @@ static _Noreturn void phase1_on_stack(void)
 #ifdef SEYRIX_REGRESSION
     process_basic_test();
 #endif
-#ifndef SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL
+#if !defined(SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL) && !defined(SEYRIX_USB_STORAGE_REBOOT_VERIFIER)
     framebuffer_startup_checkpoint(1);
     arch_syscall_init();
     framebuffer_startup_checkpoint(2);
@@ -144,6 +144,14 @@ static _Noreturn void phase1_on_stack(void)
     } else {
         log_text("USB WRITE EXPERIMENTAL transaction rejected or outcome unknown. Idle until reboot.\n");
     }
+    for (;;) { arch_idle_wait(); }
+#elif defined(SEYRIX_USB_STORAGE_REBOOT_VERIFIER)
+    scheduler_enable_preemption();
+    log_text("USB READ-ONLY REBOOT VERIFIER build: no filesystem, block registry, shell, syscall, or write path.\n");
+    boot_checkpoint(BOOT_USB,BOOT_ENTER);
+    bool verifier_usb=usb_init();
+    boot_checkpoint(BOOT_USB,verifier_usb ? BOOT_DONE : BOOT_UNAVAILABLE);
+    (void)usb_storage_reboot_verify_run(boot_initramfs.address,(size_t)boot_initramfs.size);
     for (;;) { arch_idle_wait(); }
 #else
     framebuffer_startup_checkpoint(4);

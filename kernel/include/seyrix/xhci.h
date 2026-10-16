@@ -16,6 +16,9 @@ bool xhci_init(struct pci_device pci);
 #ifdef SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL
 bool xhci_storage_experimental_run(void);
 #endif
+#ifdef SEYRIX_USB_STORAGE_REBOOT_VERIFIER
+bool xhci_storage_reboot_verify_run(const void *,size_t);
+#endif
 struct shutdown_result xhci_shutdown(void);
 void xhci_stats(void);
 void xhci_ring_self_test(void);

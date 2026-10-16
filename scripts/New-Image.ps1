@@ -1,5 +1,6 @@
-param([switch]$Phase8A,[switch]$Phase8B,[switch]$Phase8C,[switch]$Phase8E,[switch]$Phase8F,[switch]$Phase8G,[switch]$Hardening,[switch]$UsbStorageWriteExperimental,[string]$ExperimentalOutputRoot='')
+param([switch]$Phase8A,[switch]$Phase8B,[switch]$Phase8C,[switch]$Phase8E,[switch]$Phase8F,[switch]$Phase8G,[switch]$Hardening,[switch]$UsbStorageWriteExperimental,[string]$ExperimentalOutputRoot='',[switch]$UsbStorageRebootVerifier,[string]$VerifierOutputRoot='',[string]$VerifierManifest='')
 if ($UsbStorageWriteExperimental -and ($Phase8A -or $Phase8B -or $Phase8C -or $Phase8E -or $Phase8F -or $Phase8G -or $Hardening)) { throw 'USB storage write experiment image excludes filesystem builds.' }
+if ($UsbStorageRebootVerifier -and ($UsbStorageWriteExperimental -or $Phase8A -or $Phase8B -or $Phase8C -or $Phase8E -or $Phase8F -or $Phase8G -or $Hardening -or !$VerifierOutputRoot -or !$VerifierManifest)) { throw 'USB reboot verifier packaging requires its isolated output root and external manifest; filesystem and writer modes are forbidden.' }
 if (($Phase8C -and ($Phase8A -or $Phase8B)) -or ($Phase8B -and $Phase8A)) { throw 'Select one SXFS format version.' }
 if ($Phase8B -or $Phase8C) { $Phase8A=[switch]::new($true) }
 . "$PSScriptRoot/Common.ps1"
@@ -20,11 +21,31 @@ if ($UsbStorageWriteExperimental) {
     $moduleZero=$true
     foreach ($byte in $moduleBytes) { if ($byte -ne 0) { $moduleZero=$false; break } }
     if ($moduleBytes.Length -ne 64 -or !$moduleZero) { throw 'Experimental boot module must be the exact inert 64-byte placeholder.' }
+} elseif ($UsbStorageRebootVerifier) {
+    $imageRoot=[IO.Path]::GetFullPath($VerifierOutputRoot)
+    $expectedRoot=[IO.Path]::GetFullPath((Join-Path $script:Build 'usb-storage-reboot-verifier'))
+    $verificationRoot=[IO.Path]::GetFullPath((Join-Path $script:Build 'verification'))+[IO.Path]::DirectorySeparatorChar
+    $manifestPath=[IO.Path]::GetFullPath($VerifierManifest)
+    $markerPath=Join-Path $imageRoot 'verifier-build.json'
+    if ($imageRoot -cne $expectedRoot -or !$manifestPath.StartsWith($verificationRoot,[StringComparison]::OrdinalIgnoreCase) -or !(Test-Path -LiteralPath $manifestPath -PathType Leaf) -or !(Test-Path -LiteralPath $markerPath -PathType Leaf)) { throw 'Verifier ISO requires the isolated build marker and a binary manifest under build/verification.' }
+    $marker=Get-Content -LiteralPath $markerPath -Raw | ConvertFrom-Json
+    if (!$marker.read_only_verifier -or $marker.contains_writer -or $marker.contains_block_registry -or $marker.contains_filesystem -or $marker.manifest_abi -ne 1 -or $marker.source_allowlist -notcontains 'kernel/drivers/usb/xhci_device.c' -or $marker.linked_symbol_audit.status -cne 'PASS') { throw 'Verifier build marker does not prove the isolated read-only source and linked-symbol profile.' }
+    $mapPath=Join-Path $imageRoot 'kernel.map'
+    if (!(Test-Path -LiteralPath $mapPath -PathType Leaf) -or (Get-FileHash -LiteralPath $mapPath -Algorithm SHA256).Hash.ToLowerInvariant() -cne $marker.linked_symbol_audit.kernel_map_sha256) { throw 'Verifier link-map evidence is missing or stale.' }
+    $python=Find-Tool 'python3' 'SEYRIX_PYTHON'
+    & $python (Join-Path $PSScriptRoot '../tests/usbwrite/reboot_fixture.py') validate-manifest --binary $manifestPath | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'USB verifier manifest failed the mandatory packaging freshness and CRC preflight.' }
+    $modulePath=Join-Path $imageRoot 'initramfs.sxr'
+    $manifestBytes=[IO.File]::ReadAllBytes($manifestPath)
+    if ($manifestBytes.Length -ne 8938) { throw 'Verifier binary manifest has an unexpected ABI length.' }
+    [IO.File]::WriteAllBytes($modulePath,$manifestBytes)
+    $marker | Add-Member -NotePropertyName manifest_sha256 -NotePropertyValue (Get-FileHash -LiteralPath $modulePath -Algorithm SHA256).Hash.ToLowerInvariant() -Force
+    $marker | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $markerPath -Encoding ascii
 } elseif ($ExperimentalOutputRoot) { throw 'ExperimentalOutputRoot requires UsbStorageWriteExperimental.' }
 $limine = Assert-Limine
 $xorriso = Find-Tool 'xorriso.exe' 'SEYRIX_XORRISO'
 if (!(Test-Path -LiteralPath (Join-Path $imageRoot 'seyrix-kernel.elf'))) { throw 'Build the kernel first: .\scripts\Build.ps1' }
-if (!$UsbStorageWriteExperimental -and !(Test-Path -LiteralPath "$script:Build/hello.elf")) { throw 'Build the independent userspace ELF first: .\scripts\Build.ps1' }
+if (!$UsbStorageWriteExperimental -and !$UsbStorageRebootVerifier -and !(Test-Path -LiteralPath "$script:Build/hello.elf")) { throw 'Build the independent userspace ELF first: .\scripts\Build.ps1' }
 $stage = Join-Path $imageRoot 'iso-root'
 if ([IO.Path]::GetFullPath($stage) -ne [IO.Path]::GetFullPath((Join-Path $imageRoot 'iso-root'))) {
     throw "Refusing to stage an ISO outside this project's build directory: $stage"
@@ -39,14 +60,14 @@ if (Test-Path -LiteralPath $stage) {
 }
 New-Item -ItemType Directory -Force "$stage/boot/limine", "$stage/EFI/BOOT" | Out-Null
 Copy-Item -LiteralPath (Join-Path $imageRoot 'seyrix-kernel.elf') -Destination "$stage/boot/seyrix-kernel.elf"
-if (!$UsbStorageWriteExperimental) { & "$PSScriptRoot/New-Initramfs.ps1" -Phase8A:$Phase8A -Phase8E:$Phase8E -Phase8F:$Phase8F -Phase8G:$Phase8G -Hardening:$Hardening }
+if (!$UsbStorageWriteExperimental -and !$UsbStorageRebootVerifier) { & "$PSScriptRoot/New-Initramfs.ps1" -Phase8A:$Phase8A -Phase8E:$Phase8E -Phase8F:$Phase8F -Phase8G:$Phase8G -Hardening:$Hardening }
 Copy-Item -LiteralPath (Join-Path $imageRoot 'initramfs.sxr') -Destination "$stage/boot/initramfs.sxr"
 Copy-Item -LiteralPath "$script:Root/tools/limine.conf" -Destination "$stage/limine.conf"
 foreach ($file in @('limine-bios.sys', 'limine-bios-cd.bin', 'limine-uefi-cd.bin')) {
     Copy-Item -LiteralPath "$limine/$file" -Destination "$stage/boot/limine/$file"
 }
 Copy-Item -LiteralPath "$limine/BOOTX64.EFI" -Destination "$stage/EFI/BOOT/BOOTX64.EFI"
-$isoName=if ($UsbStorageWriteExperimental) {'seyrix-usb-write-experimental.iso'} else {'seyrix.iso'}
+$isoName=if ($UsbStorageWriteExperimental) {'seyrix-usb-write-experimental.iso'} elseif ($UsbStorageRebootVerifier) {'seyrix-usb-storage-reboot-verifier.iso'} else {'seyrix.iso'}
 Push-Location $imageRoot
 try {
 Invoke-Tool $xorriso @('-as', 'mkisofs', '-R', '-r', '-J',

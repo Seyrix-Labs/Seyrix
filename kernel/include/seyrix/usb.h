@@ -32,4 +32,7 @@ void usb_topology_start(void);
 #ifdef SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL
 bool usb_storage_experimental_run(void);
 #endif
+#ifdef SEYRIX_USB_STORAGE_REBOOT_VERIFIER
+bool usb_storage_reboot_verify_run(const void *,size_t);
+#endif
 #endif

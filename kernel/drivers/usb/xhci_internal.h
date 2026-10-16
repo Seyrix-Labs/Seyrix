@@ -32,7 +32,7 @@ struct xhci_device {
     bool mouse, input_notified;
     uint64_t report_trb;
     uint16_t vid, pid;
-#ifdef SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL
+#if defined(SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL) || defined(SEYRIX_USB_STORAGE_REBOOT_VERIFIER)
     uint16_t bcd_device;
     char usb_serial[64];
     size_t usb_serial_length, vpd80_length, vpd83_length;
@@ -103,6 +103,9 @@ void xhci_input_disconnect(struct xhci_device *);
 #ifdef SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL
 bool xhci_storage_experimental_controller(struct xhci_controller *);
 bool xhci_storage_experimental_run(void);
+#endif
+#ifdef SEYRIX_USB_STORAGE_REBOOT_VERIFIER
+bool xhci_storage_reboot_verify_controller(struct xhci_controller *,const void *,size_t);
 #endif
 void xhci_mouse_diagnostics(struct xhci_controller *);
 void xhci_ports(struct xhci_controller *c);

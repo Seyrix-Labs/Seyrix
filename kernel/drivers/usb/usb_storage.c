@@ -57,7 +57,7 @@ static bool command_allowed(const uint8_t *c,unsigned int n,uint32_t bytes)
     case 0x12:
         if (n!=6 || c[3] || c[5]) { return false; }
         if (!c[1]) { return c[2]==0 && c[4]==36 && bytes==36; }
-#ifdef SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL
+#if defined(SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL) || defined(SEYRIX_USB_STORAGE_REBOOT_VERIFIER)
         return c[1]==1 && (c[2]==0x80 || c[2]==0x83) && c[4] && bytes==c[4];
 #else
         return false;
@@ -189,8 +189,8 @@ bool usb_scsi_discover(struct usb_bot *b)
     return usb_capacity(data,8,false,&b->blocks,&b->sector);
 }
 
-#ifdef SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL
-static bool experimental_inquiry_page(struct usb_bot *b,uint8_t page,uint8_t out[255],size_t *length)
+#if defined(SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL) || defined(SEYRIX_USB_STORAGE_REBOOT_VERIFIER)
+static bool identity_inquiry_page(struct usb_bot *b,uint8_t page,uint8_t out[255],size_t *length)
 {
     uint8_t cdb[6]={0x12,1,page,0,4,0},header[4];
     if (!b || !out || !length || (page!=0x80 && page!=0x83)) { return false; }
@@ -225,12 +225,15 @@ static bool experimental_inquiry_page(struct usb_bot *b,uint8_t page,uint8_t out
         ((((size_t)out[2]<<8)|out[3])+4)!=total) { return false; }
     *length=total; return true;
 }
-bool usb_storage_experimental_vpd(struct usb_bot *b,uint8_t page80[255],size_t *length80,
-                                  uint8_t page83[255],size_t *length83)
+bool usb_storage_identity_vpd(struct usb_bot *b,uint8_t page80[255],size_t *length80,
+                              uint8_t page83[255],size_t *length83)
 {
-    return experimental_inquiry_page(b,0x80,page80,length80) &&
-        experimental_inquiry_page(b,0x83,page83,length83);
+    return identity_inquiry_page(b,0x80,page80,length80) &&
+        identity_inquiry_page(b,0x83,page83,length83);
 }
+#endif
+
+#ifdef SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL
 static void log_experimental_cdb(const char *label,const uint8_t *cdb,size_t length)
 {
     static const char digits[]="0123456789abcdef";
@@ -270,13 +273,14 @@ static bool experimental_write_cdb(uint8_t out[16],unsigned int *size,uint8_t op
     return true;
 }
 
-enum usb_storage_experiment_result usb_storage_experimental_transaction(struct usb_bot *b,struct block_device *device,const void *owner)
+enum usb_storage_experiment_result usb_storage_experimental_transaction(struct usb_bot *b,struct block_device *device,const void *owner,enum usb_storage_experiment_failure *failure)
 {
     static const uint8_t snapshot[4096]=USBW_SNAPSHOT;
     static const uint8_t pattern[4096]=USBW_PATTERN;
     static uint8_t baseline_a[4096],baseline_b[4096],readback[4096];
     uint8_t read_cdb[16],write_cdb[16],sync_cdb[10]={0x35};
     unsigned int read_n=0,write_n=0;
+    if (failure) { *failure=USB_STORAGE_EXPERIMENT_FAILURE_PREFLIGHT_INVALID; }
     if (!b || !device || !owner || !block_usb_experiment_owns(device,owner,USBW_LBA,USBW_COUNT) ||
         b->experiment_used || !b->online || b->blocks!=USBW_BLOCKS ||
         b->sector!=USBW_SECTOR || USBW_COUNT>UINT32_MAX/b->sector ||
@@ -293,6 +297,7 @@ enum usb_storage_experiment_result usb_storage_experimental_transaction(struct u
         memcmp(baseline_a,baseline_b,sizeof(baseline_a)) ||
         memcmp(baseline_a,snapshot,sizeof(baseline_a))) {
         log_text("USB write transaction rejected: two pre-write reads did not match the external snapshot.\n");
+        if (failure) { *failure=USB_STORAGE_EXPERIMENT_FAILURE_SNAPSHOT_MISMATCH; }
         return USB_STORAGE_EXPERIMENT_PREFLIGHT_FAILED;
     }
     log_text("USB write transaction: two pre-write reads matched the external snapshot.\n");
@@ -300,19 +305,23 @@ enum usb_storage_experiment_result usb_storage_experimental_transaction(struct u
      * callback reports an error. The caller quarantines the lease on failure. */
     if (!experimental_exchange(b,write_cdb,write_n,(void *)pattern,sizeof(pattern),false)) {
         log_text("WRITE_OUTCOME_UNKNOWN: WRITE transport/CSW ambiguous; no retry, reset, flush or restore.\n");
+        if (failure) { *failure=USB_STORAGE_EXPERIMENT_FAILURE_WRITE_TRANSPORT_OR_CSW; }
         return USB_STORAGE_EXPERIMENT_OUTCOME_UNKNOWN;
     }
     log_text("USB write transaction: WRITE CSW passed; issuing one SYNCHRONIZE CACHE(10).\n");
     if (!experimental_exchange(b,sync_cdb,sizeof(sync_cdb),0,0,false)) {
         log_text("WRITE_OUTCOME_UNKNOWN: cache synchronization failed; no retry or restore.\n");
+        if (failure) { *failure=USB_STORAGE_EXPERIMENT_FAILURE_SYNCHRONIZE_CACHE; }
         return USB_STORAGE_EXPERIMENT_OUTCOME_UNKNOWN;
     }
     log_text("USB write transaction: cache synchronization passed; reading exact scratch interval.\n");
     if (!experimental_exchange(b,read_cdb,read_n,readback,sizeof(readback),true) ||
         memcmp(readback,pattern,sizeof(readback))) {
         log_text("WRITE_OUTCOME_UNKNOWN: readback failed or mismatched; no retry or restore.\n");
+        if (failure) { *failure=USB_STORAGE_EXPERIMENT_FAILURE_READBACK; }
         return USB_STORAGE_EXPERIMENT_OUTCOME_UNKNOWN;
     }
+    if (failure) { *failure=USB_STORAGE_EXPERIMENT_FAILURE_NONE; }
     log_text("USB_WRITE_PASS: exact pattern readback verified; reboot verification/restoration not performed.\n");
     return USB_STORAGE_EXPERIMENT_PATTERN_VERIFIED;
 }

@@ -14,6 +14,197 @@
 #ifdef SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL
 #include <usb_storage_write_config.h>
 #endif
+#ifdef SEYRIX_USB_STORAGE_REBOOT_VERIFIER
+#include <seyrix/usb_reboot_verify.h>
+#endif
+
+#ifdef SEYRIX_USB_STORAGE_REBOOT_VERIFIER
+_Static_assert(sizeof(struct usb_reboot_verify_manifest)<UINT32_MAX,"USB verifier manifest size");
+_Static_assert(sizeof(struct usb_reboot_verify_manifest)==8938,"USB verifier manifest ABI size");
+enum usbv_target_result { USBV_TARGET_MATCH, USBV_TARGET_MISMATCH, USBV_TARGET_IO_ERROR };
+static bool descriptor(struct xhci_device *,unsigned int,uint16_t,size_t *);
+static bool storage_connected(struct xhci_device *);
+static bool usb_string_ascii(struct xhci_device *,uint8_t,char *,size_t,size_t *);
+static bool usb_text_equal(const char *,const char *);
+static bool vpd83_well_formed(const uint8_t *,size_t);
+static enum block_result storage_read_transport(struct xhci_device *,uint64_t,uint32_t,void *,size_t);
+
+static uint32_t usbv_crc32(const uint8_t *data,size_t length)
+{
+    uint32_t crc=UINT32_C(0xffffffff);
+    for (size_t i=0;i<length;++i) {
+        crc^=data[i];
+        for (unsigned int bit=0;bit<8;++bit) { crc=(crc>>1)^(UINT32_C(0xedb88320)&(uint32_t)-(int32_t)(crc&1u)); }
+    }
+    return ~crc;
+}
+
+static bool usbv_hex_run_id(const char id[USBV_RUN_ID_BYTES])
+{
+    for (size_t i=0;i<USBV_RUN_ID_BYTES;++i) {
+        if (!((id[i]>='0' && id[i]<='9') || (id[i]>='a' && id[i]<='f'))) { return false; }
+    }
+    return true;
+}
+
+static bool usbv_manifest_valid(const void *data,size_t length,const struct usb_reboot_verify_manifest **out,const char **reason)
+{
+    if (out) { *out=0; }
+    if (reason) { *reason="invalid_manifest"; }
+    if (!data || !out || length!=sizeof(struct usb_reboot_verify_manifest)) { if (reason) { *reason="manifest_size"; } return false; }
+    const struct usb_reboot_verify_manifest *m=data;
+    if (memcmp(m->magic,USBV_MANIFEST_MAGIC,8) || m->version!=USBV_MANIFEST_VERSION ||
+        m->size!=sizeof(*m) || m->flags || m->crc32!=usbv_crc32(data,length-sizeof(m->crc32))) { if (reason) { *reason="manifest_header_or_crc"; } return false; }
+    if (!m->created_unix || m->expires_unix<=m->created_unix || m->expires_unix-m->created_unix>1800) { if (reason) { *reason="manifest_time_window"; } return false; }
+    if (!usbv_hex_run_id(m->run_id) || m->serial_length!=20 || m->serial[20] ||
+        memcmp(m->serial,"SYR-",4) || memcmp(m->serial+4,m->run_id,16)) { if (reason) { *reason="manifest_run_identity"; } return false; }
+    if (!usb_text_equal(m->inquiry_vendor,"QEMU") || !usb_text_equal(m->inquiry_product,"QEMU HARDDISK") ||
+        !usb_text_equal(m->inquiry_revision,"2.5+")) { if (reason) { *reason="manifest_inquiry"; } return false; }
+    if (m->controller_vendor!=UINT16_C(0x1b36) || m->controller_device!=UINT16_C(0x000d) ||
+        m->controller_segment || m->controller_bus || m->controller_slot!=3 || m->controller_function) { if (reason) { *reason="manifest_controller"; } return false; }
+    if (m->usb_vid!=UINT16_C(0x46f4) || m->usb_pid!=1 || m->usb_bcd_device || m->root_port!=1 || m->depth || m->route) { if (reason) { *reason="manifest_usb_topology"; } return false; }
+    if (m->storage_configuration!=1 || m->storage_interface || m->storage_in_endpoint!=0x81 ||
+        m->storage_out_endpoint!=0x02 || m->storage_in_packet!=1024 || m->storage_out_packet!=1024 ||
+        m->storage_in_burst!=15 || m->storage_out_burst!=15 || m->storage_companion_flags!=3) { if (reason) { *reason="manifest_storage_descriptors"; } return false; }
+    if (m->vpd80_length!=24 || m->vpd83_length!=28) { if (reason) { *reason="manifest_vpd_lengths"; } return false; }
+    if ((m->sector_size!=512 && m->sector_size!=4096) || m->target_bytes!=UINT64_C(16777216) ||
+        m->block_count!=m->target_bytes/m->sector_size ||
+        m->scratch_count!=USBV_SCRATCH_BYTES/m->sector_size || !m->scratch_lba ||
+        m->scratch_lba>=m->block_count || m->scratch_count>m->block_count-m->scratch_lba) { if (reason) { *reason="manifest_geometry"; } return false; }
+    if (!memcmp(m->snapshot,m->pattern,USBV_SCRATCH_BYTES)) { if (reason) { *reason="manifest_states_identical"; } return false; }
+    *out=m; return true;
+}
+
+static void usbv_append(char *out,size_t capacity,size_t *used,const char *text)
+{
+    while (*text && *used+1<capacity) { out[(*used)++]=*text++; }
+    out[*used]=0;
+}
+
+static void usbv_append_u64(char *out,size_t capacity,size_t *used,uint64_t value)
+{
+    char digits[20]; size_t count=0;
+    do { digits[count++]=(char)('0'+value%10); value/=10; } while (value && count<sizeof(digits));
+    while (count && *used+1<capacity) { out[(*used)++]=digits[--count]; }
+    out[*used]=0;
+}
+
+static void usbv_result(const struct usb_reboot_verify_manifest *m,const char *classification,
+                        const char *reason,bool snapshot_match,bool pattern_match,
+                        uint32_t actual_sector,uint64_t actual_blocks)
+{
+    char line[512]={0}; size_t at=0;
+    usbv_append(line,sizeof(line),&at,"USB_REBOOT_VERIFY_RESULT {\"schema\":1,\"run_id\":\"");
+    if (m) { for (size_t i=0;i<USBV_RUN_ID_BYTES;++i) { if (at+1<sizeof(line)) { line[at++]=m->run_id[i]; } } }
+    line[at]=0;
+    usbv_append(line,sizeof(line),&at,"\",\"classification\":\""); usbv_append(line,sizeof(line),&at,classification);
+    usbv_append(line,sizeof(line),&at,"\",\"reason\":\""); usbv_append(line,sizeof(line),&at,reason);
+    usbv_append(line,sizeof(line),&at,"\",\"lba\":"); usbv_append_u64(line,sizeof(line),&at,m ? m->scratch_lba : 0);
+    usbv_append(line,sizeof(line),&at,",\"count\":"); usbv_append_u64(line,sizeof(line),&at,m ? m->scratch_count : 0);
+    usbv_append(line,sizeof(line),&at,",\"bytes\":"); usbv_append_u64(line,sizeof(line),&at,m ? USBV_SCRATCH_BYTES : 0);
+    usbv_append(line,sizeof(line),&at,",\"target_sector_size\":"); usbv_append_u64(line,sizeof(line),&at,actual_sector);
+    usbv_append(line,sizeof(line),&at,",\"target_block_count\":"); usbv_append_u64(line,sizeof(line),&at,actual_blocks);
+    usbv_append(line,sizeof(line),&at,",\"snapshot_match\":"); usbv_append(line,sizeof(line),&at,snapshot_match ? "true" : "false");
+    usbv_append(line,sizeof(line),&at,",\"pattern_match\":"); usbv_append(line,sizeof(line),&at,pattern_match ? "true" : "false");
+    usbv_append(line,sizeof(line),&at,"}\n"); log_text(line);
+}
+
+static bool usbv_interface_matches(const struct usb_storage_interface *s,const struct usb_reboot_verify_manifest *m)
+{
+    uint8_t companion_flags=(uint8_t)((s->in_companion ? 1u : 0u)|(s->out_companion ? 2u : 0u));
+    return s->configuration==m->storage_configuration && s->interface==m->storage_interface &&
+        s->in==m->storage_in_endpoint && s->out==m->storage_out_endpoint &&
+        s->in_packet==m->storage_in_packet && s->out_packet==m->storage_out_packet &&
+        s->in_burst==m->storage_in_burst && s->out_burst==m->storage_out_burst &&
+        companion_flags==m->storage_companion_flags;
+}
+
+static enum usbv_target_result usbv_revalidate(struct xhci_device *d,const struct usb_reboot_verify_manifest *m)
+{
+    uint16_t packet=0; size_t actual=0,serial_length=0,vpd80_length=0,vpd83_length=0;
+    char serial[USBV_SERIAL_BYTES]; uint8_t vpd80[USBV_VPD_BYTES],vpd83[USBV_VPD_BYTES];
+    struct usb_storage_interface storage={0};
+    if (!d || !storage_connected(d) || d->controller->failed) { return USBV_TARGET_IO_ERROR; }
+    if (!descriptor(d,1,18,&actual) || !usb_device_descriptor(d->buffer,actual,d->speed,&packet)) { return USBV_TARGET_IO_ERROR; }
+    if ((uint16_t)(d->buffer[8]|(uint16_t)d->buffer[9]<<8)!=m->usb_vid ||
+        (uint16_t)(d->buffer[10]|(uint16_t)d->buffer[11]<<8)!=m->usb_pid ||
+        (uint16_t)(d->buffer[12]|(uint16_t)d->buffer[13]<<8)!=m->usb_bcd_device) { return USBV_TARGET_MISMATCH; }
+    if (!usb_string_ascii(d,d->buffer[16],serial,sizeof(serial),&serial_length)) { return USBV_TARGET_IO_ERROR; }
+    if (serial_length!=m->serial_length || memcmp(serial,m->serial,serial_length)) { return USBV_TARGET_MISMATCH; }
+    if (!descriptor(d,2,9,&actual) || actual!=9 || d->buffer[0]!=9) { return USBV_TARGET_IO_ERROR; }
+    size_t total=(size_t)d->buffer[2]|(size_t)d->buffer[3]<<8;
+    if (total<9 || total>USB_CONFIG_MAX || !descriptor(d,2,(uint16_t)total,&actual) || actual!=total) { return USBV_TARGET_IO_ERROR; }
+    if (!usb_storage_configuration(d->buffer,actual,&storage)) { return USBV_TARGET_IO_ERROR; }
+    if (!usbv_interface_matches(&storage,m)) { return USBV_TARGET_MISMATCH; }
+    if (!usb_scsi_discover(&d->bot)) { return USBV_TARGET_IO_ERROR; }
+    if (d->bot.blocks!=m->block_count || d->bot.sector!=m->sector_size ||
+        !usb_text_equal(d->bot.vendor,m->inquiry_vendor) || !usb_text_equal(d->bot.product,m->inquiry_product) ||
+        !usb_text_equal(d->bot.revision,m->inquiry_revision)) { return USBV_TARGET_MISMATCH; }
+    if (!usb_storage_identity_vpd(&d->bot,vpd80,&vpd80_length,vpd83,&vpd83_length)) { return USBV_TARGET_IO_ERROR; }
+    if (!storage_connected(d)) { return USBV_TARGET_IO_ERROR; }
+    if (vpd80_length!=m->vpd80_length || vpd83_length!=m->vpd83_length ||
+        memcmp(vpd80,m->vpd80,vpd80_length) || memcmp(vpd83,m->vpd83,vpd83_length) ||
+        !vpd83_well_formed(vpd83,vpd83_length)) { return USBV_TARGET_MISMATCH; }
+    return USBV_TARGET_MATCH;
+}
+
+bool xhci_storage_reboot_verify_controller(struct xhci_controller *c,const void *manifest,size_t length)
+{
+    const struct usb_reboot_verify_manifest *m=0; const char *manifest_reason=0;
+    if (!usbv_manifest_valid(manifest,length,&m,&manifest_reason)) {
+        usbv_result(m,"VERIFICATION_ERROR",manifest_reason ? manifest_reason : "invalid_manifest",false,false,
+            m ? m->sector_size : 0,m ? m->block_count : 0); return false;
+    }
+    if (!c || c->failed || c->quarantined) {
+        usbv_result(m,"VERIFICATION_ERROR","controller_unavailable",false,false,0,0); return false;
+    }
+    if (c->pci.vendor_id!=m->controller_vendor ||
+        c->pci.device_id!=m->controller_device || c->pci.segment!=m->controller_segment ||
+        c->pci.bus!=m->controller_bus || c->pci.device!=m->controller_slot || c->pci.function!=m->controller_function) {
+        usbv_result(m,"TARGET_MISMATCH","controller_identity_mismatch",false,false,0,0); return false;
+    }
+    struct xhci_device *target=0; unsigned int serial_matches=0,storage_count=0;
+    for (unsigned int i=0;i<XHCI_DEVICES;++i) {
+        struct xhci_device *d=&c->devices[i];
+        if (!d->occupied || !d->storage) { continue; }
+        ++storage_count;
+        if (d->usb_serial_length==m->serial_length && !memcmp(d->usb_serial,m->serial,m->serial_length)) {
+            ++serial_matches; target=d;
+        }
+    }
+    if (!storage_count || !serial_matches) {
+        usbv_result(m,"TARGET_MISMATCH","target_identity_missing",false,false,0,0); return false;
+    }
+    if (serial_matches!=1 || !target) {
+        usbv_result(m,"TARGET_MISMATCH","target_identity_ambiguous",false,false,0,0); return false;
+    }
+    uint32_t actual_sector=target->bot.sector; uint64_t actual_blocks=target->bot.blocks;
+    if (!target->active || target->retiring || target->parent || target->vid!=m->usb_vid || target->pid!=m->usb_pid ||
+        target->bcd_device!=m->usb_bcd_device || target->port!=m->root_port || target->route!=m->route ||
+        target->depth!=m->depth || target->bot.blocks!=m->block_count || target->bot.sector!=m->sector_size ||
+        !usb_text_equal(target->bot.vendor,m->inquiry_vendor) || !usb_text_equal(target->bot.product,m->inquiry_product) ||
+        !usb_text_equal(target->bot.revision,m->inquiry_revision) || !usbv_interface_matches(&target->storage_interface,m)) {
+        usbv_result(m,"TARGET_MISMATCH","target_identity_or_geometry_mismatch",false,false,actual_sector,actual_blocks); return false;
+    }
+    enum usbv_target_result identity=usbv_revalidate(target,m);
+    if (identity!=USBV_TARGET_MATCH) {
+        usbv_result(m,identity==USBV_TARGET_MISMATCH ? "TARGET_MISMATCH" : "VERIFICATION_ERROR",
+            identity==USBV_TARGET_MISMATCH ? "identity_revalidation_mismatch" : "identity_revalidation_failed",
+            false,false,target->bot.sector,target->bot.blocks); return false;
+    }
+    static uint8_t observed[USBV_SCRATCH_BYTES];
+    enum block_result read=storage_read_transport(target,m->scratch_lba,m->scratch_count,observed,sizeof(observed));
+    if (read!=BLOCK_OK) {
+        usbv_result(m,"VERIFICATION_ERROR","scratch_read_failed",false,false,target->bot.sector,target->bot.blocks); return false;
+    }
+    bool snapshot_match=!memcmp(observed,m->snapshot,sizeof(observed));
+    bool pattern_match=!memcmp(observed,m->pattern,sizeof(observed));
+    const char *classification=pattern_match ? "EXPECTED_PATTERN" : snapshot_match ? "ORIGINAL_SNAPSHOT" : "UNKNOWN_CONTENT";
+    const char *reason=pattern_match ? "matched_expected_pattern" : snapshot_match ? "matched_original_snapshot" : "matched_neither_complete_state";
+    usbv_result(m,classification,reason,snapshot_match,pattern_match,target->bot.sector,target->bot.blocks);
+    return true;
+}
+#endif
 static bool enumerate_device(struct xhci_device *d);
 static void attach(struct xhci_controller *c, struct xhci_device *parent, unsigned int port, unsigned int speed, unsigned int speed_id);
 static void detach(struct xhci_device *d);
@@ -73,7 +264,7 @@ static bool descriptor(struct xhci_device *d, unsigned int type, uint16_t size, 
 {
     return control_transfer(d,128,6,(uint16_t)(type << 8),0,size,actual);
 }
-#ifdef SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL
+#if defined(SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL) || defined(SEYRIX_USB_STORAGE_REBOOT_VERIFIER)
 static bool usb_string_ascii(struct xhci_device *d,uint8_t index,char *out,size_t capacity,size_t *length)
 {
     size_t actual=0;
@@ -299,17 +490,25 @@ static bool storage_reset(void *context)
     if (!ok) { d->bot.online=false; d->active=false; }
     return ok;
 }
-static enum block_result storage_read(void *context,uint64_t lba,uint32_t count,void *buffer,size_t length)
+static enum block_result storage_read_transport(struct xhci_device *d,uint64_t lba,uint32_t count,void *buffer,size_t length)
 {
-    struct xhci_device *d=context; struct xhci_controller *c=d->controller;
+    struct xhci_controller *c=d->controller;
     if (!buffer || !count || !d->bot.sector || count>SIZE_MAX/d->bot.sector || length!=(size_t)count*d->bot.sector) { return BLOCK_INVALID; }
     if (lba>=d->bot.blocks || count>d->bot.blocks-lba) { return BLOCK_RANGE; }
     if (!arch_irq_enabled() || irq_in_dispatch()) { return BLOCK_BUSY; }
     irq_state flags=arch_irq_save();
     if (c->storage_busy || (c->servicing && c->topology_owner!=thread_current_id()+1)) { arch_irq_restore(flags); return BLOCK_BUSY; }
-    if (!d->bot.online) { d->active=false; if (d->block) { block_offline(d->block); } arch_irq_restore(flags); return BLOCK_OFFLINE; }
+    if (!d->bot.online) { d->active=false;
+#ifndef SEYRIX_USB_STORAGE_REBOOT_VERIFIER
+        if (d->block) { block_offline(d->block); }
+#endif
+        arch_irq_restore(flags); return BLOCK_OFFLINE; }
     if (storage_topology_pending(d)) { arch_irq_restore(flags); return BLOCK_BUSY; }
-    if (!storage_connected(d)) { d->bot.online=false; d->active=false; if (d->block) { block_offline(d->block); } arch_irq_restore(flags); return BLOCK_OFFLINE; }
+    if (!storage_connected(d)) { d->bot.online=false; d->active=false;
+#ifndef SEYRIX_USB_STORAGE_REBOOT_VERIFIER
+        if (d->block) { block_offline(d->block); }
+#endif
+        arch_irq_restore(flags); return BLOCK_OFFLINE; }
     c->storage_busy=true; arch_irq_restore(flags);
     enum block_result result=BLOCK_OK;
     uint8_t bounce[4096],cdb[16]; uint8_t *out=buffer;
@@ -324,7 +523,10 @@ static enum block_result storage_read(void *context,uint64_t lba,uint32_t count,
             if (r==USB_SCSI_FAILED) {
                 uint8_t sense[18],request[6]={3,0,0,0,18,0};
                 if (usb_bot_command(&d->bot,request,6,sense,18)!=USB_SCSI_OK || !usb_sense_parse(sense,18,&d->bot.sense)) {
-                    d->bot.sense=(struct usb_sense){0xff,0,0}; d->bot.online=false; if (d->block) { block_offline(d->block); }
+                    d->bot.sense=(struct usb_sense){0xff,0,0}; d->bot.online=false;
+#ifndef SEYRIX_USB_STORAGE_REBOOT_VERIFIER
+                    if (d->block) { block_offline(d->block); }
+#endif
                 }
                 /* A mounted removable medium must not silently change identity. */
                 if (d->bot.sense.key==6 || (d->bot.sense.key==2 && d->bot.sense.asc==0x3a)) { d->bot.online=false; d->active=false; }
@@ -334,11 +536,21 @@ static enum block_result storage_read(void *context,uint64_t lba,uint32_t count,
         }
         memcpy(out,bounce,bytes); out+=bytes; lba+=chunk; count-=chunk;
     }
-    flags=arch_irq_save(); if (!d->bot.online) { d->active=false; if (d->block) { block_offline(d->block); } } c->storage_busy=false; arch_irq_restore(flags); return result;
+    flags=arch_irq_save(); if (!d->bot.online) { d->active=false;
+#ifndef SEYRIX_USB_STORAGE_REBOOT_VERIFIER
+        if (d->block) { block_offline(d->block); }
+#endif
+    } c->storage_busy=false; arch_irq_restore(flags); return result;
 }
+#ifndef SEYRIX_USB_STORAGE_REBOOT_VERIFIER
+static enum block_result storage_read(void *context,uint64_t lba,uint32_t count,void *buffer,size_t length)
+{ return storage_read_transport(context,lba,count,buffer,length); }
+#endif
+#ifndef SEYRIX_USB_STORAGE_REBOOT_VERIFIER
 static unsigned int storage_number;
+#endif
 static void storage_ready_delay(void *context) { (void)context; xhci_delay(50); }
-#ifndef SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL
+#if !defined(SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL) && !defined(SEYRIX_USB_STORAGE_REBOOT_VERIFIER)
 static const char *gpt_status(enum gpt_result result)
 {
     switch (result) {
@@ -385,6 +597,14 @@ static bool configure_storage(struct xhci_device *d)
     log_text("USB SCSI INQUIRY (device/bridge reported): ");
     log_text(d->bot.vendor); log_text(" | "); log_text(d->bot.product); log_text(" | "); log_text(d->bot.revision); log_text("\n");
 #ifdef SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL
+    log_hex("USB experimental storage configuration: ",s->configuration);
+    log_hex("USB experimental storage interface: ",s->interface);
+    log_hex("USB experimental bulk IN endpoint: ",s->in);
+    log_hex("USB experimental bulk OUT endpoint: ",s->out);
+    log_hex("USB experimental bulk packet sizes IN/OUT: ",((uint64_t)s->in_packet<<32)|s->out_packet);
+    log_hex("USB experimental burst sizes IN/OUT: ",((uint64_t)s->in_burst<<32)|s->out_burst);
+#endif
+#ifdef SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL
     if (d->bot.blocks!=USBW_BLOCKS || d->bot.sector!=USBW_SECTOR) {
         log_hex("USB experimental geometry block count: ",d->bot.blocks);
         log_hex("USB experimental geometry sector size: ",d->bot.sector);
@@ -395,7 +615,9 @@ static bool configure_storage(struct xhci_device *d)
         log_text("USB experimental identity rejected: INQUIRY or USB serial mismatch.\n");
         d->active=false; return false;
     }
-    if (!usb_storage_experimental_vpd(&d->bot,d->vpd80,&d->vpd80_length,d->vpd83,&d->vpd83_length)) {
+#endif
+#if defined(SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL) || defined(SEYRIX_USB_STORAGE_REBOOT_VERIFIER)
+    if (!d->usb_serial_length || !usb_storage_identity_vpd(&d->bot,d->vpd80,&d->vpd80_length,d->vpd83,&d->vpd83_length)) {
         d->active=false; log_text("USB experimental identity rejected: VPD page query failed.\n"); return false;
     }
     log_text("USB SCSI VPD 0x80/0x83 (device/bridge reported, byte hex):\n");
@@ -405,6 +627,10 @@ static bool configure_storage(struct xhci_device *d)
         log_text("USB experimental identity rejected: VPD 0x83 is malformed.\n"); return false;
     }
 #endif
+#ifdef SEYRIX_USB_STORAGE_REBOOT_VERIFIER
+    log_text("USB verifier: storage discovered read-only; no block device is registered.\n");
+    return true;
+#else
     char name[BLOCK_NAME]={'u','s','b'}; char digits[10]; unsigned int k=0,v=storage_number,n=3;
     do { digits[k++]=(char)('0'+v%10); v/=10; } while (v); while (k) { name[n++]=digits[--k]; } name[n]=0;
     irq_state flags=arch_irq_save(); d->block=block_register(name,d->bot.sector,d->bot.blocks,storage_read,d);
@@ -442,6 +668,7 @@ static bool configure_storage(struct xhci_device *d)
     log_text("USB experimental build: GPT/MBR scans and partition publication disabled.\n");
 #endif
     return true;
+#endif
 }
 #endif
 static bool enumerate_device(struct xhci_device *d)
@@ -483,7 +710,7 @@ static bool enumerate_device(struct xhci_device *d)
     log_hex("USB PID: ",d->buffer[10] | (unsigned int)d->buffer[11] << 8);
     d->vid=(uint16_t)(d->buffer[8]|(unsigned int)d->buffer[9]<<8);
     d->pid=(uint16_t)(d->buffer[10]|(unsigned int)d->buffer[11]<<8);
-#ifdef SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL
+#if defined(SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL) || defined(SEYRIX_USB_STORAGE_REBOOT_VERIFIER)
     d->bcd_device=(uint16_t)(d->buffer[12]|(unsigned int)d->buffer[13]<<8);
     d->usb_serial[0]=0; d->usb_serial_length=0;
     if (d->buffer[16] && !usb_string_ascii(d,d->buffer[16],d->usb_serial,sizeof(d->usb_serial),&d->usb_serial_length)) { return false; }
@@ -595,7 +822,10 @@ static void detach(struct xhci_device *d)
     irq_state flags = arch_irq_save(); d->active = false; d->retiring = true;
     xhci_input_disconnect(d);
     arch_irq_restore(flags);
-    d->bot.online=false; if (d->block) { block_offline(d->block); }
+    d->bot.online=false;
+#ifndef SEYRIX_USB_STORAGE_REBOOT_VERIFIER
+    if (d->block) { block_offline(d->block); }
+#endif
     for (unsigned int i = 0; i < XHCI_DEVICES; ++i) {
         if (c->devices[i].occupied && c->devices[i].parent == d) { detach(&c->devices[i]); }
     }
@@ -625,6 +855,7 @@ static void detach(struct xhci_device *d)
     if (d->slot) { c->dcbaa[d->slot] = 0; }
     d->slot=0; d->storage_retired=d->storage;
 unpublish:
+#ifndef SEYRIX_USB_STORAGE_REBOOT_VERIFIER
     if (d->block) {
         /* Keep the stable device/context and the entire tree while any mount or
          * open handle retains a node. Offline callbacks fail without DMA. */
@@ -637,6 +868,7 @@ unpublish:
         if (!block_unregister(d->block)) { arch_irq_restore(flags); return; }
         d->block=0; arch_irq_restore(flags);
     }
+#endif
     reset_device(d);
     xhci_diagnostic("USB PHASE: device detached, slot and DMA retired.\n");
 }
@@ -915,7 +1147,7 @@ static bool usbw_revalidate(struct xhci_device *d)
         d->bot.blocks!=USBW_BLOCKS || d->bot.sector!=USBW_SECTOR ||
         !usb_text_equal(d->bot.vendor,USBW_VENDOR) || !usb_text_equal(d->bot.product,USBW_PRODUCT) ||
         !usb_text_equal(d->bot.revision,USBW_REVISION) ||
-        !usb_storage_experimental_vpd(&d->bot,vpd80,&vpd80_length,vpd83,&vpd83_length) ||
+        !usb_storage_identity_vpd(&d->bot,vpd80,&vpd80_length,vpd83,&vpd83_length) ||
         vpd80_length!=d->vpd80_length || vpd83_length!=d->vpd83_length ||
         memcmp(vpd80,d->vpd80,vpd80_length) || memcmp(vpd83,d->vpd83,vpd83_length) ||
         !vpd83_well_formed(vpd83,vpd83_length) || serial_length!=d->usb_serial_length ||
@@ -990,18 +1222,33 @@ bool xhci_storage_experimental_controller(struct xhci_controller *c)
         log_text("USB experimental post-confirmation rediscovery failed; no write command submitted.\n"); return false;
     }
     log_text("USB experimental one-time run-bound authorization accepted.\n");
-    enum usb_storage_experiment_result result=usb_storage_experimental_transaction(&target->bot,target->block,owner_token);
+    enum usb_storage_experiment_failure failure=USB_STORAGE_EXPERIMENT_FAILURE_NONE;
+    enum usb_storage_experiment_result result=usb_storage_experimental_transaction(&target->bot,target->block,owner_token,&failure);
+    const char *result_name=result==USB_STORAGE_EXPERIMENT_PATTERN_VERIFIED ? "PATTERN_VERIFIED" :
+        result==USB_STORAGE_EXPERIMENT_OUTCOME_UNKNOWN ? "WRITE_OUTCOME_UNKNOWN" :
+        result==USB_STORAGE_EXPERIMENT_PREFLIGHT_FAILED ? "PREFLIGHT_FAILED" : "REJECTED";
+    const char *failure_name=failure==USB_STORAGE_EXPERIMENT_FAILURE_NONE ? "none" :
+        failure==USB_STORAGE_EXPERIMENT_FAILURE_PREFLIGHT_INVALID ? "preflight_invalid" :
+        failure==USB_STORAGE_EXPERIMENT_FAILURE_SNAPSHOT_MISMATCH ? "snapshot_mismatch" :
+        failure==USB_STORAGE_EXPERIMENT_FAILURE_WRITE_TRANSPORT_OR_CSW ? "write_transport_or_csw_uncertain" :
+        failure==USB_STORAGE_EXPERIMENT_FAILURE_SYNCHRONIZE_CACHE ? "synchronize_cache_uncertain" : "readback_failed_or_mismatched";
+    const char *outcome=result==USB_STORAGE_EXPERIMENT_PATTERN_VERIFIED ? "pattern_verified" :
+        result==USB_STORAGE_EXPERIMENT_OUTCOME_UNKNOWN ? "unknown" : "write_not_submitted";
+    bool lease_frozen=false,lease_released=false;
     if (result==USB_STORAGE_EXPERIMENT_PATTERN_VERIFIED) {
-        flags=arch_irq_save(); bool released=block_usb_experiment_release(target->block,owner_token,false); arch_irq_restore(flags);
-        if (!released) { log_text("USB experiment lease release failed after verified readback.\n"); return false; }
-        return true;
-    }
-    if (result==USB_STORAGE_EXPERIMENT_OUTCOME_UNKNOWN) {
+        flags=arch_irq_save(); lease_released=block_usb_experiment_release(target->block,owner_token,false); arch_irq_restore(flags);
+        if (!lease_released) { log_text("USB experiment lease release failed after verified readback.\n"); }
+    } else if (result==USB_STORAGE_EXPERIMENT_OUTCOME_UNKNOWN) {
         target->bot.online=false;
-        flags=arch_irq_save(); (void)block_usb_experiment_release(target->block,owner_token,true); arch_irq_restore(flags);
+        flags=arch_irq_save(); lease_frozen=block_usb_experiment_release(target->block,owner_token,true); arch_irq_restore(flags);
     } else {
-        flags=arch_irq_save(); (void)block_usb_experiment_release(target->block,owner_token,false); arch_irq_restore(flags);
+        flags=arch_irq_save(); lease_released=block_usb_experiment_release(target->block,owner_token,false); arch_irq_restore(flags);
     }
-    return false;
+    log_text("USB_WRITE_TRANSACTION_RESULT {\"schema\":1,\"run_id\":\""); log_text(USBW_RUN_ID);
+    log_text("\",\"result\":\""); log_text(result_name); log_text("\",\"failure_reason\":\"");
+    log_text(failure_name); log_text("\",\"outcome\":\""); log_text(outcome);
+    log_text("\",\"lease_frozen\":"); log_text(lease_frozen ? "true" : "false");
+    log_text(",\"lease_released\":"); log_text(lease_released ? "true" : "false"); log_text("}\n");
+    return result==USB_STORAGE_EXPERIMENT_PATTERN_VERIFIED && lease_released;
 }
 #endif

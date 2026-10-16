@@ -101,7 +101,7 @@ bool usb_init(void)
 {
     usb_self_test(); unsigned int found = 0;
     pci_enumerate(discover,&found);
-#ifndef SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL
+#if !defined(SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL) && !defined(SEYRIX_USB_STORAGE_REBOOT_VERIFIER)
     usb_topology_start();
 #endif
     if (!found) { log_text("USB: no xHCI controller; PS/2 remains available.\n"); }
@@ -109,6 +109,10 @@ bool usb_init(void)
 }
 #ifdef SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL
 bool usb_storage_experimental_run(void) { return xhci_storage_experimental_run(); }
+#endif
+#ifdef SEYRIX_USB_STORAGE_REBOOT_VERIFIER
+bool usb_storage_reboot_verify_run(const void *manifest,size_t length)
+{ return xhci_storage_reboot_verify_run(manifest,length); }
 #endif
 void usb_stats(void) { xhci_stats(); }
 static char emitted[32]; static unsigned int emitted_count;

@@ -18,3 +18,8 @@ Invoke-Tool $tools.Clang @('--target=x86_64-pc-windows-msvc','-ffreestanding','-
 $diagnosticObjects=@($objects | ForEach-Object { if ($_ -eq $usbStorageObject) { $diagnosticUsbStorageObject } else { $_ } })
 Invoke-Tool $tools.Lld (@('-flavor','link','/dll','/noentry','/nodefaultlib',"/out:$script:Build/usb_host_readonly_diagnostic.dll")+$diagnosticObjects)
 Invoke-Tool $python @('-c',"import ctypes; n=ctypes.CDLL(r'$script:Build/usb_host_readonly_diagnostic.dll').validate_usb_writes(); assert not n, f'diagnostic write rejection assertion line {n}'; print('PASS: read-only diagnostic SCSI whitelist rejects writes, format, unmap and cache synchronization before transport.')")
+$verifierUsbStorageObject=Join-Path $script:Build 'usb_host_kernel_drivers_usb_usb_storage_reboot_verifier.obj'
+Invoke-Tool $tools.Clang @('--target=x86_64-pc-windows-msvc','-ffreestanding','-fno-builtin','-fno-stack-protector','-mno-stack-arg-probe','-std=c17','-O2','-Wall','-Wextra','-Werror','-DSEYRIX_USB_STORAGE_REBOOT_VERIFIER=1','-I',"$PSScriptRoot/../kernel/include",'-c',"$PSScriptRoot/../kernel/drivers/usb/usb_storage.c",'-o',$verifierUsbStorageObject)
+$verifierObjects=@($objects | ForEach-Object { if ($_ -eq $usbStorageObject) { $verifierUsbStorageObject } else { $_ } })
+Invoke-Tool $tools.Lld (@('-flavor','link','/dll','/noentry','/nodefaultlib',"/out:$script:Build/usb_host_readonly_reboot_verifier.dll")+$verifierObjects)
+Invoke-Tool $python @('-c',"import ctypes; n=ctypes.CDLL(r'$script:Build/usb_host_readonly_reboot_verifier.dll').validate_usb_writes(); assert not n, f'verifier write rejection assertion line {n}'; print('PASS: reboot verifier BOT whitelist rejects write/flush/format/unmap/write-same/zone opcodes before transport.')")

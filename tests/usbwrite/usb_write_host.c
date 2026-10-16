@@ -560,6 +560,7 @@ typedef enum injected_fault {
     FAULT_SHORT_DATA_OUT,
     FAULT_SHORT_CSW,
     FAULT_MALFORMED_CSW,
+    FAULT_MISMATCHED_CSW,
     FAULT_RESIDUE,
     FAULT_CSW_FAILED_STATUS,
     FAULT_CSW_PHASE_ERROR,
@@ -570,7 +571,8 @@ typedef enum injected_fault {
     FAULT_DMA_UNCERTAIN,
     FAULT_LEASE_MISMATCH,
     FAULT_FLUSH_TIMEOUT,
-    FAULT_FLUSH_ERROR
+    FAULT_FLUSH_ERROR,
+    FAULT_READBACK_MISMATCH
 } injected_fault_t;
 
 static int
@@ -625,6 +627,27 @@ test_injected_fault(injected_fault_t fault)
             CHECK(!usbw_flush_completed(&tx, false));
         goto assert_unknown;
     }
+    if (fault == FAULT_READBACK_MISMATCH) {
+        CHECK(usbw_write_completed(&tx, true));
+        CHECK(mock_flush_submit(&mock, &tx, &identity, authorization.run_id,
+                                TEST_WRITE_LBA, TEST_WRITE_BLOCKS));
+        CHECK(usbw_flush_completed(&tx, true));
+        CHECK(!usbw_readback_completed(&tx, &identity, authorization.run_id,
+                                       false));
+        CHECK(tx.state == USBW_STATE_OUTCOME_UNKNOWN);
+        CHECK(tx.last_error == USBW_ERROR_READBACK_FAILED);
+        CHECK(tx.write_submissions == 1 && tx.flush_submissions == 1);
+        CHECK(tx.outcome_unknown == 1 && tx.dma_quarantined == 0);
+        CHECK(registry.lease_frozen == 1 && usbw_lease_is_frozen(&registry, &tx));
+        CHECK(!usbw_retry_allowed(&tx) && !usbw_restore_allowed(&tx));
+        CHECK(!usbw_finish(&registry, &tx));
+        expected_cbw_calls = mock.write_cbw_calls;
+        CHECK(!mock_write_submit(&mock, &tx, &identity, authorization.run_id,
+                                 TEST_WRITE_LBA, TEST_WRITE_BLOCKS,
+                                 TEST_TRANSFER_BYTES));
+        CHECK(mock.write_cbw_calls == expected_cbw_calls);
+        return 0;
+    }
     if (fault == FAULT_LEASE_MISMATCH) {
         ++registry.active_lease_token;
         CHECK(!usbw_write_completed(&tx, true));
@@ -656,6 +679,15 @@ test_injected_fault(injected_fault_t fault)
         put_le32(csw, UINT32_C(0x53425355));
         put_le32(csw + 4, TEST_BOT_TAG);
         csw[0] ^= 0x80;
+        CHECK(!usbw_validate_csw(csw, sizeof(csw), TEST_BOT_TAG,
+                                 TEST_TRANSFER_BYTES, TEST_TRANSFER_BYTES));
+        CHECK(usbw_mark_uncertain(&registry, &tx, false));
+        break;
+    case FAULT_MISMATCHED_CSW:
+        ++mock.data_out_calls;
+        ++mock.csw_in_calls;
+        put_le32(csw, UINT32_C(0x53425355));
+        put_le32(csw + 4, TEST_BOT_TAG + 1);
         CHECK(!usbw_validate_csw(csw, sizeof(csw), TEST_BOT_TAG,
                                  TEST_TRANSFER_BYTES, TEST_TRANSFER_BYTES));
         CHECK(usbw_mark_uncertain(&registry, &tx, false));
@@ -702,6 +734,7 @@ test_injected_fault(injected_fault_t fault)
     case FAULT_MALFORMED_CBW:
     case FAULT_FLUSH_TIMEOUT:
     case FAULT_FLUSH_ERROR:
+    case FAULT_READBACK_MISMATCH:
         return __LINE__;
     }
 

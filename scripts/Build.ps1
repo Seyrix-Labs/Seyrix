@@ -3,7 +3,7 @@ param([switch]$Patriot4KActivation, [switch]$Patriot4KActivationVerifier, [switc
     [string]$UsbFault='None',
     [ValidateSet('Default','MSI','INTx')][string]$NvmeIrq='Default',
     [ValidateSet('Default','MSI','INTx')][string]$AhciIrq='Default', [switch]$UsbStorageReadOnlyDiagnostic,
-    [switch]$UsbStorageWriteExperimental, [string]$UsbWriteRunConfig='',
+    [switch]$UsbStorageWriteExperimental, [switch]$UsbStorageRebootVerifier, [string]$UsbWriteRunConfig='', [string]$UsbVerifierManifest='',
     [switch]$Phase7C1, [switch]$Phase7C3, [switch]$Phase7D, [switch]$Phase8A, [switch]$Phase8B, [switch]$Phase8C, [ValidateRange(0,3)][int]$Phase8CInterruptionStage=0, [switch]$PhysicalStorageWriteTest, [switch]$PhysicalStorageIdentity, [switch]$PhysicalAuthorizationDiagnostic,
     [string]$PhysicalStorageWriteTarget='', [string]$PhysicalStorageWriteConfirmation='',
     [string]$PhysicalStorageWriteSerial='', [string]$PhysicalStorageWriteWwn='',
@@ -56,11 +56,13 @@ if ($UsbStorageWriteExperimental) {
         default { [long]128 }
     }
     if ([int]$usbWriteConfig.write_opcode -notin @(0x2a,0x8a) -or [long]$usbWriteConfig.scratch_lba -ne $requiredLba -or [long]$usbWriteConfig.scratch_lba -eq 0 -or [long]$usbWriteConfig.physical_scratch_lba -ne $(if ($usbWriteConfig.scenario -eq 'out-of-bounds') {128} else {$requiredLba})) { throw 'USB write run config has an unsupported command or scratch interval.' }
-    $fixtureRoot=[IO.Path]::GetFullPath((Join-Path $script:Build 'verification/usb-storage-write-qemu'))+[IO.Path]::DirectorySeparatorChar
+    $fixtureWriteRoot=[IO.Path]::GetFullPath((Join-Path $script:Build 'verification/usb-storage-write-qemu'))+[IO.Path]::DirectorySeparatorChar
+    $fixtureRebootRoot=[IO.Path]::GetFullPath((Join-Path $script:Build 'verification/usb-storage-reboot-qemu'))+[IO.Path]::DirectorySeparatorChar
     $fixtureDirectory=[IO.Path]::GetFullPath([string]$usbWriteConfig.fixture_directory)
     $fixtureManifestPath=[IO.Path]::GetFullPath([string]$usbWriteConfig.manifest_path)
     $targetPath=[IO.Path]::GetFullPath([string]$usbWriteConfig.target_path)
-    if (!$fixtureDirectory.StartsWith($fixtureRoot,[StringComparison]::OrdinalIgnoreCase) -or [IO.Path]::GetDirectoryName($targetPath) -cne $fixtureDirectory -or [IO.Path]::GetFileName($targetPath) -cne 'target.img' -or [IO.Path]::GetDirectoryName($fixtureManifestPath) -cne $fixtureDirectory -or [IO.Path]::GetFileName($fixtureManifestPath) -cne 'manifest.json' -or !(Test-Path -LiteralPath $fixtureManifestPath -PathType Leaf) -or !(Test-Path -LiteralPath $targetPath -PathType Leaf)) { throw 'USB write fixture paths must remain inside a fresh build/verification fixture directory.' }
+    $fixtureRoot=if ($fixtureDirectory.StartsWith($fixtureWriteRoot,[StringComparison]::OrdinalIgnoreCase)) {$fixtureWriteRoot} elseif ($fixtureDirectory.StartsWith($fixtureRebootRoot,[StringComparison]::OrdinalIgnoreCase)) {$fixtureRebootRoot} else {''}
+    if (!$fixtureRoot -or [IO.Path]::GetDirectoryName($targetPath) -cne $fixtureDirectory -or [IO.Path]::GetFileName($targetPath) -cne 'target.img' -or [IO.Path]::GetDirectoryName($fixtureManifestPath) -cne $fixtureDirectory -or [IO.Path]::GetFileName($fixtureManifestPath) -cne 'manifest.json' -or !(Test-Path -LiteralPath $fixtureManifestPath -PathType Leaf) -or !(Test-Path -LiteralPath $targetPath -PathType Leaf)) { throw 'USB write fixture paths must remain inside a fresh build/verification fixture directory.' }
     $fixtureProbe=$fixtureDirectory
     while ($true) {
         $fixtureItem=Get-Item -LiteralPath $fixtureProbe -Force
@@ -94,9 +96,35 @@ if ($UsbStorageWriteExperimental) {
     $python=Find-Tool 'python3' 'SEYRIX_PYTHON'
     & $python (Join-Path $PSScriptRoot '../tests/usbwrite/qemu_fixture.py') preflight --manifest $fixtureManifestPath | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Disposable regular-file QEMU fixture preflight failed.' }
+    $runLedger=Join-Path $script:Build 'verification/usb-storage-write-run-consumption.json'
+    & $python (Join-Path $PSScriptRoot '../tests/usbwrite/reboot_fixture.py') consume-run --ledger $runLedger --run-id $usbWriteConfig.run_id | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'USB write run ID is consumed, or the host-side replay ledger is missing, locked, or corrupt.' }
 } elseif ($UsbWriteRunConfig) { throw 'UsbWriteRunConfig is valid only with UsbStorageWriteExperimental.' }
+if (!$UsbStorageRebootVerifier -and $UsbVerifierManifest) { throw 'UsbVerifierManifest is valid only with UsbStorageRebootVerifier.' }
+$verifierManifestPath=''
+if ($UsbStorageRebootVerifier) {
+    if (!$UsbVerifierManifest -or !(Test-Path -LiteralPath $UsbVerifierManifest -PathType Leaf)) { throw 'USB reboot verifier build requires an externally generated binary manifest.' }
+    $verifierRoot=[IO.Path]::GetFullPath((Join-Path $script:Build 'verification'))+[IO.Path]::DirectorySeparatorChar
+    $verifierManifestPath=[IO.Path]::GetFullPath($UsbVerifierManifest)
+    if (!$verifierManifestPath.StartsWith($verifierRoot,[StringComparison]::OrdinalIgnoreCase) -or (Get-Item -LiteralPath $verifierManifestPath -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'USB verifier manifest must be a regular verification artifact under build/verification.' }
+    $verifierPython=Find-Tool 'python3' 'SEYRIX_PYTHON'
+    & $verifierPython (Join-Path $PSScriptRoot '../tests/usbwrite/reboot_fixture.py') validate-manifest --binary $verifierManifestPath | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'USB verifier manifest failed the mandatory host freshness and CRC preflight.' }
+}
+$verifierIncompatible = $UsbStorageReadOnlyDiagnostic -or $UsbStorageWriteExperimental -or $PhysicalAcceptance -or
+    $PhysicalStorageIdentity -or $PhysicalStorageWriteTest -or $PhysicalAuthorizationDiagnostic -or
+    $PhysicalPartitionPreflight -or $PhysicalBootTrace -or $Phase7D -or $Phase8A -or $Phase8B -or $Phase8C -or
+    $Regression -or $Phase7A -or $Phase7C1 -or $Phase7C3 -or $Phase6B1 -or $Phase6B2 -or $GraphicsTest -or
+    $PanicTest -or $UsbPoll -or $UsbFault -ne 'None' -or $NvmeDiagnostic -or $DisableNvme -or $PciLegacy -or
+    $PciIrqDeliveryTest -or $NoFramebuffer -or $EarlyFramebufferDiagnostic -or $StartupCheckpoint -or
+    $DescriptorCheckpoint -or $ConsoleVisibility -or $NvmeIrq -ne 'Default' -or $AhciIrq -ne 'Default' -or
+    $BootCheckpoint -ne 0 -or $Test -ne 'Normal' -or $UsbWriteRunConfig -or $PhysicalStorageWriteTarget -or
+    $PhysicalStorageWriteConfirmation -or $PhysicalStorageWriteSerial -or $PhysicalStorageWriteWwn -or
+    $PhysicalStorageWriteController -or $PhysicalStorageWritePort -ne -1
+if ($UsbStorageRebootVerifier -and $verifierIncompatible) { throw 'USB reboot verifier requires an isolated read-only boot with BootCheckpoint 0 and no writer, filesystem, diagnostic, physical-write or test mode.' }
+$rebootVerifierBuildRoot=Join-Path $script:Build 'usb-storage-reboot-verifier'
 $experimentalBuildRoot=Join-Path $script:Build 'usb-write-experimental'
-$buildRoot=if ($UsbStorageWriteExperimental) {$experimentalBuildRoot} else {$script:Build}
+$buildRoot=if ($UsbStorageWriteExperimental) {$experimentalBuildRoot} elseif ($UsbStorageRebootVerifier) {$rebootVerifierBuildRoot} else {$script:Build}
 $temporaryBuild = Join-Path $buildRoot '.tmp/build'
 if (Test-Path -LiteralPath $temporaryBuild) { Remove-Item -LiteralPath $temporaryBuild -Recurse -Force }
 New-Item -ItemType Directory -Path $temporaryBuild -Force | Out-Null
@@ -162,7 +190,7 @@ if ($DescriptorCheckpoint -and (!$EarlyFramebufferDiagnostic -or $BootCheckpoint
 if ($StartupCheckpoint -and (!$EarlyFramebufferDiagnostic -or $BootCheckpoint -ne 0 -or $DescriptorCheckpoint -or !$DisableNvme -or $NvmeDiagnostic -or $Regression -or $Phase7A -or $Phase6B1 -or $Phase6B2 -or $PanicTest -or $Test -ne 'Normal')) { throw 'StartupCheckpoint requires EarlyFramebufferDiagnostic, BootCheckpoint 0, DisableNvme and the normal startup path.' }
 # A failed build must leave no usable stale deliverable.
 if ($ConsoleVisibility -and ($EarlyFramebufferDiagnostic -or $StartupCheckpoint -or $DescriptorCheckpoint -or !$DisableNvme -or $NvmeDiagnostic -or $Regression -or $Phase7A -or $Phase6B1 -or $Phase6B2 -or $PanicTest -or $Test -ne 'Normal')) { throw 'ConsoleVisibility requires DisableNvme and ordinary startup without early fills, startup checkpoints or alternate test modes.' }
-foreach ($name in $(if ($UsbStorageWriteExperimental) {@('seyrix-kernel.elf','kernel.map','initramfs.sxr','seyrix-usb-write-experimental.iso','experimental-build.json')} else {@('seyrix-kernel.elf','libseyrix.o','hello.elf','abihello.elf','filetest.elf','fatfiletest.elf','sh.elf','ttytest.elf','ttyfault.elf','ttyprogress.elf','sxfstest.elf','initramfs.sxr','seyrix.iso')})) {
+foreach ($name in $(if ($UsbStorageWriteExperimental) {@('seyrix-kernel.elf','kernel.map','initramfs.sxr','seyrix-usb-write-experimental.iso','experimental-build.json')} elseif ($UsbStorageRebootVerifier) {@('seyrix-kernel.elf','kernel.map','seyrix-usb-storage-reboot-verifier.iso','verifier-build.json')} else {@('seyrix-kernel.elf','libseyrix.o','hello.elf','abihello.elf','filetest.elf','fatfiletest.elf','sh.elf','ttytest.elf','ttyfault.elf','ttyprogress.elf','sxfstest.elf','initramfs.sxr','seyrix.iso')})) {
     $outputPath = Join-Path $buildRoot $name
     if (Test-Path -LiteralPath $outputPath) { Remove-Item -LiteralPath $outputPath -Force }
 }
@@ -196,12 +224,35 @@ if ($runWriter -or $runVerifier) { $sources += 'kernel/drivers/physical_run.c' }
 if ($PhysicalStorageIdentity) {
     $sources = @($sources | Where-Object { ($_ -notlike 'kernel/drivers/usb/*' -or ($PhysicalAuthorizationDiagnostic -and $_ -ne 'kernel/drivers/usb/usb_storage.c')) -and $_ -notin @('kernel/drivers/nvme.c','kernel/drivers/nvme_model.c','kernel/drivers/virtio_block.c','kernel/drivers/virtio_block_model.c','kernel/drivers/storage_test.c') })
 }
+if ($UsbStorageRebootVerifier) {
+    # This image is deliberately built from a positive source allowlist. In
+    # particular it has no block registry/driver, VFS, filesystem, partition
+    # parser, physical-storage authorization, or generic storage writer.
+    $sources = @(
+        'kernel/arch/x86_64/boot.c','kernel/arch/x86_64/serial.c','kernel/arch/x86_64/cpu.S',
+        'kernel/arch/x86_64/descriptors.c','kernel/arch/x86_64/interrupts.S','kernel/arch/x86_64/paging.c',
+        'kernel/arch/x86_64/irq_state.c','kernel/arch/x86_64/pic.c','kernel/arch/x86_64/pit.c',
+        'kernel/arch/x86_64/context.S','kernel/arch/x86_64/user.S','kernel/arch/x86_64/lapic.c','kernel/arch/x86_64/pci.c',
+        'kernel/core/main.c','kernel/core/boot_checkpoint.c','kernel/core/panic.c','kernel/core/log.c','kernel/core/string.c',
+        'kernel/arch/x86_64/physical.c','kernel/arch/x86_64/ioapic.c',
+        'kernel/memory/pmm.c','kernel/interrupts/exceptions.c','kernel/interrupts/irq.c','kernel/interrupts/ioapic_model.c',
+        'kernel/scheduler/scheduler.c',
+        'kernel/drivers/graphics.c','kernel/drivers/framebuffer.c','kernel/drivers/console.c','kernel/drivers/tty.c',
+        'kernel/drivers/keyboard.c','kernel/drivers/ps2_keyboard.c','kernel/drivers/pci.c',
+        'kernel/drivers/pci_irq.c','kernel/drivers/pci_mapping.c','kernel/drivers/pci_routing.c',
+        'kernel/firmware/acpi.c','kernel/firmware/acpi_boot.c','kernel/firmware/acpi_routing.c',
+        'kernel/drivers/usb/usb.c','kernel/drivers/usb/xhci_irq.c','kernel/drivers/usb/xhci.c',
+        'kernel/drivers/usb/xhci_ring.c','kernel/drivers/usb/xhci_device.c','kernel/drivers/usb/usb_storage.c',
+        'kernel/drivers/usb/hid_keyboard.c','kernel/drivers/usb/usb_reboot_verify_support.c'
+    )
+}
 if ($PanicTest -and $Test -ne 'Normal') { throw 'PanicTest cannot be combined with another test mode.' }
 $flags = @('--target=x86_64-unknown-none-elf', '-ffreestanding', '-fno-stack-protector',
     '-fno-pic', '-fno-pie', '-mno-red-zone', '-mcmodel=kernel', '-mgeneral-regs-only',
     '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '-g', '-O2',
     '-I', "$script:Root/kernel/include", '-I', "$script:Root/kernel/include/third_party", '-I', $temporaryBuild)
 if ($GraphicsTest) { $flags += '-DSEYRIX_GRAPHICS_TEST' }
+if ($UsbStorageRebootVerifier) { $flags += @('-ffunction-sections','-fdata-sections') }
 foreach ($source in $sources) {
     $object = Join-Path $temporaryBuild (($source -replace '[/\\.]', '_') + '.o')
     $arguments = $flags
@@ -219,6 +270,7 @@ foreach ($source in $sources) {
     if ($Phase8A) { $arguments += '-DSEYRIX_PHASE8A=1' }
     if ($UsbStorageReadOnlyDiagnostic) { $arguments += '-DSEYRIX_USB_STORAGE_READONLY_DIAGNOSTIC=1' }
     if ($UsbStorageWriteExperimental) { $arguments += '-DSEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL=1' }
+    if ($UsbStorageRebootVerifier) { $arguments += '-DSEYRIX_USB_STORAGE_REBOOT_VERIFIER=1' }
     if ($Phase8B) { $arguments += '-DSEYRIX_PHASE8B=1' }
     if ($Phase8C) { $arguments += '-DSEYRIX_PHASE8C=1' }
     if ($Phase8CInterruptionStage) { $arguments += "-DSEYRIX_PHASE8C_INTERRUPT=$Phase8CInterruptionStage" }
@@ -264,9 +316,19 @@ foreach ($source in $sources) {
     Invoke-Tool $tools.Clang ($arguments + @('-c', "$script:Root/$source", '-o', $object))
     $objects += $object
 }
-Invoke-Tool $tools.Lld (@('-m', 'elf_x86_64', '-static', '--no-undefined', '--fatal-warnings',
+Invoke-Tool $tools.Lld (@('-m', 'elf_x86_64', '-static', '--no-undefined', '--fatal-warnings') + $(if ($UsbStorageRebootVerifier) {@('--gc-sections')} else {@()} ) + @(
     '-z', 'max-page-size=0x1000', '-z', 'noexecstack', '-T', "$script:Root/kernel/arch/x86_64/linker.ld",
     '-Map', (Join-Path $buildRoot 'kernel.map'), '-o', (Join-Path $buildRoot 'seyrix-kernel.elf')) + $objects)
+if ($UsbStorageRebootVerifier) {
+    $mapPath=Join-Path $buildRoot 'kernel.map'
+    $mapText=Get-Content -LiteralPath $mapPath -Raw
+    $forbiddenSymbols=@('experimental_exchange','experimental_write_cdb','usb_storage_experimental_transaction',
+        'block_write','block_flush','block_register','physical_storage_write','phase7d')
+    foreach ($symbol in $forbiddenSymbols) {
+        if ($mapText -match "(?i)(?:^|[^\w])$([Regex]::Escape($symbol))(?:$|[^\w])") { throw "USB reboot verifier link map contains forbidden symbol: $symbol" }
+    }
+    $script:VerifierLinkAudit=[ordered]@{status='PASS';forbidden_symbols_absent=$forbiddenSymbols;kernel_map_sha256=(Get-FileHash -LiteralPath $mapPath -Algorithm SHA256).Hash.ToLowerInvariant()}
+}
 Write-Host "Built $(Join-Path $buildRoot 'seyrix-kernel.elf') (PanicTest=$PanicTest, Test=$Test)"
 
 if ($UsbStorageWriteExperimental) {
@@ -279,6 +341,17 @@ if ($UsbStorageWriteExperimental) {
     & "$PSScriptRoot/New-Image.ps1" -UsbStorageWriteExperimental -ExperimentalOutputRoot $buildRoot
     if (!$?) { throw 'Experimental USB write ISO packaging failed.' }
     Write-Host "Built isolated USB write experiment at $(Join-Path $buildRoot 'seyrix-usb-write-experimental.iso') for run $($usbWriteConfig.run_id); no initramfs mount, shell, or syscall initialization."
+    return
+}
+if ($UsbStorageRebootVerifier) {
+    # The external manifest is supplied by New-Image.ps1 as the sole Limine
+    # module. The verifier does not mount or parse it as a filesystem.
+    $verifierMarker=[ordered]@{read_only_verifier=$true;manifest_abi=1;source_allowlist=$sources;contains_writer=$false;contains_block_registry=$false;contains_filesystem=$false;linked_symbol_audit=$script:VerifierLinkAudit;created_utc=[DateTimeOffset]::UtcNow.ToString('o')}
+    $verifierMarker | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $buildRoot 'verifier-build.json') -Encoding ascii
+    Remove-Item -LiteralPath $temporaryBuild -Recurse -Force
+    & "$PSScriptRoot/New-Image.ps1" -UsbStorageRebootVerifier -VerifierOutputRoot $buildRoot -VerifierManifest $verifierManifestPath
+    if (!$?) { throw 'Read-only USB reboot verifier ISO packaging failed.' }
+    Write-Host "Built isolated read-only reboot verifier at $(Join-Path $buildRoot 'seyrix-usb-storage-reboot-verifier.iso')."
     return
 }
 
