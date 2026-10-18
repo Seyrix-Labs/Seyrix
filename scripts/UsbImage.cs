@@ -100,9 +100,19 @@ public static class SeyrixUsbImage
     }
     public static byte[] Create(byte[] efi, byte[] kernel, byte[] config)
     {
-        return Create(efi, kernel, config, null);
+        return CreateCore(efi, kernel, config, null, false);
     }
     public static byte[] Create(byte[] efi, byte[] kernel, byte[] config, byte[] initramfs)
+    {
+        return CreateCore(efi, kernel, config, initramfs, false);
+    }
+    public static byte[] CreateInventoryOnlyPreflight(byte[] efi, byte[] kernel, byte[] config, byte[] initramfs)
+    {
+        Require(IsInertInitramfs(initramfs), "Inventory-only preflight initramfs must be the inert 64-byte placeholder");
+        return CreateCore(efi, kernel, config, initramfs, true);
+    }
+    private static byte[] CreateCore(byte[] efi, byte[] kernel, byte[] config, byte[] initramfs,
+                                     bool allowInertInitramfs)
     {
         byte[] image = new byte[Sectors * Sector];
         // Protective MBR only: no BIOS loader or hybrid entries.
@@ -154,8 +164,14 @@ public static class SeyrixUsbImage
         U32(image, info + 488, (uint)(Clusters - (next - 2))); U32(image, info + 492, (uint)next);
         U32(image, info + 508, 0xaa550000);
         Buffer.BlockCopy(image, v, image, v + 6 * Sector, 3 * Sector);
-        Validate(image, efi, kernel, config, initramfs);
+        ValidateCore(image, efi, kernel, config, initramfs, allowInertInitramfs);
         return image;
+    }
+    private static bool IsInertInitramfs(byte[] initramfs)
+    {
+        if (initramfs == null || initramfs.Length != 64) return false;
+        foreach (byte value in initramfs) if (value != 0) return false;
+        return true;
     }
 
     static void ValidateHeader(byte[] image, int lba, int other, int entries)
@@ -254,6 +270,17 @@ public static class SeyrixUsbImage
     }
     public static void Validate(byte[] image, byte[] efi, byte[] kernel, byte[] config, byte[] initramfs)
     {
+        ValidateCore(image, efi, kernel, config, initramfs, false);
+    }
+    public static void ValidateInventoryOnlyPreflight(byte[] image, byte[] efi, byte[] kernel, byte[] config,
+                                                       byte[] initramfs)
+    {
+        Require(IsInertInitramfs(initramfs), "Inventory-only preflight initramfs must be the inert 64-byte placeholder");
+        ValidateCore(image, efi, kernel, config, initramfs, true);
+    }
+    private static void ValidateCore(byte[] image, byte[] efi, byte[] kernel, byte[] config, byte[] initramfs,
+                                     bool allowInertInitramfs)
+    {
         Require(image.Length == Sectors * Sector, "Raw image must be exactly 128 MiB");
         Require(R16(image, 510) == 0xaa55 && image[446] == 0 && image[450] == 0xee &&
             R32(image, 454) == 1 && R32(image, 458) == Sectors - 1, "Protective MBR");
@@ -297,7 +324,10 @@ public static class SeyrixUsbImage
             R16(efi, pe + 24) == 0x20b && R16(efi, pe + 92) == 10, "Loader is not an x64 PE32+ EFI application");
         Require(kernel.Length > 64 && R32(kernel, 0) == 0x464c457f && kernel[4] == 2 && R16(kernel, 18) == 62,
             "Kernel is not x86-64 ELF");
-        if (initramfs != null) Require(initramfs.Length >= 8 && R32(initramfs, 0) == 0x31525853, "Initramfs is not SXR1");
+        if (initramfs != null) {
+            Require((allowInertInitramfs && IsInertInitramfs(initramfs)) ||
+                (initramfs.Length >= 8 && R32(initramfs, 0) == 0x31525853), "Initramfs is neither SXR1 nor the permitted inert placeholder");
+        }
         string configuration = Encoding.UTF8.GetString(config);
         Require(configuration.Contains("protocol: limine") && configuration.Contains("boot():/boot/seyrix-kernel.elf"),
             "Limine config does not select the image kernel");

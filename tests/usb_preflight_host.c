@@ -72,6 +72,13 @@ static void put_vpd83(struct usb_preflight_identity *id,uint8_t last)
     uint8_t page[]={0,0x83,0,12,1,3,0,8,0x50,0x01,0x02,0x03,0x04,0x05,0x06,0x07};
     page[15]=last; memcpy(id->vpd83,page,sizeof(page)); id->vpd83_length=sizeof(page);
 }
+static void put_ambiguous_vpd83(struct usb_preflight_identity *id)
+{
+    uint8_t page[]={0,0x83,0,24,
+        1,3,0,8,0x50,0x01,0x02,0x03,0x04,0x05,0x06,0x07,
+        1,3,0,8,0x50,0x01,0x02,0x03,0x04,0x05,0x06,0x08};
+    memcpy(id->vpd83,page,sizeof(page)); id->vpd83_length=sizeof(page);
+}
 static struct usb_preflight_identity target(void)
 {
     struct usb_preflight_identity id={0};
@@ -96,6 +103,7 @@ int main(void)
 
     struct usb_preflight_identity devices[2]={target(),target()};
     size_t candidates=0;
+    char identifier[40];
     CHECK(usb_preflight_target_candidate(&devices[0]));
     CHECK(usb_preflight_target_classify(devices,1,SIZE_MAX,false,&candidates)==USB_PREFLIGHT_TARGET_CANDIDATE && candidates==1);
     CHECK(usb_preflight_target_classify(devices,1,0,true,&candidates)==USB_PREFLIGHT_TARGET_CONFIRMED);
@@ -104,6 +112,8 @@ int main(void)
     CHECK(!usb_preflight_identity_unchanged(&devices[0],&changed));
     changed=devices[0]; changed.usb_pid++;
     CHECK(!usb_preflight_identity_unchanged(&devices[0],&changed));
+    changed=devices[0]; changed.storage_interface_protocol=0x62;
+    CHECK(!usb_preflight_identity_unchanged(&devices[0],&changed));
     changed=devices[0]; changed.usb_descriptor_snapshot[7]^=1;
     CHECK(!usb_preflight_identity_unchanged(&devices[0],&changed));
     changed=devices[0]; changed.storage_configuration_length=1;
@@ -111,6 +121,14 @@ int main(void)
     changed=devices[0]; changed.usb_serial[0]^=1;
     CHECK(!usb_preflight_identity_unchanged(&devices[0],&changed));
     changed=devices[0]; changed.bot_supported=false;
+    CHECK(!usb_preflight_identity_unchanged(&devices[0],&changed));
+    changed=devices[0]; changed.inquiry_vendor[0]^=1;
+    CHECK(!usb_preflight_identity_unchanged(&devices[0],&changed));
+    changed=devices[0]; changed.inquiry_product[0]^=1;
+    CHECK(!usb_preflight_identity_unchanged(&devices[0],&changed));
+    changed=devices[0]; changed.inquiry_revision[0]^=1;
+    CHECK(!usb_preflight_identity_unchanged(&devices[0],&changed));
+    changed=devices[0]; changed.vpd83[15]^=1;
     CHECK(!usb_preflight_identity_unchanged(&devices[0],&changed));
     CHECK(usb_preflight_target_classify(devices,1,0,false,&candidates)==USB_PREFLIGHT_IDENTITY_INSUFFICIENT);
     CHECK(usb_preflight_target_classify(devices,2,0,true,&candidates)==USB_PREFLIGHT_MULTIPLE_CANDIDATES && candidates==2);
@@ -124,11 +142,26 @@ int main(void)
     CHECK(usb_preflight_target_classify(devices,2,0,true,&candidates)==USB_PREFLIGHT_IDENTITY_INSUFFICIENT);
     devices[0].vpd83_length=0;
     CHECK(usb_preflight_target_classify(devices,1,0,true,&candidates)==USB_PREFLIGHT_IDENTITY_INSUFFICIENT);
+    devices[0]=target(); devices[0].vpd83[7]=0xff;
+    CHECK(usb_preflight_vpd83_identifier_status(devices[0].vpd83,devices[0].vpd83_length,identifier,sizeof(identifier))==USB_PREFLIGHT_VPD83_MALFORMED);
+    CHECK(usb_preflight_target_classify(devices,1,0,true,&candidates)==USB_PREFLIGHT_IDENTITY_INSUFFICIENT);
+    devices[0]=target(); put_ambiguous_vpd83(&devices[0]);
+    CHECK(usb_preflight_vpd83_identifier_status(devices[0].vpd83,devices[0].vpd83_length,identifier,sizeof(identifier))==USB_PREFLIGHT_VPD83_AMBIGUOUS);
+    CHECK(!usb_preflight_vpd83_identifier(devices[0].vpd83,devices[0].vpd83_length,identifier,sizeof(identifier)));
+    CHECK(usb_preflight_target_classify(devices,1,0,true,&candidates)==USB_PREFLIGHT_IDENTITY_INSUFFICIENT);
+    devices[0]=target(); devices[0].vpd83_length=0;
+    CHECK(usb_preflight_vpd83_identifier_status(devices[0].vpd83,devices[0].vpd83_length,identifier,sizeof(identifier))==USB_PREFLIGHT_VPD83_ABSENT);
+    devices[0]=target();
+    uint8_t no_lu[]={0,0x83,0,5,1,0x10,0,1,0};
+    memcpy(devices[0].vpd83,no_lu,sizeof(no_lu)); devices[0].vpd83_length=sizeof(no_lu);
+    CHECK(usb_preflight_vpd83_identifier_status(devices[0].vpd83,devices[0].vpd83_length,identifier,sizeof(identifier))==USB_PREFLIGHT_VPD83_NO_LU_DESIGNATOR);
+    devices[0]=target(); devices[0].inquiry_valid=false;
+    CHECK(!usb_preflight_target_candidate(&devices[0]));
     devices[0]=target(); devices[0].capacity_bytes--;
     CHECK(!usb_preflight_target_candidate(&devices[0]));
     CHECK(usb_preflight_target_classify(devices,1,0,true,&candidates)==USB_PREFLIGHT_TARGET_MISMATCH);
     CHECK(usb_preflight_target_classify(0,0,0,false,&candidates)==USB_PREFLIGHT_DEVICE_UNAVAILABLE);
-    char identifier[40]; devices[0]=target();
+    devices[0]=target();
     CHECK(usb_preflight_vpd83_identifier(devices[0].vpd83,devices[0].vpd83_length,identifier,sizeof(identifier)));
     CHECK(!strcmp(identifier,"t3:5001020304050607"));
     devices[0].vpd83[7]=0xff;

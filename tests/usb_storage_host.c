@@ -53,11 +53,14 @@ __declspec(dllexport) int validate_usb_storage(void)
 {
     uint8_t cfg[]={9,2,32,0,1,1,0,128,50,9,4,0,0,2,8,6,0x50,0,7,5,0x81,2,0,2,0,7,5,2,2,0,2,0};
     struct usb_storage_interface s;
-    CHECK(usb_storage_configuration(cfg,sizeof(cfg),&s) && s.in==0x81 && s.out==2 && s.in_packet==512);
+    CHECK(usb_storage_configuration(cfg,sizeof(cfg),&s) && s.in==0x81 && s.out==2 && s.in_packet==512 &&
+        s.class_code==8 && s.subclass==6 && s.protocol==0x50);
     CHECK(!usb_storage_configuration(cfg,sizeof(cfg)-1,&s));
     cfg[14]=3; CHECK(usb_storage_configuration(cfg,sizeof(cfg),&s) && !s.in); cfg[14]=8;
     cfg[15]=5; CHECK(usb_storage_configuration(cfg,sizeof(cfg),&s) && !s.in); cfg[15]=6;
-    cfg[16]=0x62; CHECK(usb_storage_configuration(cfg,sizeof(cfg),&s) && !s.in); cfg[16]=0x50;
+    cfg[16]=0x62;
+    CHECK(usb_storage_configuration(cfg,sizeof(cfg),&s) && !s.in && !s.out && !s.protocol);
+    cfg[16]=0x50;
     cfg[27]=0x82; CHECK(!usb_storage_configuration(cfg,sizeof(cfg),&s)); cfg[27]=2;
     cfg[27]=0; CHECK(!usb_storage_configuration(cfg,sizeof(cfg),&s)); cfg[27]=2;
     cfg[28]=3; CHECK(!usb_storage_configuration(cfg,sizeof(cfg),&s)); cfg[28]=2;
@@ -106,6 +109,7 @@ __declspec(dllexport) int validate_usb_storage(void)
     for (unsigned int large=0;large<2;++large) { for (unsigned int fourk=0;fourk<2;++fourk) {
         struct mock m={.large=large!=0,.fourk=fourk!=0}; struct usb_bot b=bot(&m);
         CHECK(usb_scsi_discover(&b) && b.removable && b.sector==(fourk ? 4096u : 512u) && b.blocks==(large ? UINT64_C(0x100000008) : 32768));
+        CHECK(b.discovery_failure==USB_SCSI_DISCOVERY_NO_FAILURE && b.discovery_stage==USB_SCSI_DISCOVERY_NONE);
         CHECK(!memcmp(b.vendor,"QEMU",4) && b.vendor[4]==0 && !memcmp(b.product,"Disposable Disk",15) && b.product[15]==0 && !memcmp(b.revision,"1.0",3) && b.revision[3]==0);
         uint8_t read[4096]; CHECK(usb_read_cdb(cdb,&n,b.blocks-1,1,b.blocks) && n==(large ? 16u : 10u));
         CHECK(usb_bot_command(&b,cdb,n,read,b.sector)==USB_SCSI_OK && m.cdb[0]==(large ? 0x88 : 0x28));
@@ -114,10 +118,14 @@ __declspec(dllexport) int validate_usb_storage(void)
     } }
     struct mock m={.fail_ready=true,.absent=true}; struct usb_bot b=bot(&m);
     CHECK(!usb_scsi_discover(&b) && b.sense.key==2 && b.sense.asc==0x3a && m.tur==1);
+    CHECK(b.discovery_failure==USB_SCSI_DISCOVERY_COMMAND_REJECTED && b.discovery_stage==USB_SCSI_DISCOVERY_TEST_UNIT_READY);
     m=(struct mock){.fail_ready=true}; b=bot(&m); CHECK(!usb_scsi_discover(&b) && m.tur==20 && b.sense.key==6);
+    CHECK(b.discovery_failure==USB_SCSI_DISCOVERY_DEVICE_NOT_READY && b.discovery_stage==USB_SCSI_DISCOVERY_TEST_UNIT_READY);
     m=(struct mock){.fail_ready=true,.becoming_ready=true}; b=bot(&m); CHECK(!usb_scsi_discover(&b) && m.tur==20 && b.sense.key==2 && b.sense.asc==4 && b.sense.ascq==1 && m.delays==19);
+    CHECK(b.discovery_failure==USB_SCSI_DISCOVERY_DEVICE_NOT_READY);
     m=(struct mock){.fail_ready=true,.becoming_ready=true,.ready_after=2}; b=bot(&m); CHECK(usb_scsi_discover(&b) && m.tur==3 && m.delays==2);
     m=(struct mock){.unsupported=true}; b=bot(&m); CHECK(!usb_scsi_discover(&b) && m.commands==1);
+    CHECK(b.discovery_failure==USB_SCSI_DISCOVERY_INVALID_RESPONSE && b.discovery_stage==USB_SCSI_DISCOVERY_INQUIRY);
     m=(struct mock){.fail_ready=true,.malformed_sense=true}; b=bot(&m); CHECK(!usb_scsi_discover(&b) && b.sense.key==255);
     uint8_t inquiry[6]={0x12,0,0,0,36,0},data[36];
     for (unsigned int kind=0;kind<5;++kind) {
@@ -187,6 +195,10 @@ __declspec(dllexport) int validate_usb_physical_preflight(void)
         enum usb_scsi_result result=usb_bot_command(&b,cdb,10,data,sizeof(data));
         CHECK((fault==USB_BULK_TIMEOUT && result==USB_SCSI_TIMEOUT) || (fault==USB_BULK_GONE && result==USB_SCSI_GONE));
         CHECK(!b.online && !m.resets && m.calls==1);
+        m=(struct mock){.fault_stage=0,.fault=fault}; b=bot(&m);
+        CHECK(!usb_scsi_discover(&b) && b.discovery_failure==USB_SCSI_DISCOVERY_TRANSPORT_FAILURE &&
+            b.discovery_stage==USB_SCSI_DISCOVERY_INQUIRY &&
+            b.discovery_result==(fault==USB_BULK_TIMEOUT ? USB_SCSI_TIMEOUT : USB_SCSI_GONE));
     }
     return 0;
 }

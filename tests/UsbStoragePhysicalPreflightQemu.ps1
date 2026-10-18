@@ -120,6 +120,17 @@ function Start-PreflightQemu([string]$name,[object[]]$devices,[switch]$RemoveFir
         if ($text -notmatch 'USB_PREFLIGHT_PARTITION_STATUS=NOT_TESTED|USB_PREFLIGHT_READ_TEST=NOT_TESTED') {
             throw "Inventory-only mode unexpectedly performed target-specific inspection in '$name'."
         }
+        $diagnosticMarkers=@('USB_PREFLIGHT_TARGET_AUTHORIZATION=NO_IDENTITY_PIN; CANDIDATE_STATUS_DOES_NOT_IDENTIFY_THE_PHYSICAL_DISK')
+        if (!$RemoveFirst) {
+            $diagnosticMarkers+=@('USB_PREFLIGHT_STORAGE_INTERFACE_CLASS=8','USB_PREFLIGHT_STORAGE_INTERFACE_SUBCLASS=6',
+                'USB_PREFLIGHT_STORAGE_INTERFACE_PROTOCOL=80','USB_PREFLIGHT_STORAGE_TRANSPORT=USB_MASS_STORAGE_BULK_ONLY_TRANSPORT')
+        }
+        foreach ($marker in $diagnosticMarkers) {
+            if (!$text.Contains($marker)) { throw "Preflight diagnostic marker '$marker' missing in '$name'." }
+        }
+        if (!$RemoveFirst -and $text -notmatch 'USB_PREFLIGHT_VPD83_LU_IDENTIFIER_STATUS=(MISSING|NO_LU_DESIGNATOR)') {
+            throw "VPD 0x83 was not reported as missing or lacking a usable LU designator in '$name'."
+        }
         if ($text -match 'USB_PREFLIGHT_READ_TEST=(PASS|FAIL)') { throw "Unpinned device received target-specific reads in '$name'." }
         $stats=(Send-Qmp $session @{execute='query-blockstats'}).return
         $stats | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath (Join-Path $caseDir 'blockstats.json') -Encoding ascii
@@ -163,6 +174,74 @@ function Invoke-Case([string]$name,[object[]]$devices,[switch]$RemoveFirst,[swit
         $run.process.WaitForExit()
     }
 }
+function Invoke-UaspCase {
+    $name='unsupported-uasp'
+    $caseDir=Join-Path $root ($name+'-'+[guid]::NewGuid().ToString('N'))
+    $null=New-Item -ItemType Directory -Path $caseDir -Force
+    $fixture=New-Fixture (Join-Path $caseDir 'media') 512 'blank'
+    $serial=Join-Path $caseDir 'serial.log'; $errors=Join-Path $caseDir 'qemu.log'
+    $port=Get-QmpPort
+    $arguments=@('-machine','q35,i8042=off','-accel','tcg','-m','256M','-smp','1','-display','none','-monitor','none','-no-reboot','-no-shutdown',
+        '-serial',('file:{0}' -f $serial),'-qmp',"tcp:127.0.0.1:${port},server=on,wait=off",'-cdrom',$Iso,'-boot','d','-device','qemu-xhci,id=xhci',
+        '-drive',('if=none,id=uasdisk,format=raw,readonly=on,rerror=report,file="{0}"' -f $fixture.path),
+        '-device','usb-uas,id=uas,bus=xhci.0,port=2','-device','scsi-hd,drive=uasdisk,bus=uas.0,scsi-id=0',
+        '-device','usb-kbd,id=keys,bus=xhci.0,port=1')
+    $launch=@{FilePath=$qemu;ArgumentList=$arguments;RedirectStandardError=$errors;PassThru=$true;WorkingDirectory=$root}
+    if ($IsWindows) { $launch.WindowStyle='Hidden' }
+    $process=Start-Process @launch
+    $client=[Net.Sockets.TcpClient]::new()
+    try {
+        $deadline=[DateTime]::UtcNow.AddSeconds(30)
+        while (!$client.Connected) {
+            try { $client.Connect('127.0.0.1',$port) }
+            catch { if ([DateTime]::UtcNow -gt $deadline -or $process.HasExited) { throw "UASP QMP connection failed: $(Get-Content -LiteralPath $errors -Raw)" }; Start-Sleep -Milliseconds 100 }
+        }
+        $stream=$client.GetStream(); $stream.ReadTimeout=10000
+        $reader=[IO.StreamReader]::new($stream); $writer=[IO.StreamWriter]::new($stream); $writer.AutoFlush=$true
+        $session=@{client=$client;reader=$reader;writer=$writer;events=@()}
+        $null=$reader.ReadLine(); $null=Send-Qmp $session @{execute='qmp_capabilities'}
+        $text=Await-Serial $serial 'USB_PREFLIGHT_FINAL_RESULT=INCONCLUSIVE' $process
+        foreach ($marker in @('USB_STORAGE_UASP=UNSUPPORTED; BOT protocol 0x50 is required; no storage transport was submitted.',
+            'USB_ENUM_REJECT_STAGE=INTERFACE_SELECTION','USB_ENUM_REJECT_REASON=UASP_PROTOCOL_0X62_UNSUPPORTED_BOT_PROTOCOL_0X50_REQUIRED',
+            'USB_ENUM_REJECT_INTERFACE_CLASS=0x0000000000000008','USB_ENUM_REJECT_INTERFACE_SUBCLASS=0x0000000000000006',
+            'USB_ENUM_REJECT_INTERFACE_PROTOCOL=0x0000000000000062','USB_ENUM_REJECT_INTERFACE_CLASS_SUBCLASS_PROTOCOL=0x0000000000080662',
+            'USB: device rejected; shell continues.',
+            'USB_PREFLIGHT_DEVICE_COUNT=0','USB_PREFLIGHT_READ_TEST=NOT_TESTED','USB_PREFLIGHT_FINAL_RESULT=INCONCLUSIVE')) {
+            if (!$text.Contains($marker)) { throw "UASP rejection marker '$marker' missing in QEMU serial output." }
+        }
+        if ($text -notmatch 'USB_ENUM_REJECT_VID=0x[0-9a-f]{16}' -or $text -notmatch 'USB_ENUM_REJECT_PID=0x[0-9a-f]{16}' -or
+            [regex]::Matches($text,'USB_ENUM_REJECT=YES').Count -ne 1 -or $text.Contains('USB_SCSI_DISCOVERY_STAGE=')) {
+            throw 'UASP case did not identify one rejected device or unexpectedly entered BOT/SCSI discovery.'
+        }
+        $stats=(Send-Qmp $session @{execute='query-blockstats'}).return
+        $stats | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath (Join-Path $caseDir 'blockstats.json') -Encoding ascii
+        $backend=@($stats | Where-Object { $_.device -ceq 'uasdisk' })
+        if ($backend.Count -ne 1) { throw 'QMP omitted the UASP fixture backing node.' }
+        foreach ($entry in @($backend[0],$backend[0].parent)) {
+            if ($null -eq $entry.stats.flush_operations -or $entry.stats.rd_operations -ne 0 -or $entry.stats.wr_operations -ne 0 -or
+                $entry.stats.rd_bytes -ne 0 -or $entry.stats.wr_bytes -ne 0 -or $entry.stats.flush_operations -ne 0) {
+                throw "UASP rejection submitted a storage operation: $($entry.stats | ConvertTo-Json -Compress)"
+            }
+        }
+        $manifestPath=Join-Path (Split-Path -Parent $fixture.path) 'fixture.json'
+        $verify=& $python "$PSScriptRoot/usb_preflight_qemu_fixture.py" verify --manifest $manifestPath | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 0 -or !$verify.whole_image_unchanged) { throw 'UASP fixture image hash changed.' }
+        $result=[ordered]@{scenario=$name;status='PASS';interface_class=8;interface_subclass=6;interface_protocol=0x62;
+            rejected_device_vid_pid='captured';reason='UASP unsupported; BOT required';bot_commands=0;read_operations=0;write_operations=0;flush_operations=0;
+            whole_image_sha256_unchanged=$true;serial_log=$serial;blockstats=(Join-Path $caseDir 'blockstats.json')}
+        $result | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $caseDir 'result.json') -Encoding ascii
+        Write-Host 'PASS: QEMU UASP interface 08/06/62 identified and rejected before BOT/SCSI discovery; zero reads, writes and flushes.'
+        return $result
+    } catch {
+        if (!$process.HasExited) { Stop-Process -Id $process.Id -Force }
+        $process.WaitForExit()
+        throw
+    } finally {
+        $client.Dispose()
+        if (!$process.HasExited) { Stop-Process -Id $process.Id -Force }
+        $process.WaitForExit()
+    }
+}
 
 $cases=@()
 $cases+=Invoke-Case '512-mbr' @(@{sector=512;layout='mbr';serial='SAMEBRIDGE'})
@@ -177,6 +256,7 @@ $cases+=Invoke-Case 'reordered-enumeration-b' @(@{sector=4096;layout='gpt';seria
 $cases+=Invoke-Case 'device-removal-no-fallback' @(@{sector=512;layout='mbr';serial='REMOVEME'}) -RemoveFirst
 $cases+=Invoke-Case 'read-error-no-identity' @(@{sector=512;layout='mbr';serial='READERROR'}) -ReadError
 $cases+=Invoke-Case 'missing-usb-serial-and-unusable-vpd83' @(@{sector=512;layout='blank';serial=''})
+$cases+=Invoke-UaspCase
 
 # QEMU's usb-storage accepts only power-of-two logical block sizes. Confirm
 # that 520-byte geometry is rejected by the emulator and by the host parser;

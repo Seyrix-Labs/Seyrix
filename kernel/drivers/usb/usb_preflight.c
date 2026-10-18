@@ -56,7 +56,12 @@ bool usb_preflight_identity_unchanged(const struct usb_preflight_identity *befor
     if (!before || !after || before->pci_segment!=after->pci_segment || before->pci_vendor!=after->pci_vendor ||
         before->pci_device!=after->pci_device || before->pci_bus!=after->pci_bus || before->pci_slot!=after->pci_slot ||
         before->pci_function!=after->pci_function || before->usb_vid!=after->usb_vid || before->usb_pid!=after->usb_pid ||
-        before->usb_revision!=after->usb_revision || before->root_port!=after->root_port || before->hub_depth!=after->hub_depth ||
+        before->usb_revision!=after->usb_revision || before->device_class!=after->device_class ||
+        before->device_subclass!=after->device_subclass || before->device_protocol!=after->device_protocol ||
+        before->storage_interface_class!=after->storage_interface_class ||
+        before->storage_interface_subclass!=after->storage_interface_subclass ||
+        before->storage_interface_protocol!=after->storage_interface_protocol ||
+        before->root_port!=after->root_port || before->hub_depth!=after->hub_depth ||
         before->route!=after->route || before->lun!=after->lun || before->usb_serial_valid!=after->usb_serial_valid ||
         before->usb_serial_length!=after->usb_serial_length || before->inquiry_valid!=after->inquiry_valid ||
         before->storage_configuration_length!=after->storage_configuration_length ||
@@ -93,20 +98,22 @@ static bool append_hex(char *out, size_t capacity, size_t *at, uint8_t value)
     return true;
 }
 
-bool usb_preflight_vpd83_identifier(const uint8_t *page, size_t length,
-                                    char *identifier, size_t capacity)
+enum usb_preflight_vpd83_status usb_preflight_vpd83_identifier_status(
+    const uint8_t *page, size_t length, char *identifier, size_t capacity)
 {
-    if (!page || !identifier || capacity < 4 || length < 4 || page[0] != 0 || page[1] != 0x83 ||
-        (size_t)(((size_t)page[2] << 8) | page[3]) + 4 != length) { return false; }
-    identifier[0] = 0;
+    if (identifier && capacity) { identifier[0] = 0; }
+    if (!length) { return USB_PREFLIGHT_VPD83_ABSENT; }
+    if (!identifier || capacity < 4) { return USB_PREFLIGHT_VPD83_OUTPUT_TOO_SMALL; }
+    if (!page || length < 4 || page[0] != 0 || page[1] != 0x83 ||
+        (size_t)(((size_t)page[2] << 8) | page[3]) + 4 != length) { return USB_PREFLIGHT_VPD83_MALFORMED; }
     size_t best_at = 0, best_length = 0;
     unsigned int best_rank = 0, best_type = 0;
     for (size_t at = 4; at < length;) {
-        if (length - at < 4) { return false; }
+        if (length - at < 4) { return USB_PREFLIGHT_VPD83_MALFORMED; }
         uint8_t code_set=page[at]&15u, code = page[at + 1], n = page[at + 3];
         unsigned int association = (code >> 4) & 3u;
         unsigned int type = code & 15u;
-        if ((page[at]&0xf0u) || !n || n > length - at - 4 || (code & 0x40u)) { return false; }
+        if ((page[at]&0xf0u) || !n || n > length - at - 4 || (code & 0x40u)) { return USB_PREFLIGHT_VPD83_MALFORMED; }
         unsigned int rank = 0;
         if (!association) {
             if (code_set==1 && type == 3 && (n == 8 || n == 16)) { rank = 3; }
@@ -115,19 +122,40 @@ bool usb_preflight_vpd83_identifier(const uint8_t *page, size_t length,
         }
         if (rank > best_rank) { best_rank = rank; best_type = type; best_at = at; best_length = n; }
         else if (rank && rank == best_rank) {
-            if (n != best_length || memcmp(page + at + 4, page + best_at + 4, n)) { return false; }
+            if (n != best_length || memcmp(page + at + 4, page + best_at + 4, n)) { return USB_PREFLIGHT_VPD83_AMBIGUOUS; }
         }
         at += (size_t)4 + n;
     }
-    if (!best_rank) { return false; }
+    if (!best_rank) { return USB_PREFLIGHT_VPD83_NO_LU_DESIGNATOR; }
     size_t at = 0;
     identifier[at++] = 't';
     identifier[at++] = (char)('0' + best_type);
     identifier[at++] = ':';
     for (size_t i = 0; i < best_length; ++i) {
-        if (!append_hex(identifier, capacity, &at, page[best_at + 4 + i])) { identifier[0] = 0; return false; }
+        if (!append_hex(identifier, capacity, &at, page[best_at + 4 + i])) {
+            identifier[0] = 0; return USB_PREFLIGHT_VPD83_OUTPUT_TOO_SMALL;
+        }
     }
-    return true;
+    return USB_PREFLIGHT_VPD83_VALID;
+}
+
+bool usb_preflight_vpd83_identifier(const uint8_t *page, size_t length,
+                                    char *identifier, size_t capacity)
+{
+    return usb_preflight_vpd83_identifier_status(page,length,identifier,capacity)==USB_PREFLIGHT_VPD83_VALID;
+}
+
+const char *usb_preflight_vpd83_status_name(enum usb_preflight_vpd83_status status)
+{
+    switch (status) {
+    case USB_PREFLIGHT_VPD83_ABSENT: return "MISSING";
+    case USB_PREFLIGHT_VPD83_MALFORMED: return "MALFORMED";
+    case USB_PREFLIGHT_VPD83_NO_LU_DESIGNATOR: return "NO_LU_DESIGNATOR";
+    case USB_PREFLIGHT_VPD83_AMBIGUOUS: return "AMBIGUOUS";
+    case USB_PREFLIGHT_VPD83_VALID: return "VALID";
+    case USB_PREFLIGHT_VPD83_OUTPUT_TOO_SMALL: return "OUTPUT_TOO_SMALL";
+    }
+    return "MALFORMED";
 }
 
 static bool identity_id(const struct usb_preflight_identity *identity, char *out, size_t size)

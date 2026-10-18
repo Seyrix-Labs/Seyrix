@@ -28,7 +28,8 @@ bool usb_storage_configuration(const uint8_t *d,size_t n,struct usb_storage_inte
             }
             candidate=!d[at+3] && d[at+5]==8 && d[at+6]==6 && d[at+7]==0x50;
             last_endpoint=0;
-            endpoints=0; s=(struct usb_storage_interface){.configuration=d[5],.interface=d[at+2]};
+            endpoints=0; s=(struct usb_storage_interface){.configuration=d[5],.interface=d[at+2],
+                .class_code=d[at+5],.subclass=d[at+6],.protocol=d[at+7]};
         } else if (d[at+1]==5 && candidate) {
             uint16_t packet=(uint16_t)(d[at+4]|(uint16_t)d[at+5]<<8);
             if (d[at+3]!=2 || packet<8 || packet>1024 || (packet&(packet-1))) { return false; }
@@ -188,12 +189,75 @@ static void inquiry_text(char *out,size_t capacity,const uint8_t *source,size_t 
     for (size_t i=0;i<n;++i) { uint8_t c=source[i]; out[i]=(char)(c>=32 && c<=126 ? c : '?'); }
     out[n]=0;
 }
+const char *usb_scsi_result_name(enum usb_scsi_result result)
+{
+    switch (result) {
+    case USB_SCSI_OK: return "OK";
+    case USB_SCSI_FAILED: return "SCSI_COMMAND_FAILED";
+    case USB_SCSI_TRANSPORT: return "USB_BOT_PROTOCOL_OR_TRANSFER_FAILURE";
+    case USB_SCSI_TIMEOUT: return "USB_TRANSPORT_TIMEOUT";
+    case USB_SCSI_GONE: return "USB_DEVICE_GONE";
+    }
+    return "UNKNOWN";
+}
+const char *usb_scsi_discovery_stage_name(enum usb_scsi_discovery_stage stage)
+{
+    switch (stage) {
+    case USB_SCSI_DISCOVERY_NONE: return "NONE";
+    case USB_SCSI_DISCOVERY_INQUIRY: return "SCSI_INQUIRY";
+    case USB_SCSI_DISCOVERY_TEST_UNIT_READY: return "SCSI_TEST_UNIT_READY";
+    case USB_SCSI_DISCOVERY_READ_CAPACITY10: return "SCSI_READ_CAPACITY_10";
+    case USB_SCSI_DISCOVERY_READ_CAPACITY16: return "SCSI_READ_CAPACITY_16";
+    }
+    return "UNKNOWN";
+}
+const char *usb_scsi_discovery_failure_name(enum usb_scsi_discovery_failure failure)
+{
+    switch (failure) {
+    case USB_SCSI_DISCOVERY_NO_FAILURE: return "NONE";
+    case USB_SCSI_DISCOVERY_TRANSPORT_FAILURE: return "USB_TRANSPORT_FAILURE";
+    case USB_SCSI_DISCOVERY_COMMAND_REJECTED: return "SCSI_COMMAND_REJECTED";
+    case USB_SCSI_DISCOVERY_DEVICE_NOT_READY: return "SCSI_DEVICE_NOT_READY";
+    case USB_SCSI_DISCOVERY_INVALID_RESPONSE: return "INVALID_SCSI_RESPONSE";
+    }
+    return "UNKNOWN";
+}
+const char *usb_storage_identity_failure_name(enum usb_storage_identity_failure failure)
+{
+    switch (failure) {
+    case USB_STORAGE_IDENTITY_NO_FAILURE: return "NONE";
+    case USB_STORAGE_IDENTITY_TRANSPORT_FAILURE: return "USB_TRANSPORT_FAILURE";
+    case USB_STORAGE_IDENTITY_COMMAND_REJECTED: return "SCSI_COMMAND_REJECTED";
+    case USB_STORAGE_IDENTITY_INVALID_RESPONSE: return "INVALID_VPD_RESPONSE";
+    }
+    return "UNKNOWN";
+}
+static void discovery_failed(struct usb_bot *b,enum usb_scsi_discovery_stage stage,
+    enum usb_scsi_discovery_failure failure,enum usb_scsi_result result)
+{
+    b->discovery_stage=stage; b->discovery_failure=failure; b->discovery_result=result;
+}
+static enum usb_scsi_discovery_failure discovery_command_failure(struct usb_bot *b,enum usb_scsi_result result)
+{
+    return result==USB_SCSI_FAILED && b->online ? USB_SCSI_DISCOVERY_COMMAND_REJECTED : USB_SCSI_DISCOVERY_TRANSPORT_FAILURE;
+}
 bool usb_scsi_discover(struct usb_bot *b)
 {
     uint8_t data[36],inquiry[6]={0x12,0,0,0,36,0},tur[6]={0};
     if (!b) { return false; }
+    b->discovery_stage=USB_SCSI_DISCOVERY_NONE;
+    b->discovery_failure=USB_SCSI_DISCOVERY_NO_FAILURE;
+    b->discovery_result=USB_SCSI_OK;
     b->inquiry_valid=false; b->geometry_valid=false; b->blocks=0; b->sector=0;
-    if (usb_scsi_command(b,inquiry,6,data,36)!=USB_SCSI_OK || data[0]!=0 || data[4]<31 || (data[1]&0x7f)) { return false; }
+    enum usb_scsi_result result=usb_scsi_command(b,inquiry,6,data,36);
+    if (result!=USB_SCSI_OK) {
+        discovery_failed(b,USB_SCSI_DISCOVERY_INQUIRY,discovery_command_failure(b,result),result);
+        return false;
+    }
+    if (data[0]!=0 || data[4]<31 || (data[1]&0x7f)) {
+        discovery_failed(b,USB_SCSI_DISCOVERY_INQUIRY,USB_SCSI_DISCOVERY_INVALID_RESPONSE,USB_SCSI_OK);
+        return false;
+    }
     b->inquiry_valid=true;
     b->removable=(data[1]&128)!=0;
     inquiry_text(b->vendor,sizeof(b->vendor),data+8,8);
@@ -201,21 +265,41 @@ bool usb_scsi_discover(struct usb_bot *b)
     inquiry_text(b->revision,sizeof(b->revision),data+32,4);
     bool ready=false;
     for (unsigned int attempt=0;attempt<20;++attempt) {
-        enum usb_scsi_result r=usb_scsi_command(b,tur,6,0,0);
-        if (r==USB_SCSI_OK) { ready=true; break; }
-        if (r!=USB_SCSI_FAILED || (b->sense.key!=6 && !(b->sense.key==2 && b->sense.asc==4))) { return false; }
+        result=usb_scsi_command(b,tur,6,0,0);
+        if (result==USB_SCSI_OK) { ready=true; break; }
+        if (result!=USB_SCSI_FAILED || !b->online) {
+            discovery_failed(b,USB_SCSI_DISCOVERY_TEST_UNIT_READY,USB_SCSI_DISCOVERY_TRANSPORT_FAILURE,result);
+            return false;
+        }
+        if (b->sense.key!=6 && !(b->sense.key==2 && b->sense.asc==4)) {
+            discovery_failed(b,USB_SCSI_DISCOVERY_TEST_UNIT_READY,USB_SCSI_DISCOVERY_COMMAND_REJECTED,result);
+            return false;
+        }
         if (attempt<19 && b->delay) { b->delay(b->context); }
     }
-    if (!ready) { return false; }
+    if (!ready) {
+        discovery_failed(b,USB_SCSI_DISCOVERY_TEST_UNIT_READY,USB_SCSI_DISCOVERY_DEVICE_NOT_READY,USB_SCSI_FAILED);
+        return false;
+    }
     uint8_t capacity[10]={0x25};
-    if (usb_scsi_command(b,capacity,10,data,8)!=USB_SCSI_OK) { return false; }
+    result=usb_scsi_command(b,capacity,10,data,8);
+    if (result!=USB_SCSI_OK) {
+        discovery_failed(b,USB_SCSI_DISCOVERY_READ_CAPACITY10,discovery_command_failure(b,result),result);
+        return false;
+    }
     if (be(data,4)==UINT32_MAX) {
         uint8_t large[16]={0x9e,0x10}; large[13]=32;
-        if (usb_scsi_command(b,large,16,data,32)!=USB_SCSI_OK) { return false; }
+        result=usb_scsi_command(b,large,16,data,32);
+        if (result!=USB_SCSI_OK) {
+            discovery_failed(b,USB_SCSI_DISCOVERY_READ_CAPACITY16,discovery_command_failure(b,result),result);
+            return false;
+        }
         b->geometry_valid=usb_capacity(data,32,true,&b->blocks,&b->sector);
+        if (!b->geometry_valid) { discovery_failed(b,USB_SCSI_DISCOVERY_READ_CAPACITY16,USB_SCSI_DISCOVERY_INVALID_RESPONSE,USB_SCSI_OK); }
         return b->geometry_valid;
     }
     b->geometry_valid=usb_capacity(data,8,false,&b->blocks,&b->sector);
+    if (!b->geometry_valid) { discovery_failed(b,USB_SCSI_DISCOVERY_READ_CAPACITY10,USB_SCSI_DISCOVERY_INVALID_RESPONSE,USB_SCSI_OK); }
     return b->geometry_valid;
 }
 
@@ -224,6 +308,7 @@ static bool identity_inquiry_page(struct usb_bot *b,uint8_t page,uint8_t out[255
 {
     uint8_t cdb[6]={0x12,1,page,0,4,0},header[4];
     if (!b || !out || !length || (page!=0x80 && page!=0x83)) { return false; }
+    *length=0;
     enum usb_scsi_result result=usb_scsi_command(b,cdb,6,header,sizeof(header));
     /* VPD support is optional. Treat only an explicit ILLEGAL REQUEST for an
      * unsupported command/field as absence; transport and other target errors
@@ -231,6 +316,8 @@ static bool identity_inquiry_page(struct usb_bot *b,uint8_t page,uint8_t out[255
     if (result==USB_SCSI_FAILED && b->sense.key==5 &&
         (b->sense.asc==0x20 || b->sense.asc==0x24)) { *length=0; return true; }
     if (result!=USB_SCSI_OK) {
+        b->identity_failure=(result==USB_SCSI_FAILED && b->online) ? USB_STORAGE_IDENTITY_COMMAND_REJECTED : USB_STORAGE_IDENTITY_TRANSPORT_FAILURE;
+        b->identity_result=result; b->identity_failure_page=page;
         log_hex("USB VPD query result: ",result);
         log_hex("USB VPD page: ",page);
         log_hex("USB VPD sense key: ",b->sense.key);
@@ -239,25 +326,37 @@ static bool identity_inquiry_page(struct usb_bot *b,uint8_t page,uint8_t out[255
         return false;
     }
     if (header[1]!=page || header[0]!=0) {
+        b->identity_failure=USB_STORAGE_IDENTITY_INVALID_RESPONSE; b->identity_result=USB_SCSI_OK; b->identity_failure_page=page;
         log_hex("USB VPD header peripheral type: ",header[0]);
         log_hex("USB VPD header page: ",header[1]);
         return false;
     }
     size_t payload=((size_t)header[2]<<8)|header[3];
     if (!payload || payload>251) {
+        b->identity_failure=USB_STORAGE_IDENTITY_INVALID_RESPONSE; b->identity_result=USB_SCSI_OK; b->identity_failure_page=page;
         log_hex("USB VPD page length rejected: ",payload);
         log_hex("USB VPD page: ",page);
         return false;
     }
     size_t total=payload+4;
     cdb[4]=(uint8_t)total;
-    if (usb_scsi_command(b,cdb,6,out,total)!=USB_SCSI_OK || out[1]!=page ||
-        ((((size_t)out[2]<<8)|out[3])+4)!=total) { return false; }
+    result=usb_scsi_command(b,cdb,6,out,total);
+    if (result!=USB_SCSI_OK) {
+        b->identity_failure=(result==USB_SCSI_FAILED && b->online) ? USB_STORAGE_IDENTITY_COMMAND_REJECTED : USB_STORAGE_IDENTITY_TRANSPORT_FAILURE;
+        b->identity_result=result; b->identity_failure_page=page;
+        return false;
+    }
+    if (out[0]!=0 || out[1]!=page || ((((size_t)out[2]<<8)|out[3])+4)!=total) {
+        b->identity_failure=USB_STORAGE_IDENTITY_INVALID_RESPONSE; b->identity_result=USB_SCSI_OK; b->identity_failure_page=page;
+        return false;
+    }
     *length=total; return true;
 }
 bool usb_storage_identity_vpd(struct usb_bot *b,uint8_t page80[255],size_t *length80,
                               uint8_t page83[255],size_t *length83)
 {
+    if (!b || !page80 || !length80 || !page83 || !length83) { return false; }
+    b->identity_failure=USB_STORAGE_IDENTITY_NO_FAILURE; b->identity_result=USB_SCSI_OK; b->identity_failure_page=0;
     return identity_inquiry_page(b,0x80,page80,length80) &&
         identity_inquiry_page(b,0x83,page83,length83);
 }

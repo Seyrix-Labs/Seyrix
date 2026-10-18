@@ -3,6 +3,7 @@
 #include <seyrix/block.h>
 struct usb_storage_interface {
     uint8_t configuration, interface, in, out;
+    uint8_t class_code, subclass, protocol;
     uint16_t in_packet, out_packet;
     uint8_t in_burst, out_burst;
     bool in_companion, out_companion;
@@ -11,6 +12,14 @@ bool usb_storage_configuration(const uint8_t *, size_t, struct usb_storage_inter
 enum usb_bulk_result { USB_BULK_OK, USB_BULK_STALL, USB_BULK_TIMEOUT, USB_BULK_GONE, USB_BULK_IO };
 enum usb_scsi_result { USB_SCSI_OK, USB_SCSI_FAILED, USB_SCSI_TRANSPORT, USB_SCSI_TIMEOUT, USB_SCSI_GONE };
 struct usb_sense { uint8_t key, asc, ascq; };
+enum usb_scsi_discovery_stage { USB_SCSI_DISCOVERY_NONE, USB_SCSI_DISCOVERY_INQUIRY,
+    USB_SCSI_DISCOVERY_TEST_UNIT_READY, USB_SCSI_DISCOVERY_READ_CAPACITY10,
+    USB_SCSI_DISCOVERY_READ_CAPACITY16 };
+enum usb_scsi_discovery_failure { USB_SCSI_DISCOVERY_NO_FAILURE, USB_SCSI_DISCOVERY_TRANSPORT_FAILURE,
+    USB_SCSI_DISCOVERY_COMMAND_REJECTED, USB_SCSI_DISCOVERY_DEVICE_NOT_READY,
+    USB_SCSI_DISCOVERY_INVALID_RESPONSE };
+enum usb_storage_identity_failure { USB_STORAGE_IDENTITY_NO_FAILURE, USB_STORAGE_IDENTITY_TRANSPORT_FAILURE,
+    USB_STORAGE_IDENTITY_COMMAND_REJECTED, USB_STORAGE_IDENTITY_INVALID_RESPONSE };
 struct usb_bot {
     void *context;
     enum usb_bulk_result (*bulk)(void *, bool, void *, size_t, size_t *);
@@ -22,6 +31,12 @@ struct usb_bot {
     uint64_t blocks;
     uint32_t sector;
     char vendor[9], product[17], revision[5];
+    enum usb_scsi_discovery_stage discovery_stage;
+    enum usb_scsi_discovery_failure discovery_failure;
+    enum usb_scsi_result discovery_result;
+    enum usb_storage_identity_failure identity_failure;
+    enum usb_scsi_result identity_result;
+    uint8_t identity_failure_page;
     bool removable, online;
     bool inquiry_valid, geometry_valid;
 #ifdef SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL
@@ -41,6 +56,10 @@ bool usb_read_cdb(uint8_t [16], unsigned int *, uint64_t, uint32_t, uint64_t);
 enum usb_scsi_result usb_bot_command(struct usb_bot *, const uint8_t *, unsigned int, void *, size_t);
 enum usb_scsi_result usb_scsi_command(struct usb_bot *, const uint8_t *, unsigned int, void *, size_t);
 bool usb_scsi_discover(struct usb_bot *);
+const char *usb_scsi_result_name(enum usb_scsi_result);
+const char *usb_scsi_discovery_stage_name(enum usb_scsi_discovery_stage);
+const char *usb_scsi_discovery_failure_name(enum usb_scsi_discovery_failure);
+const char *usb_storage_identity_failure_name(enum usb_storage_identity_failure);
 void usb_storage_report(void);
 bool usb_storage_online(void *);
 #if defined(SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL) || defined(SEYRIX_USB_STORAGE_REBOOT_VERIFIER) || defined(SEYRIX_USB_STORAGE_PHYSICAL_PREFLIGHT)

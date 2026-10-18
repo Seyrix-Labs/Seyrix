@@ -43,10 +43,21 @@ enum usb_preflight_partition_scheme {
     USB_PREFLIGHT_SCHEME_GPT
 };
 
+enum usb_preflight_vpd83_status {
+    USB_PREFLIGHT_VPD83_ABSENT,
+    USB_PREFLIGHT_VPD83_MALFORMED,
+    USB_PREFLIGHT_VPD83_NO_LU_DESIGNATOR,
+    USB_PREFLIGHT_VPD83_AMBIGUOUS,
+    USB_PREFLIGHT_VPD83_VALID,
+    USB_PREFLIGHT_VPD83_OUTPUT_TOO_SMALL
+};
+
 struct usb_preflight_identity {
     uint16_t pci_segment, pci_vendor, pci_device;
     uint8_t pci_bus, pci_slot, pci_function;
     uint16_t usb_vid, usb_pid, usb_revision;
+    uint8_t device_class, device_subclass, device_protocol;
+    uint8_t storage_interface_class, storage_interface_subclass, storage_interface_protocol;
     uint8_t root_port, hub_depth, lun;
     uint32_t route;
     char usb_serial[64];
@@ -88,6 +99,9 @@ bool usb_preflight_identity_unchanged(const struct usb_preflight_identity *befor
                                      const struct usb_preflight_identity *after);
 bool usb_preflight_vpd83_identifier(const uint8_t *page, size_t length,
                                     char *identifier, size_t capacity);
+enum usb_preflight_vpd83_status usb_preflight_vpd83_identifier_status(
+    const uint8_t *page, size_t length, char *identifier, size_t capacity);
+const char *usb_preflight_vpd83_status_name(enum usb_preflight_vpd83_status status);
 enum usb_preflight_target_status usb_preflight_target_classify(
     const struct usb_preflight_identity *devices, size_t device_count,
     size_t selected_index, bool operator_confirmed, size_t *candidate_count);

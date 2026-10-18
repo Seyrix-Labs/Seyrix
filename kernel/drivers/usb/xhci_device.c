@@ -24,6 +24,36 @@
 #include <seyrix/usb_reboot_verify.h>
 #endif
 
+static bool usb_enumeration_reject(struct xhci_device *d,const char *stage,const char *reason)
+{
+    xhci_diagnostic("USB_ENUM_REJECT=YES\n");
+    xhci_diagnostic("USB_ENUM_REJECT_STAGE="); xhci_diagnostic(stage); xhci_diagnostic("\n");
+    xhci_diagnostic("USB_ENUM_REJECT_REASON="); xhci_diagnostic(reason); xhci_diagnostic("\n");
+    if (!d) { return false; }
+    xhci_diagnostic_hex("USB_ENUM_REJECT_ROOT_PORT=",d->port);
+    xhci_diagnostic_hex("USB_ENUM_REJECT_SLOT=",d->slot);
+    xhci_diagnostic_hex("USB_ENUM_REJECT_ROUTE=",d->route);
+    if (d->diagnostic_device_descriptor_valid) {
+        xhci_diagnostic_hex("USB_ENUM_REJECT_VID=",d->vid);
+        xhci_diagnostic_hex("USB_ENUM_REJECT_PID=",d->pid);
+        xhci_diagnostic_hex("USB_ENUM_REJECT_DEVICE_CLASS=",d->diagnostic_device_class);
+        xhci_diagnostic_hex("USB_ENUM_REJECT_DEVICE_SUBCLASS=",d->diagnostic_device_subclass);
+        xhci_diagnostic_hex("USB_ENUM_REJECT_DEVICE_PROTOCOL=",d->diagnostic_device_protocol);
+        xhci_diagnostic_hex("USB_ENUM_REJECT_DEVICE_CLASS_SUBCLASS_PROTOCOL=",
+            ((uint32_t)d->diagnostic_device_class<<16)|((uint32_t)d->diagnostic_device_subclass<<8)|d->diagnostic_device_protocol);
+    } else { xhci_diagnostic("USB_ENUM_REJECT_USB_IDENTITY=UNAVAILABLE_DEVICE_DESCRIPTOR_NOT_VALIDATED\n"); }
+    if (d->diagnostic_interface_descriptor_valid) {
+        xhci_diagnostic_hex("USB_ENUM_REJECT_INTERFACE_NUMBER=",d->diagnostic_interface_number);
+        xhci_diagnostic_hex("USB_ENUM_REJECT_INTERFACE_ALTERNATE=",d->diagnostic_interface_alternate);
+        xhci_diagnostic_hex("USB_ENUM_REJECT_INTERFACE_CLASS=",d->diagnostic_interface_class);
+        xhci_diagnostic_hex("USB_ENUM_REJECT_INTERFACE_SUBCLASS=",d->diagnostic_interface_subclass);
+        xhci_diagnostic_hex("USB_ENUM_REJECT_INTERFACE_PROTOCOL=",d->diagnostic_interface_protocol);
+        xhci_diagnostic_hex("USB_ENUM_REJECT_INTERFACE_CLASS_SUBCLASS_PROTOCOL=",
+            ((uint32_t)d->diagnostic_interface_class<<16)|((uint32_t)d->diagnostic_interface_subclass<<8)|d->diagnostic_interface_protocol);
+    } else { xhci_diagnostic("USB_ENUM_REJECT_INTERFACE_IDENTITY=UNAVAILABLE_INTERFACE_DESCRIPTOR_NOT_PARSED\n"); }
+    return false;
+}
+
 #ifdef SEYRIX_USB_STORAGE_REBOOT_VERIFIER
 _Static_assert(sizeof(struct usb_reboot_verify_manifest)<UINT32_MAX,"USB verifier manifest size");
 _Static_assert(sizeof(struct usb_reboot_verify_manifest)==8938,"USB verifier manifest ABI size");
@@ -398,13 +428,27 @@ static bool hub_feature(struct xhci_device *d, unsigned int port, unsigned int f
 static bool configure_hub(struct xhci_device *d, unsigned int configuration, unsigned int protocol)
 {
     struct xhci_controller *c = d->controller; size_t actual;
-    if ((d->speed == 1 && d->interface.packet > 64) || d->speed == 2 || d->speed == 4 || d->depth >= USB_HUB_DEPTH || protocol > 2 ||
-        !control_transfer(d,0,9,(uint16_t)configuration,0,0,0) ||
-        !control_transfer(d,0xa0,6,0x2900,0,7,&actual) || actual != 7 || d->buffer[0] > 32) { return false; }
+    if ((d->speed == 1 && d->interface.packet > 64) || d->speed == 2 || d->speed == 4 || d->depth >= USB_HUB_DEPTH || protocol > 2) {
+        return usb_enumeration_reject(d,"HUB_INTERFACE_VALIDATION","UNSUPPORTED_HUB_SPEED_PROTOCOL_DEPTH_OR_ENDPOINT_PACKET_SIZE");
+    }
+    if (!control_transfer(d,0,9,(uint16_t)configuration,0,0,0)) {
+        return usb_enumeration_reject(d,"HUB_SET_CONFIGURATION","USB_CONTROL_TRANSFER_FAILED");
+    }
+    if (!control_transfer(d,0xa0,6,0x2900,0,7,&actual)) {
+        return usb_enumeration_reject(d,"HUB_DESCRIPTOR_HEADER","USB_CONTROL_TRANSFER_FAILED");
+    }
+    if (actual!=7 || d->buffer[0]>32) { return usb_enumeration_reject(d,"HUB_DESCRIPTOR_HEADER","SHORT_OR_INVALID_HUB_DESCRIPTOR_HEADER"); }
     unsigned int length = d->buffer[0];
-    if (length < 9 || !control_transfer(d,0xa0,6,0x2900,0,(uint16_t)length,&actual) ||
-        !usb_hub_descriptor(d->buffer,actual,&d->hub_descriptor)) { return false; }
-    if (d->interface.packet < (d->hub_descriptor.ports+8u)/8u || (d->speed == 3 && d->interface.interval > 16)) { return false; }
+    if (length<9) { return usb_enumeration_reject(d,"HUB_DESCRIPTOR","HUB_DESCRIPTOR_LENGTH_TOO_SMALL"); }
+    if (!control_transfer(d,0xa0,6,0x2900,0,(uint16_t)length,&actual)) {
+        return usb_enumeration_reject(d,"HUB_DESCRIPTOR","USB_CONTROL_TRANSFER_FAILED");
+    }
+    if (!usb_hub_descriptor(d->buffer,actual,&d->hub_descriptor)) {
+        return usb_enumeration_reject(d,"HUB_DESCRIPTOR","MALFORMED_OR_UNSUPPORTED_HUB_DESCRIPTOR");
+    }
+    if (d->interface.packet < (d->hub_descriptor.ports+8u)/8u || (d->speed == 3 && d->interface.interval > 16)) {
+        return usb_enumeration_reject(d,"HUB_INTERRUPT_ENDPOINT","PACKET_SIZE_OR_INTERVAL_INVALID");
+    }
     d->hub = true; d->multi_tt = false; /* alternate zero: single-TT, including multi-TT capable hubs */
     d->dci = (d->interface.endpoint & 15u)*2u+1u;
     clear_input(d); d->input[1] = 1u | (1u << d->dci);
@@ -417,9 +461,13 @@ static bool configure_hub(struct xhci_device *d, unsigned int configuration, uns
     unsigned int interval = d->speed == 3 ? d->interface.interval-1u : 3u;
     if (d->speed != 3) { for (unsigned int frames = d->interface.interval; frames > 1; frames >>= 1) { ++interval; } }
     endpoint_context(input_context(d,d->dci+1),7,d->interface.packet,interval,d->interrupt.physical);
-    if (!xhci_command(c,d->input_phys,(12u << 10) | (d->slot << 24),0)) { return false; }
+    if (!xhci_command(c,d->input_phys,(12u << 10) | (d->slot << 24),0)) {
+        return usb_enumeration_reject(d,"HUB_ENDPOINT_CONFIGURATION","XHCI_CONFIGURE_ENDPOINT_COMMAND_FAILED");
+    }
     for (unsigned int p = 1; p <= d->hub_descriptor.ports; ++p) {
-        if ((d->hub_descriptor.characteristics & 3u) != 2u && !hub_feature(d,p,8,true)) { return false; }
+        if ((d->hub_descriptor.characteristics & 3u) != 2u && !hub_feature(d,p,8,true)) {
+            return usb_enumeration_reject(d,"HUB_PORT_POWER","HUB_PORT_POWER_CONTROL_TRANSFER_FAILED");
+        }
     }
     xhci_delay(((unsigned int)d->hub_descriptor.power_ticks*2u+9u)/10u+2u);
     irq_state flags = arch_irq_save(); d->active = true; submit_report(d); arch_irq_restore(flags);
@@ -653,8 +701,12 @@ static bool configure_storage(struct xhci_device *d)
     struct xhci_controller *c=d->controller; struct usb_storage_interface *s=&d->storage_interface;
     if (d->speed==2 || (d->speed==1 && (s->in_packet>64 || s->out_packet>64)) ||
         (d->speed==3 && (s->in_packet!=512 || s->out_packet!=512)) ||
-        (d->speed==4 && (s->in_packet!=1024 || s->out_packet!=1024 || !s->in_companion || !s->out_companion)) ||
-        !control_transfer(d,0,9,s->configuration,0,0,0)) { return false; }
+        (d->speed==4 && (s->in_packet!=1024 || s->out_packet!=1024 || !s->in_companion || !s->out_companion))) {
+        return usb_enumeration_reject(d,"BOT_INTERFACE_VALIDATION","unsupported_device_speed_or_bulk_endpoint_packet_size");
+    }
+    if (!control_transfer(d,0,9,s->configuration,0,0,0)) {
+        return usb_enumeration_reject(d,"BOT_SET_CONFIGURATION","USB_CONTROL_TRANSFER_FAILED");
+    }
     unsigned int in=(s->in&15u)*2u+1u,out=(s->out&15u)*2u,top=in>out ? in : out;
     /* Reuse the HID report page for the OUT ring: storage has no report TD. */
     xhci_ring_init(&d->bulk_out,d->report,d->report_phys);
@@ -663,7 +715,9 @@ static bool configure_storage(struct xhci_device *d)
     endpoint_context(input_context(d,in+1),6,s->in_packet,0,d->interrupt.physical);
     endpoint_context(input_context(d,out+1),2,s->out_packet,0,d->bulk_out.physical);
     if (d->speed==4) { input_context(d,in+1)[1]|=(uint32_t)s->in_burst<<8; input_context(d,out+1)[1]|=(uint32_t)s->out_burst<<8; }
-    if (!xhci_command(c,d->input_phys,(12u<<10)|(d->slot<<24),0)) { return false; }
+    if (!xhci_command(c,d->input_phys,(12u<<10)|(d->slot<<24),0)) {
+        return usb_enumeration_reject(d,"BOT_ENDPOINT_CONFIGURATION","XHCI_CONFIGURE_ENDPOINT_COMMAND_FAILED");
+    }
     d->storage=true; d->active=true;
     d->bot=(struct usb_bot){.context=d,.bulk=storage_bulk,.clear=storage_clear,.reset=storage_reset,.delay=storage_ready_delay,.online=true
 #ifdef SEYRIX_USB_STORAGE_FAULT_INJECTION
@@ -671,18 +725,37 @@ static bool configure_storage(struct xhci_device *d)
 #endif
     };
     bool discovered=usb_scsi_discover(&d->bot);
+    if (d->bot.inquiry_valid) {
+        xhci_diagnostic("USB SCSI INQUIRY (device/bridge reported): ");
+        xhci_diagnostic(d->bot.vendor); xhci_diagnostic(" | "); xhci_diagnostic(d->bot.product);
+        xhci_diagnostic(" | "); xhci_diagnostic(d->bot.revision); xhci_diagnostic("\n");
+    }
 #ifdef SEYRIX_USB_STORAGE_PHYSICAL_PREFLIGHT
     d->preflight_discovery_complete=discovered;
     d->preflight_inquiry_valid=d->bot.inquiry_valid;
-    if (!discovered) {
-        log_text("USB_PREFLIGHT_DEVICE_DISCOVERY=INCONCLUSIVE\n");
-        return true;
-    }
-#else
-    if (!discovered) { d->active=false; return false; }
 #endif
-    log_text("USB SCSI INQUIRY (device/bridge reported): ");
-    log_text(d->bot.vendor); log_text(" | "); log_text(d->bot.product); log_text(" | "); log_text(d->bot.revision); log_text("\n");
+    if (!discovered) {
+        xhci_diagnostic("USB_SCSI_DISCOVERY_FAILURE=");
+        xhci_diagnostic(usb_scsi_discovery_failure_name(d->bot.discovery_failure)); xhci_diagnostic("\n");
+        xhci_diagnostic("USB_SCSI_DISCOVERY_STAGE="); xhci_diagnostic(usb_scsi_discovery_stage_name(d->bot.discovery_stage)); xhci_diagnostic("\n");
+        xhci_diagnostic("USB_SCSI_DISCOVERY_RESULT="); xhci_diagnostic(usb_scsi_result_name(d->bot.discovery_result)); xhci_diagnostic("\n");
+        xhci_diagnostic_hex("USB_SCSI_SENSE_KEY=",d->bot.sense.key);
+        xhci_diagnostic_hex("USB_SCSI_SENSE_ASC=",d->bot.sense.asc);
+        xhci_diagnostic_hex("USB_SCSI_SENSE_ASCQ=",d->bot.sense.ascq);
+#ifdef SEYRIX_USB_STORAGE_PHYSICAL_PREFLIGHT
+        xhci_diagnostic("USB_PREFLIGHT_DEVICE_DISCOVERY=");
+        xhci_diagnostic(d->bot.discovery_failure==USB_SCSI_DISCOVERY_TRANSPORT_FAILURE ? "USB_TRANSPORT_FAILURE\n" : "SCSI_RESPONSE_FAILURE\n");
+        xhci_diagnostic("USB_PREFLIGHT_SCSI_DISCOVERY_STAGE="); xhci_diagnostic(usb_scsi_discovery_stage_name(d->bot.discovery_stage)); xhci_diagnostic("\n");
+        xhci_diagnostic("USB_PREFLIGHT_SCSI_DISCOVERY_REASON="); xhci_diagnostic(usb_scsi_discovery_failure_name(d->bot.discovery_failure)); xhci_diagnostic("\n");
+        xhci_diagnostic("USB_PREFLIGHT_SCSI_DISCOVERY_RESULT="); xhci_diagnostic(usb_scsi_result_name(d->bot.discovery_result)); xhci_diagnostic("\n");
+        xhci_diagnostic_hex("USB_PREFLIGHT_SCSI_SENSE_KEY=",d->bot.sense.key);
+        xhci_diagnostic_hex("USB_PREFLIGHT_SCSI_SENSE_ASC=",d->bot.sense.asc);
+        xhci_diagnostic_hex("USB_PREFLIGHT_SCSI_SENSE_ASCQ=",d->bot.sense.ascq);
+        return true;
+#endif
+        d->active=false;
+        return usb_enumeration_reject(d,"BOT_SCSI_DISCOVERY","SCSI_DISCOVERY_FAILED; SEE_USB_SCSI_DISCOVERY_FIELDS");
+    }
 #ifdef SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL
     log_hex("USB experimental storage configuration: ",s->configuration);
     log_hex("USB experimental storage interface: ",s->interface);
@@ -707,7 +780,13 @@ static bool configure_storage(struct xhci_device *d)
 #ifdef SEYRIX_USB_STORAGE_PHYSICAL_PREFLIGHT
     if (!usb_storage_identity_vpd(&d->bot,d->vpd80,&d->vpd80_length,d->vpd83,&d->vpd83_length)) {
         d->vpd80_length=0; d->vpd83_length=0;
-        log_text("USB preflight: VPD identifiers unavailable; identity will fail closed.\n");
+        xhci_diagnostic("USB_PREFLIGHT_VPD_QUERY_FAILURE=");
+        xhci_diagnostic(usb_storage_identity_failure_name(d->bot.identity_failure)); xhci_diagnostic("\n");
+        xhci_diagnostic_hex("USB_PREFLIGHT_VPD_QUERY_PAGE=",d->bot.identity_failure_page);
+        xhci_diagnostic("USB_PREFLIGHT_VPD_QUERY_RESULT="); xhci_diagnostic(usb_scsi_result_name(d->bot.identity_result)); xhci_diagnostic("\n");
+        xhci_diagnostic_hex("USB_PREFLIGHT_VPD_SENSE_KEY=",d->bot.sense.key);
+        xhci_diagnostic_hex("USB_PREFLIGHT_VPD_SENSE_ASC=",d->bot.sense.asc);
+        xhci_diagnostic_hex("USB_PREFLIGHT_VPD_SENSE_ASCQ=",d->bot.sense.ascq);
     }
 #else
     if (!d->usb_serial_length || !usb_storage_identity_vpd(&d->bot,d->vpd80,&d->vpd80_length,d->vpd83,&d->vpd83_length)) {
@@ -822,6 +901,12 @@ bool xhci_storage_preflight_identity(struct xhci_device *d,struct usb_preflight_
     identity->pci_segment=pci->segment; identity->pci_bus=pci->bus; identity->pci_slot=pci->device;
     identity->pci_function=pci->function; identity->pci_vendor=pci->vendor_id; identity->pci_device=pci->device_id;
     identity->usb_vid=d->vid; identity->usb_pid=d->pid; identity->usb_revision=d->bcd_device;
+    identity->device_class=d->diagnostic_device_class;
+    identity->device_subclass=d->diagnostic_device_subclass;
+    identity->device_protocol=d->diagnostic_device_protocol;
+    identity->storage_interface_class=d->storage_interface.class_code;
+    identity->storage_interface_subclass=d->storage_interface.subclass;
+    identity->storage_interface_protocol=d->storage_interface.protocol;
     identity->root_port=(uint8_t)d->port; identity->hub_depth=(uint8_t)d->depth; identity->route=d->route;
     identity->lun=0; identity->mass_storage=true; identity->bot_supported=d->bot.online;
     identity->usb_serial_valid=d->usb_serial_valid;
@@ -879,6 +964,8 @@ static bool preflight_revalidate(struct xhci_device *d,const struct usb_prefligh
     struct usb_storage_interface current;
     if (!usb_storage_configuration(d->buffer,total,&current) ||
         current.configuration!=d->storage_interface.configuration || current.interface!=d->storage_interface.interface ||
+        current.class_code!=before->storage_interface_class || current.subclass!=before->storage_interface_subclass ||
+        current.protocol!=before->storage_interface_protocol ||
         current.in!=d->storage_interface.in || current.out!=d->storage_interface.out ||
         current.in_packet!=d->storage_interface.in_packet || current.out_packet!=d->storage_interface.out_packet ||
         current.in_burst!=d->storage_interface.in_burst || current.out_burst!=d->storage_interface.out_burst ||
@@ -1040,11 +1127,42 @@ enum usb_preflight_result xhci_storage_preflight_test(struct xhci_device *d,cons
 }
 #endif
 #endif
+static void remember_configuration_interfaces(struct xhci_device *d,const uint8_t *configuration,
+    size_t length,unsigned int *best_rank,bool *uasp_present)
+{
+    if (!d || !configuration || !best_rank || length<9) { return; }
+    for (size_t at=9;at+2<=length;) {
+        size_t descriptor_length=configuration[at];
+        if (descriptor_length<2 || descriptor_length>length-at) { return; }
+        if (configuration[at+1]==4 && descriptor_length>=9) {
+            uint8_t cls=configuration[at+5],subclass=configuration[at+6],protocol=configuration[at+7];
+            unsigned int rank=1;
+            if (cls==8 && subclass==6) {
+                rank=2;
+                if (protocol==0x50) { rank=3; }
+                if (protocol==0x62 && uasp_present) { *uasp_present=true; }
+            }
+            if (rank>*best_rank) {
+                *best_rank=rank;
+                d->diagnostic_interface_class=cls;
+                d->diagnostic_interface_subclass=subclass;
+                d->diagnostic_interface_protocol=protocol;
+                d->diagnostic_interface_number=configuration[at+2];
+                d->diagnostic_interface_alternate=configuration[at+3];
+                d->diagnostic_interface_descriptor_valid=true;
+            }
+        }
+        at+=descriptor_length;
+    }
+}
 static bool enumerate_device(struct xhci_device *d)
 {
     struct xhci_controller *c = d->controller;
-    if (!allocate_device(c,d)) { return false; }
-    if (!xhci_command(c,0,(9u << 10) | ((unsigned int)c->root_ports[d->port].slot_type << 16),&d->slot) || !d->slot || d->slot > c->slots) { return false; }
+    if (!allocate_device(c,d)) { return usb_enumeration_reject(d,"ALLOCATE_DEVICE","USB_DMA_DEVICE_ALLOCATION_FAILED"); }
+    if (!xhci_command(c,0,(9u << 10) | ((unsigned int)c->root_ports[d->port].slot_type << 16),&d->slot)) {
+        return usb_enumeration_reject(d,"ENABLE_SLOT","XHCI_ENABLE_SLOT_COMMAND_FAILED");
+    }
+    if (!d->slot || d->slot > c->slots) { return usb_enumeration_reject(d,"ENABLE_SLOT","XHCI_RETURNED_INVALID_SLOT_ID"); }
     c->dcbaa[d->slot] = d->output_phys;
     d->input[1] = 3; /* Input Control: add Slot + EP0. */
     uint32_t *slot = input_context(d,1), *ep0 = input_context(d,2);
@@ -1052,16 +1170,26 @@ static bool enumerate_device(struct xhci_device *d)
     slot[2] = d->tt_slot | (d->tt_port << 8);
     unsigned int packet = d->speed == 4 ? 512u : d->speed == 3 ? 64u : 8u;
     endpoint_context(ep0,4,packet,0,d->control.physical);
-    if (!xhci_command(c,d->input_phys,(11u << 10) | (d->slot << 24),0)) { return false; }
+    if (!xhci_command(c,d->input_phys,(11u << 10) | (d->slot << 24),0)) {
+        return usb_enumeration_reject(d,"ADDRESS_DEVICE","XHCI_ADDRESS_DEVICE_COMMAND_FAILED");
+    }
     xhci_diagnostic("USB PHASE: device addressed.\n");
     size_t actual;
     /* Read first eight bytes using the speed-specific default EP0 size, then
      * Evaluate Context for full-speed keyboards with larger EP0 packets. */
-    if (!descriptor(d,1,8,&actual) || actual != 8 || d->buffer[0] != 18 || d->buffer[1] != 1) { return false; }
+    if (!descriptor(d,1,8,&actual)) { return usb_enumeration_reject(d,"DEVICE_DESCRIPTOR_PREFIX","USB_CONTROL_TRANSFER_FAILED"); }
+    if (actual!=8 || d->buffer[0]!=18 || d->buffer[1]!=1) {
+        return usb_enumeration_reject(d,"DEVICE_DESCRIPTOR_PREFIX","SHORT_OR_INVALID_USB_DEVICE_DESCRIPTOR");
+    }
     unsigned int advertised = d->buffer[7];
-    if (d->speed==4) { if (advertised!=9) { return false; } advertised=512; }
+    if (d->speed==4) {
+        if (advertised!=9) { return usb_enumeration_reject(d,"DEVICE_DESCRIPTOR_PREFIX","INVALID_SUPERSPEED_EP0_PACKET_SIZE"); }
+        advertised=512;
+    }
     if ((d->speed == 2 && advertised != 8) || (d->speed == 3 && advertised != 64) ||
-        (d->speed == 1 && advertised != 8 && advertised != 16 && advertised != 32 && advertised != 64)) { return false; }
+        (d->speed == 1 && advertised != 8 && advertised != 16 && advertised != 32 && advertised != 64)) {
+        return usb_enumeration_reject(d,"DEVICE_DESCRIPTOR_PREFIX","EP0_PACKET_SIZE_INVALID_FOR_USB_SPEED");
+    }
     if (advertised != packet) {
         clear_input(d); d->input[1] = 2;
         uint32_t *old = d->output+c->context_size/4;
@@ -1069,16 +1197,23 @@ static bool enumerate_device(struct xhci_device *d)
         for (unsigned int i = 0; i < 5; ++i) { ep0[i] = old[i]; }
         ep0[0] &= ~7u; /* EP State is output-only; opaque words stay zero. */
         ep0[1] = (ep0[1] & 65535u) | (advertised << 16);
-        if (!xhci_command(c,d->input_phys,(13u << 10) | (d->slot << 24),0)) { return false; }
+        if (!xhci_command(c,d->input_phys,(13u << 10) | (d->slot << 24),0)) {
+            return usb_enumeration_reject(d,"EVALUATE_CONTEXT","XHCI_EVALUATE_CONTEXT_COMMAND_FAILED");
+        }
     }
     uint16_t validated;
-    if (!descriptor(d,1,18,&actual) || !usb_device_descriptor(d->buffer,actual,d->speed,&validated)) { return false; }
+    if (!descriptor(d,1,18,&actual)) { return usb_enumeration_reject(d,"DEVICE_DESCRIPTOR","USB_CONTROL_TRANSFER_FAILED"); }
+    if (!usb_device_descriptor(d->buffer,actual,d->speed,&validated)) {
+        return usb_enumeration_reject(d,"DEVICE_DESCRIPTOR","MALFORMED_OR_SPEED_INCOMPATIBLE_USB_DEVICE_DESCRIPTOR");
+    }
     log_hex("USB device class: ",d->buffer[4]);
     unsigned int device_class = d->buffer[4], protocol = d->buffer[6], configurations = d->buffer[17];
     log_hex("USB VID: ",d->buffer[8] | (unsigned int)d->buffer[9] << 8);
     log_hex("USB PID: ",d->buffer[10] | (unsigned int)d->buffer[11] << 8);
     d->vid=(uint16_t)(d->buffer[8]|(unsigned int)d->buffer[9]<<8);
     d->pid=(uint16_t)(d->buffer[10]|(unsigned int)d->buffer[11]<<8);
+    d->diagnostic_device_class=d->buffer[4]; d->diagnostic_device_subclass=d->buffer[5];
+    d->diagnostic_device_protocol=d->buffer[6]; d->diagnostic_device_descriptor_valid=true;
 #if defined(SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL) || defined(SEYRIX_USB_STORAGE_REBOOT_VERIFIER) || defined(SEYRIX_USB_STORAGE_PHYSICAL_PREFLIGHT)
 #ifdef SEYRIX_USB_STORAGE_PHYSICAL_PREFLIGHT
     memcpy(d->preflight_device_descriptor,d->buffer,sizeof(d->preflight_device_descriptor));
@@ -1088,31 +1223,50 @@ static bool enumerate_device(struct xhci_device *d)
     d->usb_serial[0]=0; d->usb_serial_length=0;
     d->usb_serial_valid=d->serial_index && usb_string_ascii(d,d->serial_index,d->usb_serial,sizeof(d->usb_serial),&d->usb_serial_length);
 #ifndef SEYRIX_USB_STORAGE_PHYSICAL_PREFLIGHT
-    if (!d->usb_serial_valid) { return false; }
+    if (!d->usb_serial_valid) { return usb_enumeration_reject(d,"USB_SERIAL_DESCRIPTOR","USB_SERIAL_MISSING_OR_INVALID"); }
 #endif
     log_hex("USB bcdDevice: ",d->bcd_device);
     if (d->usb_serial_length) { log_text("USB serial descriptor: "); log_text(d->usb_serial); log_text("\n"); }
 #endif
-    if (configurations > USB_CONFIGURATIONS) { return false; }
+    if (configurations > USB_CONFIGURATIONS) { return usb_enumeration_reject(d,"DEVICE_DESCRIPTOR","CONFIGURATION_COUNT_EXCEEDS_DRIVER_LIMIT"); }
     xhci_diagnostic("USB PHASE: device descriptor validated.\n");
     bool found = false;
+    bool uasp_present=false;
+    unsigned int diagnostic_interface_rank=0;
 #ifndef SEYRIX_AUTH_DIAGNOSTIC
     bool storage_found=false;
 #endif
     for (unsigned int config = 0; config < configurations; ++config) {
-        if (!control_transfer(d,128,6,(uint16_t)(0x200u | config),0,9,&actual) || actual != 9 || d->buffer[0] != 9 || d->buffer[1] != 2) { return false; }
+        if (!control_transfer(d,128,6,(uint16_t)(0x200u | config),0,9,&actual)) {
+            return usb_enumeration_reject(d,"CONFIGURATION_HEADER","USB_CONTROL_TRANSFER_FAILED");
+        }
+        if (actual!=9 || d->buffer[0]!=9 || d->buffer[1]!=2) {
+            return usb_enumeration_reject(d,"CONFIGURATION_HEADER","SHORT_OR_INVALID_CONFIGURATION_DESCRIPTOR");
+        }
         unsigned int total = (unsigned int)d->buffer[2] | (unsigned int)d->buffer[3] << 8;
-        if (total < 9 || total > USB_CONFIG_MAX || !d->buffer[5]) { return false; }
-        if (!control_transfer(d,128,6,(uint16_t)(0x200u | config),0,(uint16_t)total,&actual) || actual != total) { return false; }
-        if (!usb_configuration(d->buffer,actual,device_class == 9 ? 9 : 3,&d->interface)) { return false; }
+        if (total < 9 || total > USB_CONFIG_MAX || !d->buffer[5]) {
+            return usb_enumeration_reject(d,"CONFIGURATION_HEADER","INVALID_TOTAL_LENGTH_OR_CONFIGURATION_VALUE");
+        }
+        if (!control_transfer(d,128,6,(uint16_t)(0x200u | config),0,(uint16_t)total,&actual)) {
+            return usb_enumeration_reject(d,"CONFIGURATION_BODY","USB_CONTROL_TRANSFER_FAILED");
+        }
+        if (actual!=total) { return usb_enumeration_reject(d,"CONFIGURATION_BODY","SHORT_CONFIGURATION_DESCRIPTOR"); }
+        remember_configuration_interfaces(d,d->buffer,actual,&diagnostic_interface_rank,&uasp_present);
+        if (!usb_configuration(d->buffer,actual,device_class == 9 ? 9 : 3,&d->interface)) {
+            return usb_enumeration_reject(d,"CONFIGURATION_PARSE","MALFORMED_INTERFACE_OR_ENDPOINT_DESCRIPTOR_STRUCTURE");
+        }
         if (device_class!=9 && !d->interface.endpoint) {
-            if (!usb_mouse_configuration(d->buffer,actual,&d->interface)) { return false; }
+            if (!usb_mouse_configuration(d->buffer,actual,&d->interface)) {
+                return usb_enumeration_reject(d,"MOUSE_INTERFACE_PARSE","MALFORMED_INTERFACE_OR_ENDPOINT_DESCRIPTOR_STRUCTURE");
+            }
             d->mouse=d->interface.endpoint!=0;
         }
 #ifndef SEYRIX_AUTH_DIAGNOSTIC
         if (device_class!=9 && !d->interface.endpoint) {
             struct usb_storage_interface storage;
-            if (!usb_storage_configuration(d->buffer,actual,&storage)) { return false; }
+            if (!usb_storage_configuration(d->buffer,actual,&storage)) {
+                return usb_enumeration_reject(d,"BOT_INTERFACE_PARSE","MALFORMED_STORAGE_CONFIGURATION_OR_INVALID_BOT_ENDPOINTS");
+            }
             if (storage.in && !storage_found) { d->storage_interface=storage; storage_found=true; }
 #ifdef SEYRIX_USB_STORAGE_PHYSICAL_PREFLIGHT
             if (storage.in && !d->preflight_storage_configuration_length) {
@@ -1123,29 +1277,46 @@ static bool enumerate_device(struct xhci_device *d)
         }
 #endif
         if (!d->interface.endpoint) { continue; }
-        if (device_class == 9) { return configure_hub(d,d->interface.configuration,protocol); }
+        if (device_class == 9) {
+            if (!configure_hub(d,d->interface.configuration,protocol)) {
+                return usb_enumeration_reject(d,"HUB_CONFIGURATION","HUB_DESCRIPTOR_OR_PORT_SETUP_FAILED");
+            }
+            return true;
+        }
         found = true; break;
     }
 #ifndef SEYRIX_AUTH_DIAGNOSTIC
     if (!found && storage_found) { return configure_storage(d); }
 #endif
-    if (!found) { xhci_diagnostic("USB: unsupported interface or malformed configuration.\n"); return false; }
+    if (!found) {
+        if (uasp_present && !storage_found) {
+            xhci_diagnostic("USB_STORAGE_UASP=UNSUPPORTED; BOT protocol 0x50 is required; no storage transport was submitted.\n");
+            return usb_enumeration_reject(d,"INTERFACE_SELECTION","UASP_PROTOCOL_0X62_UNSUPPORTED_BOT_PROTOCOL_0X50_REQUIRED");
+        }
+        return usb_enumeration_reject(d,"INTERFACE_SELECTION","NO_SUPPORTED_HID_BOT_OR_USB2_HUB_INTERFACE");
+    }
     if (d->mouse) {
-        if (pointer_device && pointer_device!=d) { return false; }
+        if (pointer_device && pointer_device!=d) { return usb_enumeration_reject(d,"HID_INTERFACE_SELECTION","POINTER_DEVICE_ALREADY_ASSIGNED"); }
     }
     xhci_diagnostic(d->mouse ? "USB PHASE: HID mouse interface found.\n" : "USB PHASE: HID keyboard interface found.\n");
-    if (d->speed==4 || (d->speed == 2 && d->interface.packet > 8) || (d->speed == 1 && d->interface.packet > 64)) { return false; }
-    if (!control_transfer(d,0,9,d->interface.configuration,0,0,0)) { return false; }
+    if (d->speed==4 || (d->speed == 2 && d->interface.packet > 8) || (d->speed == 1 && d->interface.packet > 64)) {
+        return usb_enumeration_reject(d,"HID_INTERFACE_VALIDATION","UNSUPPORTED_HID_SPEED_OR_PACKET_SIZE");
+    }
+    if (!control_transfer(d,0,9,d->interface.configuration,0,0,0)) {
+        return usb_enumeration_reject(d,"HID_SET_CONFIGURATION","USB_CONTROL_TRANSFER_FAILED");
+    }
     xhci_diagnostic("USB PHASE: configuration selected.\n");
-    if (!control_transfer(d,0x21,11,0,d->interface.interface,0,0)) { return false; }
+    if (!control_transfer(d,0x21,11,0,d->interface.interface,0,0)) {
+        return usb_enumeration_reject(d,"HID_SET_PROTOCOL","BOOT_PROTOCOL_CONTROL_TRANSFER_FAILED");
+    }
     /* Boot protocol is mandatory. SET_IDLE(0) is requested to suppress idle
      * retransmission; a STALL is optional and does not invalidate Boot mode. */
     (void)control_transfer(d,0x21,10,0,d->interface.interface,0,0);
-    if (c->failed) { return false; }
+    if (c->failed) { return usb_enumeration_reject(d,"HID_SET_IDLE","XHCI_CONTROLLER_FAILED_AFTER_CONTROL_TRANSFER"); }
     d->dci = (d->interface.endpoint & 15)*2+1;
     unsigned int interval;
     if (d->speed == 3) {
-        if (d->interface.interval > 16) { return false; }
+        if (d->interface.interval > 16) { return usb_enumeration_reject(d,"HID_ENDPOINT_INTERVAL","HIGH_SPEED_INTERVAL_OUT_OF_RANGE"); }
         interval = d->interface.interval-1;
     } else {
         /* Round full/low-speed bInterval down to its power-of-two frame rate,
@@ -1158,7 +1329,9 @@ static bool enumerate_device(struct xhci_device *d)
     copy_slot(d,slot);
     slot[0] = (slot[0] & ~(31u << 27)) | (d->dci << 27);
     endpoint_context(input_context(d,d->dci+1),7,d->interface.packet,interval,d->interrupt.physical);
-    if (!xhci_command(c,d->input_phys,(12u << 10) | (d->slot << 24),0)) { return false; }
+    if (!xhci_command(c,d->input_phys,(12u << 10) | (d->slot << 24),0)) {
+        return usb_enumeration_reject(d,"HID_ENDPOINT_CONFIGURATION","XHCI_CONFIGURE_ENDPOINT_COMMAND_FAILED");
+    }
     xhci_diagnostic("USB PHASE: endpoint configured.\n");
     irq_state flags = arch_irq_save(); d->active = true; if (d->mouse) { pointer_device=d; } submit_report(d); arch_irq_restore(flags);
     xhci_diagnostic(d->mouse ? "USB PHASE: HID boot mouse configured, interrupt IN armed.\n" : "USB PHASE: HID boot keyboard configured, interrupt IN armed.\n"); return true;

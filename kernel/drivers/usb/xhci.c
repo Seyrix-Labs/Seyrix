@@ -665,6 +665,13 @@ static void preflight_print_identity(size_t index,const struct usb_preflight_ide
     preflight_log_u64("USB_PREFLIGHT_USB_VID=",d->usb_vid);
     preflight_log_u64("USB_PREFLIGHT_USB_PID=",d->usb_pid);
     preflight_log_u64("USB_PREFLIGHT_USB_REVISION=",d->usb_revision);
+    preflight_log_u64("USB_PREFLIGHT_USB_DEVICE_CLASS=",d->device_class);
+    preflight_log_u64("USB_PREFLIGHT_USB_DEVICE_SUBCLASS=",d->device_subclass);
+    preflight_log_u64("USB_PREFLIGHT_USB_DEVICE_PROTOCOL=",d->device_protocol);
+    preflight_log_u64("USB_PREFLIGHT_STORAGE_INTERFACE_CLASS=",d->storage_interface_class);
+    preflight_log_u64("USB_PREFLIGHT_STORAGE_INTERFACE_SUBCLASS=",d->storage_interface_subclass);
+    preflight_log_u64("USB_PREFLIGHT_STORAGE_INTERFACE_PROTOCOL=",d->storage_interface_protocol);
+    log_text("USB_PREFLIGHT_STORAGE_TRANSPORT=USB_MASS_STORAGE_BULK_ONLY_TRANSPORT\n");
     preflight_log_u64("USB_PREFLIGHT_LUN=",d->lun);
     log_text(d->usb_serial_valid ? "USB_PREFLIGHT_USB_SERIAL=" : "USB_PREFLIGHT_USB_SERIAL=UNAVAILABLE\n");
     if (d->usb_serial_valid) { log_text(d->usb_serial); log_text("\n"); }
@@ -681,7 +688,11 @@ static void preflight_print_identity(size_t index,const struct usb_preflight_ide
         preflight_log_u64("USB_PREFLIGHT_LOGICAL_SECTOR_SIZE=",d->logical_sector_size);
         preflight_log_u64("USB_PREFLIGHT_CAPACITY_BYTES=",d->capacity_bytes);
     } else { log_text("USB_PREFLIGHT_GEOMETRY=UNAVAILABLE\n"); }
-    if (usb_preflight_vpd83_identifier(d->vpd83,d->vpd83_length,identifier,sizeof(identifier))) {
+    enum usb_preflight_vpd83_status vpd83_status=usb_preflight_vpd83_identifier_status(
+        d->vpd83,d->vpd83_length,identifier,sizeof(identifier));
+    log_text("USB_PREFLIGHT_VPD83_LU_IDENTIFIER_STATUS=");
+    log_text(usb_preflight_vpd83_status_name(vpd83_status)); log_text("\n");
+    if (vpd83_status==USB_PREFLIGHT_VPD83_VALID) {
         log_text("USB_PREFLIGHT_VPD83_LU_IDENTIFIER="); log_text(identifier); log_text("\n");
     } else { log_text("USB_PREFLIGHT_VPD83_LU_IDENTIFIER=UNAVAILABLE_OR_AMBIGUOUS\n"); }
     preflight_log_u64("USB_PREFLIGHT_VPD80_PAGE_BYTES=",d->vpd80_length);
@@ -719,6 +730,7 @@ void xhci_storage_physical_preflight_run(void)
     log_text("USB_PREFLIGHT_READ_16=NOT_PROBED\n");
     log_text("USB_PREFLIGHT_WRITE_COMMANDS=EXCLUDED\nUSB_PREFLIGHT_MEDIA_MUTATION=FORBIDDEN\n");
     preflight_log_u64("USB_PREFLIGHT_TARGET_CANDIDATE_COUNT=",candidates);
+    log_text("USB_PREFLIGHT_TARGET_CANDIDATE_BASIS=BOT_SUPPORTED+VALID_PRINTABLE_INQUIRY+EXACT_160041885696_BYTE_GEOMETRY\n");
 #ifdef SEYRIX_USB_PREFLIGHT_EXPECTED_VPD83_ID
     size_t vpd_pin_matches=0;
     bool candidate_has_identifier=false;
@@ -741,6 +753,7 @@ void xhci_storage_physical_preflight_run(void)
     }
 #else
     enum usb_preflight_target_status status=usb_preflight_target_classify(devices,count,SIZE_MAX,false,0);
+    log_text("USB_PREFLIGHT_TARGET_AUTHORIZATION=NO_IDENTITY_PIN; CANDIDATE_STATUS_DOES_NOT_IDENTIFY_THE_PHYSICAL_DISK\n");
 #endif
     if (!count || !ready) { status=USB_PREFLIGHT_DEVICE_UNAVAILABLE; }
     log_text("USB_PREFLIGHT_TARGET_STATUS="); log_text(usb_preflight_target_status_name(status)); log_text("\n");
