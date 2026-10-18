@@ -18,6 +18,7 @@
 #include <seyrix/tty.h>
 #include <seyrix/keyboard.h>
 #include <seyrix/usb.h>
+#include <seyrix/xhci.h>
 #include <seyrix/acpi.h>
 #include <seyrix/pci.h>
 #include <seyrix/ioapic.h>
@@ -121,7 +122,7 @@ static _Noreturn void phase1_on_stack(void)
 #ifdef SEYRIX_REGRESSION
     process_basic_test();
 #endif
-#if !defined(SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL) && !defined(SEYRIX_USB_STORAGE_REBOOT_VERIFIER)
+#if !defined(SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL) && !defined(SEYRIX_USB_STORAGE_REBOOT_VERIFIER) && !defined(SEYRIX_USB_STORAGE_PHYSICAL_PREFLIGHT)
     framebuffer_startup_checkpoint(1);
     arch_syscall_init();
     framebuffer_startup_checkpoint(2);
@@ -152,6 +153,16 @@ static _Noreturn void phase1_on_stack(void)
     bool verifier_usb=usb_init();
     boot_checkpoint(BOOT_USB,verifier_usb ? BOOT_DONE : BOOT_UNAVAILABLE);
     (void)usb_storage_reboot_verify_run(boot_initramfs.address,(size_t)boot_initramfs.size);
+    for (;;) { arch_idle_wait(); }
+#elif defined(SEYRIX_USB_STORAGE_PHYSICAL_PREFLIGHT)
+    scheduler_enable_preemption();
+    tty_init();
+    log_text("SEYRIX PHASE 8B.5 USB PREFLIGHT -- READ ONLY; NO WRITE OR FLUSH PATH\n");
+    log_text("USB preflight diagnostic: block registry, filesystems, physical authorization and recovery are absent.\n");
+    boot_checkpoint(BOOT_USB,BOOT_ENTER);
+    bool preflight_usb=usb_init();
+    boot_checkpoint(BOOT_USB,preflight_usb ? BOOT_DONE : BOOT_UNAVAILABLE);
+    xhci_storage_physical_preflight_run();
     for (;;) { arch_idle_wait(); }
 #else
     framebuffer_startup_checkpoint(4);

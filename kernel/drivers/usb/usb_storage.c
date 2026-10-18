@@ -57,7 +57,7 @@ static bool command_allowed(const uint8_t *c,unsigned int n,uint32_t bytes)
     case 0x12:
         if (n!=6 || c[3] || c[5]) { return false; }
         if (!c[1]) { return c[2]==0 && c[4]==36 && bytes==36; }
-#if defined(SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL) || defined(SEYRIX_USB_STORAGE_REBOOT_VERIFIER)
+#if defined(SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL) || defined(SEYRIX_USB_STORAGE_REBOOT_VERIFIER) || defined(SEYRIX_USB_STORAGE_PHYSICAL_PREFLIGHT)
         return c[1]==1 && (c[2]==0x80 || c[2]==0x83) && c[4] && bytes==c[4];
 #else
         return false;
@@ -120,8 +120,15 @@ bool usb_read_cdb(uint8_t c[16],unsigned int *n,uint64_t lba,uint32_t count,uint
 static enum usb_scsi_result transport_error(struct usb_bot *b,enum usb_bulk_result r)
 {
     if (r==USB_BULK_GONE || r==USB_BULK_TIMEOUT) { b->online=false; return r==USB_BULK_TIMEOUT ? USB_SCSI_TIMEOUT : USB_SCSI_GONE; }
+#ifdef SEYRIX_USB_STORAGE_PHYSICAL_PREFLIGHT
+    /* A physical preflight classifies transport failures and stops. It never
+     * issues BOT reset recovery or retries after an uncertain transfer. */
+    b->online=false;
+    return USB_SCSI_TRANSPORT;
+#else
     if (!b->reset(b->context)) { b->online=false; }
     return USB_SCSI_TRANSPORT;
+#endif
 }
 enum usb_scsi_result usb_bot_command(struct usb_bot *b,const uint8_t *c,unsigned int n,void *data,size_t length)
 {
@@ -133,15 +140,30 @@ enum usb_scsi_result usb_bot_command(struct usb_bot *b,const uint8_t *c,unsigned
         if (!b->sector || !count || count>UINT32_MAX/b->sector || length!=count*b->sector ||
             lba>=b->blocks || count>b->blocks-lba) { return USB_SCSI_TRANSPORT; }
     }
-    if (!b->bulk || !b->clear || !b->reset || length>4096 || (length && !data) || b->tag==UINT32_MAX ||
+    if (!b->bulk || !b->clear || !b->reset || length>
+#ifdef SEYRIX_USB_STORAGE_PHYSICAL_PREFLIGHT
+        16384 ||
+#else
+        4096 ||
+#endif
+        (length && !data) || b->tag==UINT32_MAX ||
         !usb_cbw(cbw,++b->tag,c,n,(uint32_t)length)) { return USB_SCSI_TRANSPORT; }
     enum usb_bulk_result r=b->bulk(b->context,false,cbw,31,&actual);
     if (r!=USB_BULK_OK || actual!=31) { return transport_error(b,r); }
     if (length) {
-        r=b->bulk(b->context,true,data,length,&received);
-        if (r==USB_BULK_STALL) { if (!b->clear(b->context,true)) { return transport_error(b,r); } }
-        else if (r!=USB_BULK_OK) { return transport_error(b,r); }
-        if (received>length) { return transport_error(b,USB_BULK_IO); }
+        size_t offset=0;
+        while (offset<length) {
+            size_t chunk=length-offset>4096 ? 4096 : length-offset, piece=0;
+            r=b->bulk(b->context,true,(uint8_t *)data+offset,chunk,&piece);
+            if (r==USB_BULK_STALL) {
+                if (!b->clear(b->context,true)) { return transport_error(b,r); }
+                break;
+            }
+            if (r!=USB_BULK_OK) { return transport_error(b,r); }
+            if (piece>chunk || piece>length-offset) { return transport_error(b,USB_BULK_IO); }
+            received+=piece; offset+=piece;
+            if (piece!=chunk) { break; }
+        }
     }
     r=b->bulk(b->context,true,csw,13,&actual);
     if (r==USB_BULK_STALL && b->clear(b->context,true)) { r=b->bulk(b->context,true,csw,13,&actual); }
@@ -169,7 +191,10 @@ static void inquiry_text(char *out,size_t capacity,const uint8_t *source,size_t 
 bool usb_scsi_discover(struct usb_bot *b)
 {
     uint8_t data[36],inquiry[6]={0x12,0,0,0,36,0},tur[6]={0};
+    if (!b) { return false; }
+    b->inquiry_valid=false; b->geometry_valid=false; b->blocks=0; b->sector=0;
     if (usb_scsi_command(b,inquiry,6,data,36)!=USB_SCSI_OK || data[0]!=0 || data[4]<31 || (data[1]&0x7f)) { return false; }
+    b->inquiry_valid=true;
     b->removable=(data[1]&128)!=0;
     inquiry_text(b->vendor,sizeof(b->vendor),data+8,8);
     inquiry_text(b->product,sizeof(b->product),data+16,16);
@@ -187,12 +212,14 @@ bool usb_scsi_discover(struct usb_bot *b)
     if (be(data,4)==UINT32_MAX) {
         uint8_t large[16]={0x9e,0x10}; large[13]=32;
         if (usb_scsi_command(b,large,16,data,32)!=USB_SCSI_OK) { return false; }
-        return usb_capacity(data,32,true,&b->blocks,&b->sector);
+        b->geometry_valid=usb_capacity(data,32,true,&b->blocks,&b->sector);
+        return b->geometry_valid;
     }
-    return usb_capacity(data,8,false,&b->blocks,&b->sector);
+    b->geometry_valid=usb_capacity(data,8,false,&b->blocks,&b->sector);
+    return b->geometry_valid;
 }
 
-#if defined(SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL) || defined(SEYRIX_USB_STORAGE_REBOOT_VERIFIER)
+#if defined(SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL) || defined(SEYRIX_USB_STORAGE_REBOOT_VERIFIER) || defined(SEYRIX_USB_STORAGE_PHYSICAL_PREFLIGHT)
 static bool identity_inquiry_page(struct usb_bot *b,uint8_t page,uint8_t out[255],size_t *length)
 {
     uint8_t cdb[6]={0x12,1,page,0,4,0},header[4];
@@ -204,22 +231,22 @@ static bool identity_inquiry_page(struct usb_bot *b,uint8_t page,uint8_t out[255
     if (result==USB_SCSI_FAILED && b->sense.key==5 &&
         (b->sense.asc==0x20 || b->sense.asc==0x24)) { *length=0; return true; }
     if (result!=USB_SCSI_OK) {
-        log_hex("USB experimental VPD query result: ",result);
-        log_hex("USB experimental VPD page: ",page);
-        log_hex("USB experimental VPD sense key: ",b->sense.key);
-        log_hex("USB experimental VPD sense ASC: ",b->sense.asc);
-        log_hex("USB experimental VPD sense ASCQ: ",b->sense.ascq);
+        log_hex("USB VPD query result: ",result);
+        log_hex("USB VPD page: ",page);
+        log_hex("USB VPD sense key: ",b->sense.key);
+        log_hex("USB VPD sense ASC: ",b->sense.asc);
+        log_hex("USB VPD sense ASCQ: ",b->sense.ascq);
         return false;
     }
     if (header[1]!=page || header[0]!=0) {
-        log_hex("USB experimental VPD header peripheral type: ",header[0]);
-        log_hex("USB experimental VPD header page: ",header[1]);
+        log_hex("USB VPD header peripheral type: ",header[0]);
+        log_hex("USB VPD header page: ",header[1]);
         return false;
     }
     size_t payload=((size_t)header[2]<<8)|header[3];
     if (!payload || payload>251) {
-        log_hex("USB experimental VPD page length rejected: ",payload);
-        log_hex("USB experimental VPD page: ",page);
+        log_hex("USB VPD page length rejected: ",payload);
+        log_hex("USB VPD page: ",page);
         return false;
     }
     size_t total=payload+4;

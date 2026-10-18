@@ -618,6 +618,151 @@ bool xhci_init(struct pci_device pci)
     log_hex("USB resident MMIO page-table pages: ",c->mapping_pages);
     return ok;
 }
+#ifdef SEYRIX_USB_STORAGE_PHYSICAL_PREFLIGHT
+#if defined(SEYRIX_USB_PREFLIGHT_EXPECTED_VPD83_ID) && \
+    (!defined(SEYRIX_USB_PREFLIGHT_EXPECTED_USB_VID) || !defined(SEYRIX_USB_PREFLIGHT_EXPECTED_USB_PID) || \
+     !defined(SEYRIX_USB_PREFLIGHT_EXPECTED_INQUIRY_VENDOR) || !defined(SEYRIX_USB_PREFLIGHT_EXPECTED_INQUIRY_PRODUCT) || \
+     !defined(SEYRIX_USB_PREFLIGHT_EXPECTED_INQUIRY_REVISION))
+#error "A VPD83 selection pin requires the complete reviewed USB/SCSI identity fingerprint"
+#endif
+static void preflight_log_u64(const char *label,uint64_t value)
+{
+    char digits[21]; size_t n=0;
+    do { digits[n++]=(char)('0'+value%10); value/=10; } while (value && n<sizeof(digits));
+    log_text(label);
+    while (n) { char digit[2]={digits[--n],0}; log_text(digit); }
+    log_text("\n");
+}
+#ifdef SEYRIX_USB_PREFLIGHT_EXPECTED_VPD83_ID
+static bool preflight_text_equal(const char *a,const char *b)
+{
+    if (!a || !b) { return false; }
+    while (*a && *a==*b) { ++a; ++b; }
+    return *a==*b;
+}
+static bool preflight_expected_identity_matches(const struct usb_preflight_identity *d)
+{
+    return d && d->usb_vid==SEYRIX_USB_PREFLIGHT_EXPECTED_USB_VID &&
+        d->usb_pid==SEYRIX_USB_PREFLIGHT_EXPECTED_USB_PID &&
+        preflight_text_equal(d->inquiry_vendor,SEYRIX_USB_PREFLIGHT_EXPECTED_INQUIRY_VENDOR) &&
+        preflight_text_equal(d->inquiry_product,SEYRIX_USB_PREFLIGHT_EXPECTED_INQUIRY_PRODUCT) &&
+        preflight_text_equal(d->inquiry_revision,SEYRIX_USB_PREFLIGHT_EXPECTED_INQUIRY_REVISION);
+}
+#endif
+static void preflight_print_identity(size_t index,const struct usb_preflight_identity *d)
+{
+    char identifier[40];
+    preflight_log_u64("USB_PREFLIGHT_DEVICE_INDEX=",index);
+    preflight_log_u64("USB_PREFLIGHT_CONTROLLER_PCI_SEGMENT=",d->pci_segment);
+    preflight_log_u64("USB_PREFLIGHT_CONTROLLER_PCI_BUS=",d->pci_bus);
+    preflight_log_u64("USB_PREFLIGHT_CONTROLLER_PCI_DEVICE=",d->pci_slot);
+    preflight_log_u64("USB_PREFLIGHT_CONTROLLER_PCI_FUNCTION=",d->pci_function);
+    preflight_log_u64("USB_PREFLIGHT_CONTROLLER_VENDOR_ID=",d->pci_vendor);
+    preflight_log_u64("USB_PREFLIGHT_CONTROLLER_DEVICE_ID=",d->pci_device);
+    preflight_log_u64("USB_PREFLIGHT_ROOT_PORT=",d->root_port);
+    preflight_log_u64("USB_PREFLIGHT_HUB_DEPTH=",d->hub_depth);
+    preflight_log_u64("USB_PREFLIGHT_HUB_ROUTE=",d->route);
+    preflight_log_u64("USB_PREFLIGHT_USB_VID=",d->usb_vid);
+    preflight_log_u64("USB_PREFLIGHT_USB_PID=",d->usb_pid);
+    preflight_log_u64("USB_PREFLIGHT_USB_REVISION=",d->usb_revision);
+    preflight_log_u64("USB_PREFLIGHT_LUN=",d->lun);
+    log_text(d->usb_serial_valid ? "USB_PREFLIGHT_USB_SERIAL=" : "USB_PREFLIGHT_USB_SERIAL=UNAVAILABLE\n");
+    if (d->usb_serial_valid) { log_text(d->usb_serial); log_text("\n"); }
+    log_text("USB_PREFLIGHT_SCSI_INQUIRY_VALID="); log_text(d->inquiry_valid ? "YES\n" : "NO\n");
+    if (d->inquiry_valid) {
+        log_text("USB_PREFLIGHT_SCSI_VENDOR="); log_text(d->inquiry_vendor); log_text("\n");
+        log_text("USB_PREFLIGHT_SCSI_PRODUCT="); log_text(d->inquiry_product); log_text("\n");
+        log_text("USB_PREFLIGHT_SCSI_REVISION="); log_text(d->inquiry_revision); log_text("\n");
+    }
+    log_text("USB_PREFLIGHT_REMOVABLE="); log_text(d->removable ? "YES\n" : "NO_OR_UNKNOWN\n");
+    log_text("USB_PREFLIGHT_BOT_ONLINE="); log_text(d->bot_supported ? "YES\n" : "NO\n");
+    if (d->geometry_valid) {
+        preflight_log_u64("USB_PREFLIGHT_LOGICAL_BLOCK_COUNT=",d->logical_blocks);
+        preflight_log_u64("USB_PREFLIGHT_LOGICAL_SECTOR_SIZE=",d->logical_sector_size);
+        preflight_log_u64("USB_PREFLIGHT_CAPACITY_BYTES=",d->capacity_bytes);
+    } else { log_text("USB_PREFLIGHT_GEOMETRY=UNAVAILABLE\n"); }
+    if (usb_preflight_vpd83_identifier(d->vpd83,d->vpd83_length,identifier,sizeof(identifier))) {
+        log_text("USB_PREFLIGHT_VPD83_LU_IDENTIFIER="); log_text(identifier); log_text("\n");
+    } else { log_text("USB_PREFLIGHT_VPD83_LU_IDENTIFIER=UNAVAILABLE_OR_AMBIGUOUS\n"); }
+    preflight_log_u64("USB_PREFLIGHT_VPD80_PAGE_BYTES=",d->vpd80_length);
+    preflight_log_u64("USB_PREFLIGHT_VPD83_PAGE_BYTES=",d->vpd83_length);
+    log_text("USB_PREFLIGHT_USB_DESCRIPTOR_IDENTITY=BRIDGE_REPORTED_ONLY\n");
+    log_text("USB_PREFLIGHT_SCSI_IDENTITY=DEVICE_OR_BRIDGE_REPORTED\n");
+}
+void xhci_storage_physical_preflight_run(void)
+{
+    static struct usb_preflight_identity devices[CONTROLLERS*XHCI_DEVICES];
+    static struct xhci_device *owners[CONTROLLERS*XHCI_DEVICES];
+    size_t count=0,ready=0,candidates=0;
+#ifdef SEYRIX_USB_PREFLIGHT_EXPECTED_VPD83_ID
+    size_t matching_pin=0,selected=SIZE_MAX;
+#endif
+    xhci_diagnostic("USB PREFLIGHT: read-only inventory; detailed fields follow on serial.\n");
+    log_text("USB_PREFLIGHT_STATE=DISCOVERING\n");
+    /* Let bounded root-port and hub polling discover attached storage before
+     * forming the complete candidate set. No target read occurs in this wait. */
+    xhci_delay(500);
+    for (unsigned int c=0;c<controller_count;++c) {
+        for (unsigned int i=0;i<XHCI_DEVICES;++i) {
+            struct xhci_device *device=&controllers[c].devices[i];
+            if (!device->occupied || !device->storage || count>=CONTROLLERS*XHCI_DEVICES) { continue; }
+            if (!xhci_storage_preflight_identity(device,&devices[count])) { continue; }
+            owners[count]=device;
+            if (devices[count].bot_supported && devices[count].inquiry_valid && devices[count].geometry_valid) { ++ready; }
+            if (usb_preflight_target_candidate(&devices[count])) { ++candidates; }
+            ++count;
+        }
+    }
+    preflight_log_u64("USB_PREFLIGHT_DEVICE_COUNT=",count);
+    for (size_t i=0;i<count;++i) { preflight_print_identity(i,&devices[i]); }
+    log_text("USB_PREFLIGHT_READ_ONLY_SCSI_PROBE_SET=INQUIRY,TEST_UNIT_READY,REQUEST_SENSE,READ_CAPACITY_10,READ_CAPACITY_16,READ_10,READ_16\n");
+    log_text("USB_PREFLIGHT_READ_16=NOT_PROBED\n");
+    log_text("USB_PREFLIGHT_WRITE_COMMANDS=EXCLUDED\nUSB_PREFLIGHT_MEDIA_MUTATION=FORBIDDEN\n");
+    preflight_log_u64("USB_PREFLIGHT_TARGET_CANDIDATE_COUNT=",candidates);
+#ifdef SEYRIX_USB_PREFLIGHT_EXPECTED_VPD83_ID
+    size_t vpd_pin_matches=0;
+    bool candidate_has_identifier=false;
+    for (size_t i=0;i<count;++i) {
+        char identifier[40];
+        if (!usb_preflight_target_candidate(&devices[i])) { continue; }
+        if (!usb_preflight_vpd83_identifier(devices[i].vpd83,devices[i].vpd83_length,identifier,sizeof(identifier))) { continue; }
+        candidate_has_identifier=true;
+        if (preflight_text_equal(identifier,SEYRIX_USB_PREFLIGHT_EXPECTED_VPD83_ID)) {
+            ++vpd_pin_matches;
+            if (preflight_expected_identity_matches(&devices[i])) { selected=i; ++matching_pin; }
+        }
+    }
+    bool explicit_selection=matching_pin==1 && candidates==1;
+    enum usb_preflight_target_status status=usb_preflight_target_classify(devices,count,selected,explicit_selection,0);
+    if (candidates>1 || vpd_pin_matches>1) { status=USB_PREFLIGHT_MULTIPLE_CANDIDATES; }
+    else if (vpd_pin_matches && !matching_pin) { status=USB_PREFLIGHT_TARGET_MISMATCH; }
+    else if (!vpd_pin_matches && candidates) {
+        status=candidate_has_identifier ? USB_PREFLIGHT_TARGET_MISMATCH : USB_PREFLIGHT_IDENTITY_INSUFFICIENT;
+    }
+#else
+    enum usb_preflight_target_status status=usb_preflight_target_classify(devices,count,SIZE_MAX,false,0);
+#endif
+    if (!count || !ready) { status=USB_PREFLIGHT_DEVICE_UNAVAILABLE; }
+    log_text("USB_PREFLIGHT_TARGET_STATUS="); log_text(usb_preflight_target_status_name(status)); log_text("\n");
+    xhci_diagnostic("USB PREFLIGHT TARGET STATUS: ");
+    xhci_diagnostic(usb_preflight_target_status_name(status));
+    xhci_diagnostic("\n");
+#ifdef SEYRIX_USB_PREFLIGHT_EXPECTED_VPD83_ID
+    if (status==USB_PREFLIGHT_TARGET_CONFIRMED && selected<count) {
+        log_text("USB_PREFLIGHT_IDENTITY=VPD83_LU_PIN_PLUS_USB_VID_PID_AND_SCSI_INQUIRY_FINGERPRINT_PLUS_EXACT_GEOMETRY\n");
+        log_text("USB_PREFLIGHT_IDENTITY_POLICY=OPERATOR_REVIEWED_PIN_MATCHED_UNIQUELY_IN_CURRENT_INVENTORY; USB SERIAL IS CORROBORATIVE_ONLY\n");
+        enum usb_preflight_result result=xhci_storage_preflight_test(owners[selected],&devices[selected]);
+        log_text("USB_PREFLIGHT_FINAL_RESULT="); log_text(usb_preflight_result_name(result)); log_text("\n");
+        xhci_diagnostic("USB PREFLIGHT FINAL: "); xhci_diagnostic(usb_preflight_result_name(result)); xhci_diagnostic("\n");
+        return;
+    }
+#endif
+    log_text("USB_PREFLIGHT_IDENTITY=INSUFFICIENT_FOR_TARGET_READS\n");
+    log_text("USB_PREFLIGHT_GEOMETRY=NOT_TESTED\nUSB_PREFLIGHT_PARTITION_STATUS=NOT_TESTED\nUSB_PREFLIGHT_READ_TEST=NOT_TESTED\n");
+    log_text("USB_PREFLIGHT_FINAL_RESULT=INCONCLUSIVE\n");
+    xhci_diagnostic("USB PREFLIGHT FINAL: INCONCLUSIVE; no target-specific reads were issued.\n");
+}
+#endif
 #ifdef SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL
 bool xhci_storage_experimental_run(void)
 {

@@ -23,6 +23,7 @@ struct usb_bot {
     uint32_t sector;
     char vendor[9], product[17], revision[5];
     bool removable, online;
+    bool inquiry_valid, geometry_valid;
 #ifdef SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL
     bool experiment_used;
 #ifdef SEYRIX_USB_STORAGE_FAULT_INJECTION
@@ -42,7 +43,7 @@ enum usb_scsi_result usb_scsi_command(struct usb_bot *, const uint8_t *, unsigne
 bool usb_scsi_discover(struct usb_bot *);
 void usb_storage_report(void);
 bool usb_storage_online(void *);
-#if defined(SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL) || defined(SEYRIX_USB_STORAGE_REBOOT_VERIFIER)
+#if defined(SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL) || defined(SEYRIX_USB_STORAGE_REBOOT_VERIFIER) || defined(SEYRIX_USB_STORAGE_PHYSICAL_PREFLIGHT)
 bool usb_storage_identity_vpd(struct usb_bot *,uint8_t [255],size_t *,uint8_t [255],size_t *);
 #endif
 #ifdef SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL

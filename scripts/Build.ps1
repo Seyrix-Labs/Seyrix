@@ -4,6 +4,9 @@ param([switch]$Patriot4KActivation, [switch]$Patriot4KActivationVerifier, [switc
     [ValidateSet('Default','MSI','INTx')][string]$NvmeIrq='Default',
     [ValidateSet('Default','MSI','INTx')][string]$AhciIrq='Default', [switch]$UsbStorageReadOnlyDiagnostic,
     [switch]$UsbStorageWriteExperimental, [switch]$UsbStorageFaultInjection, [switch]$UsbStorageRebootVerifier, [string]$UsbWriteRunConfig='', [string]$UsbVerifierManifest='',
+    [switch]$UsbStoragePhysicalPreflight, [string]$UsbPreflightVpd83Identifier='',
+    [string]$UsbPreflightUsbVid='', [string]$UsbPreflightUsbPid='',
+    [string]$UsbPreflightInquiryVendor='', [string]$UsbPreflightInquiryProduct='', [string]$UsbPreflightInquiryRevision='',
     [switch]$Phase7C1, [switch]$Phase7C3, [switch]$Phase7D, [switch]$Phase8A, [switch]$Phase8B, [switch]$Phase8C, [ValidateRange(0,3)][int]$Phase8CInterruptionStage=0, [switch]$PhysicalStorageWriteTest, [switch]$PhysicalStorageIdentity, [switch]$PhysicalAuthorizationDiagnostic,
     [string]$PhysicalStorageWriteTarget='', [string]$PhysicalStorageWriteConfirmation='',
     [string]$PhysicalStorageWriteSerial='', [string]$PhysicalStorageWriteWwn='',
@@ -15,6 +18,35 @@ $runWriter=$Patriot4KActivation -or $Patriot4KActivationFixture
 $runVerifier=$Patriot4KActivationVerifier -or $Patriot4KActivationVerifierFixture
 $runFixture=$Patriot4KActivationFixture -or $Patriot4KActivationVerifierFixture
 $profileSerial=if ($runFixture) {'QEMU4K-ACTIVATION-01'} else {'7FEF070A0C0800285881'}
+if ($UsbStoragePhysicalPreflight) {
+    $identityPinValues=@($UsbPreflightUsbVid,$UsbPreflightUsbPid,$UsbPreflightInquiryVendor,$UsbPreflightInquiryProduct,$UsbPreflightInquiryRevision)
+    $hasIdentityPin=[bool]($identityPinValues | Where-Object { $_ })
+    if ($UsbPreflightVpd83Identifier) {
+        if ($UsbPreflightVpd83Identifier -cnotmatch '^t(?:2:(?:[0-9a-f]{16}|[0-9a-f]{24}|[0-9a-f]{32})|3:(?:[0-9a-f]{16}|[0-9a-f]{32})|8:[0-9a-f]{32})$') { throw 'UsbPreflightVpd83Identifier must be an observed NAA, EUI or 16-byte SCSI-name LU designator.' }
+        if (!$hasIdentityPin -or @($identityPinValues | Where-Object { !$_ }).Count) { throw 'A pinned preflight requires observed USB VID/PID and exact SCSI INQUIRY vendor/product/revision fields in addition to VPD83.' }
+        foreach ($id in @($UsbPreflightUsbVid,$UsbPreflightUsbPid)) {
+            [uint16]$parsedId=0
+            if ($id -cnotmatch '^(0|[1-9][0-9]{0,4})$' -or ![uint16]::TryParse($id,[ref]$parsedId)) { throw 'USB VID/PID pins must be observed decimal values in the range 0..65535.' }
+        }
+        if ($UsbPreflightInquiryVendor.Length -gt 8 -or $UsbPreflightInquiryProduct.Length -gt 16 -or
+            $UsbPreflightInquiryRevision.Length -gt 4 -or
+            $UsbPreflightInquiryVendor -cnotmatch '^[-A-Za-z0-9 ._+:/]+$' -or
+            $UsbPreflightInquiryProduct -cnotmatch '^[-A-Za-z0-9 ._+:/]+$' -or
+            $UsbPreflightInquiryRevision -cnotmatch '^[-A-Za-z0-9 ._+:/]+$') { throw 'INQUIRY pins must be exact printable observed fields without quotes or escapes and fit their SCSI field widths.' }
+    } elseif ($hasIdentityPin) { throw 'USB/SCSI identity pins require UsbPreflightVpd83Identifier; inventory-only builds take no target-specific reads.' }
+    if ($Patriot4KActivation -or $Patriot4KActivationVerifier -or $Patriot4KActivationFixture -or $Patriot4KActivationVerifierFixture -or
+        $Patriot4KCandidate -or $Patriot4KVerifier -or $GraphicsTest -or $NoFramebuffer -or $PhysicalAcceptance -or
+        $PhysicalPartitionPreflight -or $PhysicalBootTrace -or $EarlyFramebufferDiagnostic -or $StartupCheckpoint -or
+        $DescriptorCheckpoint -or $ConsoleVisibility -or $Regression -or $UsbPoll -or $UsbFault -ne 'None' -or
+        $Phase6B1 -or $Phase6B2 -or $Phase7A -or $Phase7C1 -or $Phase7C3 -or $Phase7D -or $Phase8A -or $Phase8B -or $Phase8C -or
+        $Phase8CInterruptionStage -or $PhysicalStorageWriteTest -or $PhysicalStorageIdentity -or $PhysicalAuthorizationDiagnostic -or
+        $PhysicalStorageWriteTarget -or $PhysicalStorageWriteConfirmation -or $PhysicalStorageWriteSerial -or $PhysicalStorageWriteWwn -or
+        $PhysicalStorageWriteController -or $PhysicalStorageWritePort -ne -1 -or $UsbStorageReadOnlyDiagnostic -or
+        $UsbStorageWriteExperimental -or $UsbStorageFaultInjection -or $UsbStorageRebootVerifier -or $UsbWriteRunConfig -or
+        $UsbVerifierManifest -or $PhysicalStorageIdentity -or $PhysicalAuthorizationDiagnostic -or $NvmeDiagnostic -or
+        $DisableNvme -or $PanicTest -or $NvmeIrq -ne 'Default' -or $AhciIrq -ne 'Default' -or $PciLegacy -or
+        $PciIrqDeliveryTest -or $BootCheckpoint -ne 0 -or $Test -ne 'Normal') { throw 'USB physical preflight requires its dedicated read-only build profile with all other diagnostic, filesystem, writer, authorization and test modes disabled.' }
+} elseif ($UsbPreflightVpd83Identifier -or $UsbPreflightUsbVid -or $UsbPreflightUsbPid -or $UsbPreflightInquiryVendor -or $UsbPreflightInquiryProduct -or $UsbPreflightInquiryRevision) { throw 'USB preflight identity pins are valid only with UsbStoragePhysicalPreflight.' }
 if ($runWriter -or $runVerifier) {
     if (@($Patriot4KActivation,$Patriot4KActivationVerifier,$Patriot4KActivationFixture,$Patriot4KActivationVerifierFixture | Where-Object { $_ }).Count -ne 1 -or $Patriot4KCandidate -or $Patriot4KVerifier) { throw 'Choose one isolated run-bound profile; no mode overrides.' }
     if ($runWriter) { $Patriot4KCandidate=[switch]::new($true) } else { $Patriot4KVerifier=[switch]::new($true) }
@@ -158,8 +190,9 @@ if ($UsbStorageRebootVerifier) {
     $PhysicalStorageWriteController -or $PhysicalStorageWritePort -ne -1
 if ($UsbStorageRebootVerifier -and $verifierIncompatible) { throw 'USB reboot verifier requires an isolated read-only boot with BootCheckpoint 0 and no writer, filesystem, diagnostic, physical-write or test mode.' }
 $rebootVerifierBuildRoot=Join-Path $script:Build 'usb-storage-reboot-verifier'
+$physicalPreflightBuildRoot=Join-Path $script:Build 'usb-storage-physical-preflight'
 $experimentalBuildRoot=Join-Path $script:Build 'usb-write-experimental'
-$buildRoot=if ($UsbStorageWriteExperimental) {$experimentalBuildRoot} elseif ($UsbStorageRebootVerifier) {$rebootVerifierBuildRoot} else {$script:Build}
+$buildRoot=if ($UsbStorageWriteExperimental) {$experimentalBuildRoot} elseif ($UsbStorageRebootVerifier) {$rebootVerifierBuildRoot} elseif ($UsbStoragePhysicalPreflight) {$physicalPreflightBuildRoot} else {$script:Build}
 $temporaryBuild = Join-Path $buildRoot '.tmp/build'
 if (Test-Path -LiteralPath $temporaryBuild) { Remove-Item -LiteralPath $temporaryBuild -Recurse -Force }
 New-Item -ItemType Directory -Path $temporaryBuild -Force | Out-Null
@@ -234,7 +267,7 @@ if ($DescriptorCheckpoint -and (!$EarlyFramebufferDiagnostic -or $BootCheckpoint
 if ($StartupCheckpoint -and (!$EarlyFramebufferDiagnostic -or $BootCheckpoint -ne 0 -or $DescriptorCheckpoint -or !$DisableNvme -or $NvmeDiagnostic -or $Regression -or $Phase7A -or $Phase6B1 -or $Phase6B2 -or $PanicTest -or $Test -ne 'Normal')) { throw 'StartupCheckpoint requires EarlyFramebufferDiagnostic, BootCheckpoint 0, DisableNvme and the normal startup path.' }
 # A failed build must leave no usable stale deliverable.
 if ($ConsoleVisibility -and ($EarlyFramebufferDiagnostic -or $StartupCheckpoint -or $DescriptorCheckpoint -or !$DisableNvme -or $NvmeDiagnostic -or $Regression -or $Phase7A -or $Phase6B1 -or $Phase6B2 -or $PanicTest -or $Test -ne 'Normal')) { throw 'ConsoleVisibility requires DisableNvme and ordinary startup without early fills, startup checkpoints or alternate test modes.' }
-foreach ($name in $(if ($UsbStorageWriteExperimental) {@('seyrix-kernel.elf','kernel.map','initramfs.sxr','seyrix-usb-write-experimental.iso','experimental-build.json')} elseif ($UsbStorageRebootVerifier) {@('seyrix-kernel.elf','kernel.map','seyrix-usb-storage-reboot-verifier.iso','verifier-build.json')} else {@('seyrix-kernel.elf','libseyrix.o','hello.elf','abihello.elf','filetest.elf','fatfiletest.elf','sh.elf','ttytest.elf','ttyfault.elf','ttyprogress.elf','sxfstest.elf','initramfs.sxr','seyrix.iso')})) {
+foreach ($name in $(if ($UsbStorageWriteExperimental) {@('seyrix-kernel.elf','kernel.map','initramfs.sxr','seyrix-usb-write-experimental.iso','experimental-build.json')} elseif ($UsbStorageRebootVerifier) {@('seyrix-kernel.elf','kernel.map','seyrix-usb-storage-reboot-verifier.iso','verifier-build.json')} elseif ($UsbStoragePhysicalPreflight) {@('seyrix-kernel.elf','kernel.map','initramfs.sxr','seyrix-usb-physical-preflight.iso','physical-preflight-build.json')} else {@('seyrix-kernel.elf','libseyrix.o','hello.elf','abihello.elf','filetest.elf','fatfiletest.elf','sh.elf','ttytest.elf','ttyfault.elf','ttyprogress.elf','sxfstest.elf','initramfs.sxr','seyrix.iso')})) {
     $outputPath = Join-Path $buildRoot $name
     if (Test-Path -LiteralPath $outputPath) { Remove-Item -LiteralPath $outputPath -Force }
 }
@@ -289,6 +322,28 @@ if ($UsbStorageRebootVerifier) {
         'kernel/drivers/usb/xhci_ring.c','kernel/drivers/usb/xhci_device.c','kernel/drivers/usb/usb_storage.c',
         'kernel/drivers/usb/hid_keyboard.c','kernel/drivers/usb/usb_reboot_verify_support.c'
     )
+} elseif ($UsbStoragePhysicalPreflight) {
+    # Positive allowlist: no block registry, block driver, VFS/filesystem,
+    # partition publisher, experimental writer, reboot verifier, or physical
+    # authorization source is admitted to this image.
+    $sources = @(
+        'kernel/arch/x86_64/boot.c','kernel/arch/x86_64/serial.c','kernel/arch/x86_64/cpu.S',
+        'kernel/arch/x86_64/descriptors.c','kernel/arch/x86_64/interrupts.S','kernel/arch/x86_64/paging.c',
+        'kernel/arch/x86_64/irq_state.c','kernel/arch/x86_64/pic.c','kernel/arch/x86_64/pit.c',
+        'kernel/arch/x86_64/context.S','kernel/arch/x86_64/user.S','kernel/arch/x86_64/lapic.c','kernel/arch/x86_64/pci.c',
+        'kernel/core/main.c','kernel/core/boot_checkpoint.c','kernel/core/panic.c','kernel/core/log.c','kernel/core/string.c',
+        'kernel/arch/x86_64/physical.c','kernel/arch/x86_64/ioapic.c',
+        'kernel/memory/pmm.c','kernel/interrupts/exceptions.c','kernel/interrupts/irq.c','kernel/interrupts/ioapic_model.c',
+        'kernel/scheduler/scheduler.c',
+        'kernel/drivers/graphics.c','kernel/drivers/framebuffer.c','kernel/drivers/console.c','kernel/drivers/tty.c',
+        'kernel/drivers/keyboard.c','kernel/drivers/ps2_keyboard.c','kernel/drivers/pci.c',
+        'kernel/drivers/pci_irq.c','kernel/drivers/pci_mapping.c','kernel/drivers/pci_routing.c',
+        'kernel/firmware/acpi.c','kernel/firmware/acpi_boot.c','kernel/firmware/acpi_routing.c',
+        'kernel/drivers/usb/usb.c','kernel/drivers/usb/xhci_irq.c','kernel/drivers/usb/xhci.c',
+        'kernel/drivers/usb/xhci_ring.c','kernel/drivers/usb/xhci_device.c','kernel/drivers/usb/usb_storage.c',
+        'kernel/drivers/usb/hid_keyboard.c','kernel/drivers/usb/usb_preflight.c',
+        'kernel/drivers/usb/usb_preflight_support.c'
+    )
 }
 if ($PanicTest -and $Test -ne 'Normal') { throw 'PanicTest cannot be combined with another test mode.' }
 $flags = @('--target=x86_64-unknown-none-elf', '-ffreestanding', '-fno-stack-protector',
@@ -296,7 +351,7 @@ $flags = @('--target=x86_64-unknown-none-elf', '-ffreestanding', '-fno-stack-pro
     '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '-g', '-O2',
     '-I', "$script:Root/kernel/include", '-I', "$script:Root/kernel/include/third_party", '-I', $temporaryBuild)
 if ($GraphicsTest) { $flags += '-DSEYRIX_GRAPHICS_TEST' }
-if ($UsbStorageRebootVerifier) { $flags += @('-ffunction-sections','-fdata-sections') }
+if ($UsbStorageRebootVerifier -or $UsbStoragePhysicalPreflight) { $flags += @('-ffunction-sections','-fdata-sections') }
 foreach ($source in $sources) {
     $object = Join-Path $temporaryBuild (($source -replace '[/\\.]', '_') + '.o')
     $arguments = $flags
@@ -316,6 +371,17 @@ foreach ($source in $sources) {
     if ($UsbStorageWriteExperimental) { $arguments += '-DSEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL=1' }
     if ($UsbStorageFaultInjection) { $arguments += '-DSEYRIX_USB_STORAGE_FAULT_INJECTION=1' }
     if ($UsbStorageRebootVerifier) { $arguments += '-DSEYRIX_USB_STORAGE_REBOOT_VERIFIER=1' }
+    if ($UsbStoragePhysicalPreflight) {
+        $arguments += '-DSEYRIX_USB_STORAGE_PHYSICAL_PREFLIGHT=1'
+        if ($UsbPreflightVpd83Identifier) {
+            $arguments += ('-DSEYRIX_USB_PREFLIGHT_EXPECTED_VPD83_ID="'+$UsbPreflightVpd83Identifier+'"')
+            $arguments += "-DSEYRIX_USB_PREFLIGHT_EXPECTED_USB_VID=$([uint16]$UsbPreflightUsbVid)"
+            $arguments += "-DSEYRIX_USB_PREFLIGHT_EXPECTED_USB_PID=$([uint16]$UsbPreflightUsbPid)"
+            $arguments += ('-DSEYRIX_USB_PREFLIGHT_EXPECTED_INQUIRY_VENDOR="'+$UsbPreflightInquiryVendor+'"')
+            $arguments += ('-DSEYRIX_USB_PREFLIGHT_EXPECTED_INQUIRY_PRODUCT="'+$UsbPreflightInquiryProduct+'"')
+            $arguments += ('-DSEYRIX_USB_PREFLIGHT_EXPECTED_INQUIRY_REVISION="'+$UsbPreflightInquiryRevision+'"')
+        }
+    }
     if ($Phase8B) { $arguments += '-DSEYRIX_PHASE8B=1' }
     if ($Phase8C) { $arguments += '-DSEYRIX_PHASE8C=1' }
     if ($Phase8CInterruptionStage) { $arguments += "-DSEYRIX_PHASE8C_INTERRUPT=$Phase8CInterruptionStage" }
@@ -361,7 +427,7 @@ foreach ($source in $sources) {
     Invoke-Tool $tools.Clang ($arguments + @('-c', "$script:Root/$source", '-o', $object))
     $objects += $object
 }
-Invoke-Tool $tools.Lld (@('-m', 'elf_x86_64', '-static', '--no-undefined', '--fatal-warnings') + $(if ($UsbStorageRebootVerifier) {@('--gc-sections')} else {@()} ) + @(
+Invoke-Tool $tools.Lld (@('-m', 'elf_x86_64', '-static', '--no-undefined', '--fatal-warnings') + $(if ($UsbStorageRebootVerifier -or $UsbStoragePhysicalPreflight) {@('--gc-sections')} else {@()} ) + @(
     '-z', 'max-page-size=0x1000', '-z', 'noexecstack', '-T', "$script:Root/kernel/arch/x86_64/linker.ld",
     '-Map', (Join-Path $buildRoot 'kernel.map'), '-o', (Join-Path $buildRoot 'seyrix-kernel.elf')) + $objects)
 if ($UsbStorageRebootVerifier) {
@@ -373,6 +439,23 @@ if ($UsbStorageRebootVerifier) {
         if ($mapText -match "(?i)(?:^|[^\w])$([Regex]::Escape($symbol))(?:$|[^\w])") { throw "USB reboot verifier link map contains forbidden symbol: $symbol" }
     }
     $script:VerifierLinkAudit=[ordered]@{status='PASS';forbidden_symbols_absent=$forbiddenSymbols;kernel_map_sha256=(Get-FileHash -LiteralPath $mapPath -Algorithm SHA256).Hash.ToLowerInvariant()}
+} elseif ($UsbStoragePhysicalPreflight) {
+    $mapPath=Join-Path $buildRoot 'kernel.map'
+    $mapText=Get-Content -LiteralPath $mapPath -Raw
+    $forbiddenSources=@($sources | Where-Object { $_ -match '(?i)(?:block\.c|gpt\.c|mbr\.c|/fs/|physical_acceptance|physical_run|usb_reboot_verify|usbwrite)' })
+    if ($forbiddenSources.Count) { throw "Physical preflight positive source allowlist contains forbidden source: $($forbiddenSources -join ', ')" }
+    $forbiddenSymbols=@('experimental_exchange','experimental_write_cdb','usb_storage_experimental_transaction',
+        'usb_storage_experimental_run','usb_storage_experimental_controller','usb_storage_write_blocks','usb_storage_sync_cache',
+        'usb_reboot_verify','usb_write','usb_flush','block_write','block_write_owned','block_writer_claim','block_flush',
+        'block_sync_freeze','block_register','block_offline','block_set_writable','block_usb_experiment_claim',
+        'physical_storage_write','ahci_physical_writetest','storage_writetest','storage_write','storage_flush',
+        'nvme_write','ahci_write','virtio_block_write','nvme_flush','ahci_flush','virtio_block_flush',
+        'nvme_init','ahci_init','virtio_block_init','gpt_scan','mbr_scan','gpt_publish','mbr_publish',
+        'initramfs_mount','filesystem_mount','phase7d')
+    foreach ($symbol in $forbiddenSymbols) {
+        if ($mapText -match "(?i)(?:^|[^\w])$([Regex]::Escape($symbol))(?:$|[^\w])") { throw "USB physical preflight link map contains forbidden symbol: $symbol" }
+    }
+    $script:PreflightLinkAudit=[ordered]@{status='PASS';forbidden_symbols_absent=$forbiddenSymbols;forbidden_sources_absent=@('block.c','gpt.c','mbr.c','filesystem','physical authorization','writer','reboot verifier');kernel_map_sha256=(Get-FileHash -LiteralPath $mapPath -Algorithm SHA256).Hash.ToLowerInvariant()}
 }
 Write-Host "Built $(Join-Path $buildRoot 'seyrix-kernel.elf') (PanicTest=$PanicTest, Test=$Test)"
 
@@ -398,6 +481,34 @@ if ($UsbStorageRebootVerifier) {
     & "$PSScriptRoot/New-Image.ps1" -UsbStorageRebootVerifier -VerifierOutputRoot $buildRoot -VerifierManifest $verifierManifestPath
     if (!$?) { throw 'Read-only USB reboot verifier ISO packaging failed.' }
     Write-Host "Built isolated read-only reboot verifier at $(Join-Path $buildRoot 'seyrix-usb-storage-reboot-verifier.iso')."
+    return
+}
+if ($UsbStoragePhysicalPreflight) {
+    # Limine receives only this inert placeholder. The preflight kernel never
+    # mounts it or initializes VFS/initramfs code.
+    [IO.File]::WriteAllBytes((Join-Path $buildRoot 'initramfs.sxr'),[byte[]]::new(64))
+    $preflightMarker=[ordered]@{
+        read_only_physical_preflight=$true
+        source_allowlist=$sources
+        expected_vpd83_identifier=$UsbPreflightVpd83Identifier
+        expected_usb_vid=$UsbPreflightUsbVid
+        expected_usb_pid=$UsbPreflightUsbPid
+        expected_inquiry_vendor=$UsbPreflightInquiryVendor
+        expected_inquiry_product=$UsbPreflightInquiryProduct
+        expected_inquiry_revision=$UsbPreflightInquiryRevision
+        contains_writer=$false
+        contains_block_registry=$false
+        contains_filesystem=$false
+        contains_partition_publisher=$false
+        physical_write_authorization=$false
+        linked_symbol_audit=$script:PreflightLinkAudit
+        created_utc=[DateTimeOffset]::UtcNow.ToString('o')
+    }
+    $preflightMarker | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $buildRoot 'physical-preflight-build.json') -Encoding ascii
+    Remove-Item -LiteralPath $temporaryBuild -Recurse -Force
+    & "$PSScriptRoot/New-Image.ps1" -UsbStoragePhysicalPreflight -PhysicalPreflightOutputRoot $buildRoot
+    if (!$?) { throw 'USB physical preflight ISO packaging failed.' }
+    Write-Host "Built isolated read-only USB physical preflight at $(Join-Path $buildRoot 'seyrix-usb-physical-preflight.iso')."
     return
 }
 

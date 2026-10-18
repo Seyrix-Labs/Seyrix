@@ -1,6 +1,7 @@
-param([switch]$Phase8A,[switch]$Phase8B,[switch]$Phase8C,[switch]$Phase8E,[switch]$Phase8F,[switch]$Phase8G,[switch]$Hardening,[switch]$UsbStorageWriteExperimental,[string]$ExperimentalOutputRoot='',[switch]$UsbStorageRebootVerifier,[string]$VerifierOutputRoot='',[string]$VerifierManifest='')
+param([switch]$Phase8A,[switch]$Phase8B,[switch]$Phase8C,[switch]$Phase8E,[switch]$Phase8F,[switch]$Phase8G,[switch]$Hardening,[switch]$UsbStorageWriteExperimental,[string]$ExperimentalOutputRoot='',[switch]$UsbStorageRebootVerifier,[string]$VerifierOutputRoot='',[string]$VerifierManifest='',[switch]$UsbStoragePhysicalPreflight,[string]$PhysicalPreflightOutputRoot='')
 if ($UsbStorageWriteExperimental -and ($Phase8A -or $Phase8B -or $Phase8C -or $Phase8E -or $Phase8F -or $Phase8G -or $Hardening)) { throw 'USB storage write experiment image excludes filesystem builds.' }
 if ($UsbStorageRebootVerifier -and ($UsbStorageWriteExperimental -or $Phase8A -or $Phase8B -or $Phase8C -or $Phase8E -or $Phase8F -or $Phase8G -or $Hardening -or !$VerifierOutputRoot -or !$VerifierManifest)) { throw 'USB reboot verifier packaging requires its isolated output root and external manifest; filesystem and writer modes are forbidden.' }
+if ($UsbStoragePhysicalPreflight -and ($UsbStorageWriteExperimental -or $UsbStorageRebootVerifier -or $Phase8A -or $Phase8B -or $Phase8C -or $Phase8E -or $Phase8F -or $Phase8G -or $Hardening -or !$PhysicalPreflightOutputRoot)) { throw 'USB physical preflight packaging requires its isolated output root and excludes filesystems, writer, and reboot verifier modes.' }
 if (($Phase8C -and ($Phase8A -or $Phase8B)) -or ($Phase8B -and $Phase8A)) { throw 'Select one SXFS format version.' }
 if ($Phase8B -or $Phase8C) { $Phase8A=[switch]::new($true) }
 . "$PSScriptRoot/Common.ps1"
@@ -41,11 +42,38 @@ if ($UsbStorageWriteExperimental) {
     [IO.File]::WriteAllBytes($modulePath,$manifestBytes)
     $marker | Add-Member -NotePropertyName manifest_sha256 -NotePropertyValue (Get-FileHash -LiteralPath $modulePath -Algorithm SHA256).Hash.ToLowerInvariant() -Force
     $marker | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $markerPath -Encoding ascii
+} elseif ($UsbStoragePhysicalPreflight) {
+    $imageRoot=[IO.Path]::GetFullPath($PhysicalPreflightOutputRoot)
+    $expectedRoot=[IO.Path]::GetFullPath((Join-Path $script:Build 'usb-storage-physical-preflight'))
+    $markerPath=Join-Path $imageRoot 'physical-preflight-build.json'
+    if ($imageRoot -cne $expectedRoot -or !(Test-Path -LiteralPath $markerPath -PathType Leaf)) { throw 'Physical preflight ISO requires its dedicated build directory and evidence marker.' }
+    $marker=Get-Content -LiteralPath $markerPath -Raw | ConvertFrom-Json
+    if (!$marker.read_only_physical_preflight -or $marker.contains_writer -or $marker.contains_block_registry -or
+        $marker.contains_filesystem -or $marker.contains_partition_publisher -or $marker.physical_write_authorization -or
+        $marker.source_allowlist -notcontains 'kernel/drivers/usb/xhci_device.c' -or
+        $marker.source_allowlist -notcontains 'kernel/drivers/usb/usb_preflight.c' -or
+        $marker.source_allowlist -contains 'kernel/drivers/block.c' -or
+        $marker.linked_symbol_audit.status -cne 'PASS') { throw 'Physical preflight marker does not prove the isolated read-only source and linked-symbol profile.' }
+    if ($marker.expected_vpd83_identifier) {
+        if ([string]$marker.expected_vpd83_identifier -cnotmatch '^t(?:2:(?:[0-9a-f]{16}|[0-9a-f]{24}|[0-9a-f]{32})|3:(?:[0-9a-f]{16}|[0-9a-f]{32})|8:[0-9a-f]{32})$' -or
+            [string]$marker.expected_usb_vid -cnotmatch '^(0|[1-9][0-9]{0,4})$' -or
+            [string]$marker.expected_usb_pid -cnotmatch '^(0|[1-9][0-9]{0,4})$' -or
+            [string]$marker.expected_inquiry_vendor -cnotmatch '^[-A-Za-z0-9 ._+:/]+$' -or
+            [string]$marker.expected_inquiry_product -cnotmatch '^[-A-Za-z0-9 ._+:/]+$' -or
+            [string]$marker.expected_inquiry_revision -cnotmatch '^[-A-Za-z0-9 ._+:/]+$') { throw 'Physical preflight marker lacks a complete observed USB/SCSI identity pin.' }
+    } elseif ($marker.expected_usb_vid -or $marker.expected_usb_pid -or $marker.expected_inquiry_vendor -or $marker.expected_inquiry_product -or $marker.expected_inquiry_revision) {
+        throw 'Inventory-only physical preflight must not carry a partial identity pin.'
+    }
+    $mapPath=Join-Path $imageRoot 'kernel.map'
+    if (!(Test-Path -LiteralPath $mapPath -PathType Leaf) -or (Get-FileHash -LiteralPath $mapPath -Algorithm SHA256).Hash.ToLowerInvariant() -cne $marker.linked_symbol_audit.kernel_map_sha256) { throw 'Physical preflight link-map evidence is missing or stale.' }
+    $modulePath=Join-Path $imageRoot 'initramfs.sxr'
+    $moduleBytes=[IO.File]::ReadAllBytes($modulePath)
+    if ($moduleBytes.Length -ne 64 -or @($moduleBytes | Where-Object { $_ -ne 0 }).Count) { throw 'Physical preflight boot module must be the exact inert 64-byte placeholder.' }
 } elseif ($ExperimentalOutputRoot) { throw 'ExperimentalOutputRoot requires UsbStorageWriteExperimental.' }
 $limine = Assert-Limine
 $xorriso = Find-Tool 'xorriso.exe' 'SEYRIX_XORRISO'
 if (!(Test-Path -LiteralPath (Join-Path $imageRoot 'seyrix-kernel.elf'))) { throw 'Build the kernel first: .\scripts\Build.ps1' }
-if (!$UsbStorageWriteExperimental -and !$UsbStorageRebootVerifier -and !(Test-Path -LiteralPath "$script:Build/hello.elf")) { throw 'Build the independent userspace ELF first: .\scripts\Build.ps1' }
+if (!$UsbStorageWriteExperimental -and !$UsbStorageRebootVerifier -and !$UsbStoragePhysicalPreflight -and !(Test-Path -LiteralPath "$script:Build/hello.elf")) { throw 'Build the independent userspace ELF first: .\scripts\Build.ps1' }
 $stage = Join-Path $imageRoot 'iso-root'
 if ([IO.Path]::GetFullPath($stage) -ne [IO.Path]::GetFullPath((Join-Path $imageRoot 'iso-root'))) {
     throw "Refusing to stage an ISO outside this project's build directory: $stage"
@@ -60,14 +88,14 @@ if (Test-Path -LiteralPath $stage) {
 }
 New-Item -ItemType Directory -Force "$stage/boot/limine", "$stage/EFI/BOOT" | Out-Null
 Copy-Item -LiteralPath (Join-Path $imageRoot 'seyrix-kernel.elf') -Destination "$stage/boot/seyrix-kernel.elf"
-if (!$UsbStorageWriteExperimental -and !$UsbStorageRebootVerifier) { & "$PSScriptRoot/New-Initramfs.ps1" -Phase8A:$Phase8A -Phase8E:$Phase8E -Phase8F:$Phase8F -Phase8G:$Phase8G -Hardening:$Hardening }
+if (!$UsbStorageWriteExperimental -and !$UsbStorageRebootVerifier -and !$UsbStoragePhysicalPreflight) { & "$PSScriptRoot/New-Initramfs.ps1" -Phase8A:$Phase8A -Phase8E:$Phase8E -Phase8F:$Phase8F -Phase8G:$Phase8G -Hardening:$Hardening }
 Copy-Item -LiteralPath (Join-Path $imageRoot 'initramfs.sxr') -Destination "$stage/boot/initramfs.sxr"
 Copy-Item -LiteralPath "$script:Root/tools/limine.conf" -Destination "$stage/limine.conf"
 foreach ($file in @('limine-bios.sys', 'limine-bios-cd.bin', 'limine-uefi-cd.bin')) {
     Copy-Item -LiteralPath "$limine/$file" -Destination "$stage/boot/limine/$file"
 }
 Copy-Item -LiteralPath "$limine/BOOTX64.EFI" -Destination "$stage/EFI/BOOT/BOOTX64.EFI"
-$isoName=if ($UsbStorageWriteExperimental) {'seyrix-usb-write-experimental.iso'} elseif ($UsbStorageRebootVerifier) {'seyrix-usb-storage-reboot-verifier.iso'} else {'seyrix.iso'}
+$isoName=if ($UsbStorageWriteExperimental) {'seyrix-usb-write-experimental.iso'} elseif ($UsbStorageRebootVerifier) {'seyrix-usb-storage-reboot-verifier.iso'} elseif ($UsbStoragePhysicalPreflight) {'seyrix-usb-physical-preflight.iso'} else {'seyrix.iso'}
 Push-Location $imageRoot
 try {
 Invoke-Tool $xorriso @('-as', 'mkisofs', '-R', '-r', '-J',

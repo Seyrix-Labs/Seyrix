@@ -5,6 +5,9 @@
 #include <seyrix/usb.h>
 #include <seyrix/usb_storage.h>
 #include <seyrix/pci_mapping.h>
+#ifdef SEYRIX_USB_STORAGE_PHYSICAL_PREFLIGHT
+#include <seyrix/usb_preflight.h>
+#endif
 #define XHCI_DEVICES 8u
 #define XHCI_DMA_PAGES 128u
 struct xhci_controller;
@@ -32,11 +35,16 @@ struct xhci_device {
     bool mouse, input_notified;
     uint64_t report_trb;
     uint16_t vid, pid;
-#if defined(SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL) || defined(SEYRIX_USB_STORAGE_REBOOT_VERIFIER)
+#if defined(SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL) || defined(SEYRIX_USB_STORAGE_REBOOT_VERIFIER) || defined(SEYRIX_USB_STORAGE_PHYSICAL_PREFLIGHT)
     uint16_t bcd_device;
+    uint8_t serial_index;
     char usb_serial[64];
     size_t usb_serial_length, vpd80_length, vpd83_length;
     uint8_t vpd80[255], vpd83[255];
+    uint8_t preflight_device_descriptor[18];
+    uint8_t preflight_storage_configuration[USB_CONFIG_MAX];
+    uint16_t preflight_storage_configuration_length;
+    bool usb_serial_valid, preflight_inquiry_valid, preflight_discovery_complete;
 #endif
     uint32_t report_length, report_completions, report_valid, report_invalid, report_arms;
     uint32_t report_code, report_remaining;
@@ -89,6 +97,8 @@ struct xhci_controller {
     bool servicing, topology_ready, dma64;
     bool storage_busy;
     uint64_t topology_owner;
+    bool preflight_busy;
+    uint64_t preflight_owner;
     uint64_t next_poll;
     uint64_t interrupts, reports, unexpected, errors;
 #ifdef SEYRIX_USB_STORAGE_FAULT_INJECTION
@@ -115,6 +125,10 @@ bool xhci_storage_experimental_run(void);
 #endif
 #ifdef SEYRIX_USB_STORAGE_REBOOT_VERIFIER
 bool xhci_storage_reboot_verify_controller(struct xhci_controller *,const void *,size_t);
+#endif
+#ifdef SEYRIX_USB_STORAGE_PHYSICAL_PREFLIGHT
+bool xhci_storage_preflight_identity(struct xhci_device *,struct usb_preflight_identity *);
+enum usb_preflight_result xhci_storage_preflight_test(struct xhci_device *,const struct usb_preflight_identity *);
 #endif
 void xhci_mouse_diagnostics(struct xhci_controller *);
 void xhci_ports(struct xhci_controller *c);

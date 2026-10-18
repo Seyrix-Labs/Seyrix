@@ -141,7 +141,7 @@ __declspec(dllexport) int validate_usb_storage(void)
 
 __declspec(dllexport) int validate_usb_writes(void)
 {
-    const uint8_t opcodes[]={0x04,0x2a,0x35,0x42,0x85,0x8a,0x91,0x93};
+    const uint8_t opcodes[]={0x04,0x2a,0x35,0x41,0x42,0x85,0x8a,0x91,0x93,0xaa};
     for (unsigned int i=0;i<sizeof(opcodes);++i) {
         struct mock m={0}; struct usb_bot b=bot(&m); b.sector=512; b.blocks=8192;
         uint8_t c[16]={0},data[512]={0},cbw[31]; c[0]=opcodes[i];
@@ -153,6 +153,44 @@ __declspec(dllexport) int validate_usb_writes(void)
     }
     return 0;
 }
+
+#ifdef SEYRIX_USB_STORAGE_PHYSICAL_PREFLIGHT
+__declspec(dllexport) int validate_usb_physical_preflight(void)
+{
+    uint8_t cdb[16]={0},cbw[31],data[512]={0};
+    const uint8_t prohibited[]={0x04,0x2a,0x35,0x41,0x42,0x85,0x8a,0x91,0x93,0xaa};
+    for (size_t i=0;i<sizeof(prohibited);++i) {
+        struct mock m={0}; struct usb_bot b=bot(&m); b.sector=512; b.blocks=8;
+        memset(cdb,0,sizeof(cdb)); cdb[0]=prohibited[i];
+        unsigned int length=(prohibited[i]==0x85 || prohibited[i]==0x8a || prohibited[i]==0x91 || prohibited[i]==0x93) ? 16 :
+            (prohibited[i]==0x04 ? 6 : prohibited[i]==0xaa ? 12 : 10);
+        CHECK(usb_bot_command(&b,cdb,length,data,prohibited[i]==0x35 ? 0 : 512)==USB_SCSI_TRANSPORT);
+        CHECK(!m.calls && !m.commands && !m.resets);
+    }
+    /* Only the two explicitly supported read-only identity VPD pages are
+     * admitted; these checks stop at CDB validation and issue no transport. */
+    for (uint8_t page=0x80;page<=0x83;page=(uint8_t)(page==0x80 ? 0x83 : 0x84)) {
+        cdb[0]=0x12; cdb[1]=1; cdb[2]=page; cdb[4]=4; cdb[5]=0;
+        CHECK(usb_cbw(cbw,7,cdb,6,4));
+    }
+    cdb[0]=0x28; cdb[1]=0; cdb[2]=0; cdb[3]=0; cdb[4]=0; cdb[5]=1; cdb[6]=0; cdb[7]=0; cdb[8]=1; cdb[9]=0;
+    struct mock m={0}; struct usb_bot b=bot(&m); b.sector=512; b.blocks=8;
+    CHECK(usb_bot_command(&b,cdb,10,data,sizeof(data))==USB_SCSI_OK && !m.resets);
+    cdb[5]=8;
+    m=(struct mock){0}; b=bot(&m); b.sector=512; b.blocks=8;
+    CHECK(usb_bot_command(&b,cdb,10,data,sizeof(data))==USB_SCSI_TRANSPORT && !m.calls && !m.resets);
+    cdb[5]=1;
+    m=(struct mock){.fault_stage=0,.fault=USB_BULK_IO}; b=bot(&m); b.sector=512; b.blocks=8;
+    CHECK(usb_bot_command(&b,cdb,10,data,sizeof(data))==USB_SCSI_TRANSPORT && !b.online && !m.resets);
+    for (enum usb_bulk_result fault=USB_BULK_TIMEOUT;fault<=USB_BULK_GONE;fault=(enum usb_bulk_result)(fault+1)) {
+        m=(struct mock){.fault_stage=0,.fault=fault}; b=bot(&m); b.sector=512; b.blocks=8;
+        enum usb_scsi_result result=usb_bot_command(&b,cdb,10,data,sizeof(data));
+        CHECK((fault==USB_BULK_TIMEOUT && result==USB_SCSI_TIMEOUT) || (fault==USB_BULK_GONE && result==USB_SCSI_GONE));
+        CHECK(!b.online && !m.resets && m.calls==1);
+    }
+    return 0;
+}
+#endif
 
 static uint8_t mbr_disk[4096u*128u];
 struct mbr_mock { uint8_t *bytes; uint32_t sector; uint64_t blocks; };

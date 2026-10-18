@@ -23,3 +23,14 @@ Invoke-Tool $tools.Clang @('--target=x86_64-pc-windows-msvc','-ffreestanding','-
 $verifierObjects=@($objects | ForEach-Object { if ($_ -eq $usbStorageObject) { $verifierUsbStorageObject } else { $_ } })
 Invoke-Tool $tools.Lld (@('-flavor','link','/dll','/noentry','/nodefaultlib',"/out:$script:Build/usb_host_readonly_reboot_verifier.dll")+$verifierObjects)
 Invoke-Tool $python @('-c',"import ctypes; n=ctypes.CDLL(r'$script:Build/usb_host_readonly_reboot_verifier.dll').validate_usb_writes(); assert not n, f'verifier write rejection assertion line {n}'; print('PASS: reboot verifier BOT whitelist rejects write/flush/format/unmap/write-same/zone opcodes before transport.')")
+$preflightUsbStorageObject=Join-Path $script:Build 'usb_host_kernel_drivers_usb_usb_storage_physical_preflight.obj'
+Invoke-Tool $tools.Clang @('--target=x86_64-pc-windows-msvc','-ffreestanding','-fno-builtin','-fno-stack-protector','-mno-stack-arg-probe','-std=c17','-O2','-Wall','-Wextra','-Werror','-DSEYRIX_USB_STORAGE_PHYSICAL_PREFLIGHT=1','-I',"$script:Root/kernel/include",'-c',"$script:Root/kernel/drivers/usb/usb_storage.c",'-o',$preflightUsbStorageObject)
+$preflightHostObject=Join-Path $script:Build 'usb_host_tests_usb_storage_host_physical_preflight.obj'
+Invoke-Tool $tools.Clang @('--target=x86_64-pc-windows-msvc','-ffreestanding','-fno-builtin','-fno-stack-protector','-mno-stack-arg-probe','-std=c17','-O2','-Wall','-Wextra','-Werror','-DSEYRIX_USB_STORAGE_PHYSICAL_PREFLIGHT=1','-I',"$script:Root/kernel/include",'-c',"$script:Root/tests/usb_storage_host.c",'-o',$preflightHostObject)
+$preflightObjects=@($objects | ForEach-Object {
+    if ($_ -eq $usbStorageObject) { $preflightUsbStorageObject }
+    elseif ($_ -eq (Join-Path $script:Build 'usb_host_tests_usb_storage_host_c.obj')) { $preflightHostObject }
+    else { $_ }
+})
+Invoke-Tool $tools.Lld (@('-flavor','link','/dll','/noentry','/nodefaultlib',"/out:$script:Build/usb_host_physical_preflight.dll")+$preflightObjects)
+Invoke-Tool $python @('-c',"import ctypes; n=ctypes.CDLL(r'$script:Build/usb_host_physical_preflight.dll').validate_usb_physical_preflight(); assert not n, f'physical preflight BOT allowlist assertion line {n}'; print('PASS: physical preflight admits only read-only BOT/SCSI commands, rejects media mutation before transport, bounds reads, and never invokes BOT reset recovery.')")
