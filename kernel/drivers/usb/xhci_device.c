@@ -376,7 +376,7 @@ static void trace_byte(char *text,size_t *at,uint8_t value)
     static const char digits[]="0123456789abcdef";
     text[(*at)++]=digits[value>>4]; text[(*at)++]=digits[value&15];
 }
-static void trace_hid_report(const struct xhci_device *d,int8_t dx,int8_t dy,uint8_t buttons)
+static void trace_hid_report(const struct xhci_device *d,int8_t dx,int8_t dy,uint8_t buttons,const uint8_t keyboard_report[8])
 {
     char text[80]; size_t at=0;
     if (d->mouse) {
@@ -385,7 +385,7 @@ static void trace_hid_report(const struct xhci_device *d,int8_t dx,int8_t dy,uin
         trace_append(text,&at," buttons="); trace_byte(text,&at,buttons);
     } else {
         trace_append(text,&at,"USB TRACE: HID keyboard report:");
-        for (unsigned int i=0;i<8;++i) { text[at++]=' '; trace_byte(text,&at,d->report[i]); }
+        for (unsigned int i=0;i<8;++i) { text[at++]=' '; trace_byte(text,&at,keyboard_report[i]); }
     }
     text[at++]='\n'; text[at]=0; log_trace(text);
 }
@@ -1681,6 +1681,9 @@ void xhci_report_event(struct xhci_controller *c, const struct xhci_trb *e)
         }
         if (d->suppressed) { d->report_pending = true; return; }
         int8_t dx=0,dy=0; uint8_t buttons=0;
+#if SEYRIX_LOG_LEVEL >= SEYRIX_LOG_TRACE_VALUE
+        uint8_t traced_keyboard_report[8];
+#endif
         if (d->mouse && remaining<=d->report_length && d->report_length-remaining>=3) {
             d->report_prefix=(uint32_t)d->report[0]<<16|(uint32_t)d->report[1]<<8|d->report[2];
         }
@@ -1695,7 +1698,7 @@ void xhci_report_event(struct xhci_controller *c, const struct xhci_trb *e)
                 graphics_latency_sample(GFX_STAGE_ENQUEUE,latency_time_ns()-parsed);
             }
 #if SEYRIX_LOG_LEVEL >= SEYRIX_LOG_TRACE_VALUE
-            trace_hid_report(d,dx,dy,buttons);
+            if (!d->mouse) { memcpy(traced_keyboard_report,d->report,sizeof(traced_keyboard_report)); }
 #endif
 #ifndef SEYRIX_AUTH_DIAGNOSTIC
             if (!c->reports) { xhci_debug("USB PHASE: first HID report.\n"); }
@@ -1706,6 +1709,9 @@ void xhci_report_event(struct xhci_controller *c, const struct xhci_trb *e)
         submit_report(d);
         uint64_t finished=latency_time_ns();
         if(d->mouse && valid) { graphics_latency_sample(GFX_STAGE_REARM,finished-rearm); }
+#if SEYRIX_LOG_LEVEL >= SEYRIX_LOG_TRACE_VALUE
+        if (valid) { trace_hid_report(d,dx,dy,buttons,traced_keyboard_report); }
+#endif
         uint64_t elapsed=finished-report_start;
         if(elapsed>d->report_service_max_ns) { d->report_service_max_ns=elapsed; }
         return;
