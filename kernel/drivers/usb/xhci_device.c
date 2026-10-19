@@ -24,33 +24,68 @@
 #include <seyrix/usb_reboot_verify.h>
 #endif
 
+static void usb_reject_append(char *text,unsigned int capacity,unsigned int *length,char value)
+{
+    if (*length+1u<capacity) { text[(*length)++]=value; }
+}
+static void usb_reject_append_text(char *text,unsigned int capacity,unsigned int *length,const char *value)
+{
+    while (*value) { usb_reject_append(text,capacity,length,*value++); }
+}
+static void usb_enumeration_reject_summary(const struct xhci_device *d,const char *reason)
+{
+    static const char prefix[]="USB: device rejected";
+    static const char digits[]="0123456789abcdef";
+    char text[128]; unsigned int length=0;
+    usb_reject_append_text(text,sizeof(text),&length,prefix);
+    if (d && d->diagnostic_device_descriptor_valid) {
+        usb_reject_append_text(text,sizeof(text),&length,", VID 0x");
+        for (int shift=12;shift>=0;shift-=4) { usb_reject_append(text,sizeof(text),&length,digits[(d->vid>>shift)&15u]); }
+    }
+    usb_reject_append_text(text,sizeof(text),&length,": ");
+    while (*reason) {
+        char value=*reason++;
+        if (value=='_') { value=' '; }
+        else if (value>='A' && value<='Z') { value=(char)(value+('a'-'A')); }
+        usb_reject_append(text,sizeof(text),&length,value);
+    }
+    usb_reject_append(text,sizeof(text),&length,'.');
+    usb_reject_append(text,sizeof(text),&length,'\n');
+    text[length]=0;
+    xhci_warn(text);
+}
 static bool usb_enumeration_reject(struct xhci_device *d,const char *stage,const char *reason)
 {
-    xhci_warn("USB_ENUM_REJECT=YES\n");
-    xhci_warn("USB_ENUM_REJECT_STAGE="); xhci_warn(stage); xhci_warn("\n");
-    xhci_warn("USB_ENUM_REJECT_REASON="); xhci_warn(reason); xhci_warn("\n");
-    if (!d) { return false; }
-    xhci_diagnostic_hex_at_level(SEYRIX_LOG_WARN,"USB_ENUM_REJECT_ROOT_PORT=",d->port);
-    xhci_diagnostic_hex_at_level(SEYRIX_LOG_WARN,"USB_ENUM_REJECT_SLOT=",d->slot);
-    xhci_diagnostic_hex_at_level(SEYRIX_LOG_WARN,"USB_ENUM_REJECT_ROUTE=",d->route);
-    if (d->diagnostic_device_descriptor_valid) {
-        xhci_diagnostic_hex_at_level(SEYRIX_LOG_WARN,"USB_ENUM_REJECT_VID=",d->vid);
-        xhci_diagnostic_hex_at_level(SEYRIX_LOG_WARN,"USB_ENUM_REJECT_PID=",d->pid);
-        xhci_diagnostic_hex_at_level(SEYRIX_LOG_WARN,"USB_ENUM_REJECT_DEVICE_CLASS=",d->diagnostic_device_class);
-        xhci_diagnostic_hex_at_level(SEYRIX_LOG_WARN,"USB_ENUM_REJECT_DEVICE_SUBCLASS=",d->diagnostic_device_subclass);
-        xhci_diagnostic_hex_at_level(SEYRIX_LOG_WARN,"USB_ENUM_REJECT_DEVICE_PROTOCOL=",d->diagnostic_device_protocol);
-        xhci_diagnostic_hex_at_level(SEYRIX_LOG_WARN,"USB_ENUM_REJECT_DEVICE_CLASS_SUBCLASS_PROTOCOL=",
-            ((uint32_t)d->diagnostic_device_class<<16)|((uint32_t)d->diagnostic_device_subclass<<8)|d->diagnostic_device_protocol);
-    } else { xhci_warn("USB_ENUM_REJECT_USB_IDENTITY=UNAVAILABLE_DEVICE_DESCRIPTOR_NOT_VALIDATED\n"); }
-    if (d->diagnostic_interface_descriptor_valid) {
-        xhci_diagnostic_hex_at_level(SEYRIX_LOG_WARN,"USB_ENUM_REJECT_INTERFACE_NUMBER=",d->diagnostic_interface_number);
-        xhci_diagnostic_hex_at_level(SEYRIX_LOG_WARN,"USB_ENUM_REJECT_INTERFACE_ALTERNATE=",d->diagnostic_interface_alternate);
-        xhci_diagnostic_hex_at_level(SEYRIX_LOG_WARN,"USB_ENUM_REJECT_INTERFACE_CLASS=",d->diagnostic_interface_class);
-        xhci_diagnostic_hex_at_level(SEYRIX_LOG_WARN,"USB_ENUM_REJECT_INTERFACE_SUBCLASS=",d->diagnostic_interface_subclass);
-        xhci_diagnostic_hex_at_level(SEYRIX_LOG_WARN,"USB_ENUM_REJECT_INTERFACE_PROTOCOL=",d->diagnostic_interface_protocol);
-        xhci_diagnostic_hex_at_level(SEYRIX_LOG_WARN,"USB_ENUM_REJECT_INTERFACE_CLASS_SUBCLASS_PROTOCOL=",
-            ((uint32_t)d->diagnostic_interface_class<<16)|((uint32_t)d->diagnostic_interface_subclass<<8)|d->diagnostic_interface_protocol);
-    } else { xhci_warn("USB_ENUM_REJECT_INTERFACE_IDENTITY=UNAVAILABLE_INTERFACE_DESCRIPTOR_NOT_PARSED\n"); }
+    if (!d || !d->rejection_logged) {
+        if (d) { d->rejection_logged=true; }
+        usb_enumeration_reject_summary(d,reason);
+        log_debug("USB_ENUM_REJECT=YES\n");
+        log_debug("USB_ENUM_REJECT_STAGE="); log_debug(stage); log_debug("\n");
+        log_debug("USB_ENUM_REJECT_REASON="); log_debug(reason); log_debug("\n");
+        if (d) {
+            log_debug_hex("USB_ENUM_REJECT_ROOT_PORT=",d->port);
+            log_debug_hex("USB_ENUM_REJECT_SLOT=",d->slot);
+            log_debug_hex("USB_ENUM_REJECT_ROUTE=",d->route);
+            if (d->diagnostic_device_descriptor_valid) {
+                log_debug_hex("USB_ENUM_REJECT_VID=",d->vid);
+                log_debug_hex("USB_ENUM_REJECT_PID=",d->pid);
+                log_debug_hex("USB_ENUM_REJECT_DEVICE_CLASS=",d->diagnostic_device_class);
+                log_debug_hex("USB_ENUM_REJECT_DEVICE_SUBCLASS=",d->diagnostic_device_subclass);
+                log_debug_hex("USB_ENUM_REJECT_DEVICE_PROTOCOL=",d->diagnostic_device_protocol);
+                log_debug_hex("USB_ENUM_REJECT_DEVICE_CLASS_SUBCLASS_PROTOCOL=",
+                    ((uint32_t)d->diagnostic_device_class<<16)|((uint32_t)d->diagnostic_device_subclass<<8)|d->diagnostic_device_protocol);
+            } else { log_debug("USB_ENUM_REJECT_USB_IDENTITY=UNAVAILABLE_DEVICE_DESCRIPTOR_NOT_VALIDATED\n"); }
+            if (d->diagnostic_interface_descriptor_valid) {
+                log_debug_hex("USB_ENUM_REJECT_INTERFACE_NUMBER=",d->diagnostic_interface_number);
+                log_debug_hex("USB_ENUM_REJECT_INTERFACE_ALTERNATE=",d->diagnostic_interface_alternate);
+                log_debug_hex("USB_ENUM_REJECT_INTERFACE_CLASS=",d->diagnostic_interface_class);
+                log_debug_hex("USB_ENUM_REJECT_INTERFACE_SUBCLASS=",d->diagnostic_interface_subclass);
+                log_debug_hex("USB_ENUM_REJECT_INTERFACE_PROTOCOL=",d->diagnostic_interface_protocol);
+                log_debug_hex("USB_ENUM_REJECT_INTERFACE_CLASS_SUBCLASS_PROTOCOL=",
+                    ((uint32_t)d->diagnostic_interface_class<<16)|((uint32_t)d->diagnostic_interface_subclass<<8)|d->diagnostic_interface_protocol);
+            } else { log_debug("USB_ENUM_REJECT_INTERFACE_IDENTITY=UNAVAILABLE_INTERFACE_DESCRIPTOR_NOT_PARSED\n"); }
+        }
+    }
     return false;
 }
 
@@ -1314,7 +1349,7 @@ static bool enumerate_device(struct xhci_device *d)
 #endif
     if (!found) {
         if (uasp_present && !storage_found) {
-            xhci_warn("USB_STORAGE_UASP=UNSUPPORTED; BOT protocol 0x50 is required; no storage transport was submitted.\n");
+            xhci_diagnostic("USB_STORAGE_UASP=UNSUPPORTED; BOT protocol 0x50 is required; no storage transport was submitted.\n");
             return usb_enumeration_reject(d,"INTERFACE_SELECTION","UASP_PROTOCOL_0X62_UNSUPPORTED_BOT_PROTOCOL_0X50_REQUIRED");
         }
         return usb_enumeration_reject(d,"INTERFACE_SELECTION","NO_SUPPORTED_HID_BOT_OR_USB2_HUB_INTERFACE");
@@ -1484,7 +1519,7 @@ static void attach(struct xhci_controller *c, struct xhci_device *parent, unsign
     log_debug_hex("USB root port: ",d->port); log_debug_hex("USB route string: ",d->route); log_debug_hex("USB hub depth: ",d->depth);
     log_debug_hex("USB port speed ID: ",d->speed_id); log_debug_hex("USB decoded speed: ",d->speed);
     if (d->tt_slot) { log_debug_hex("USB TT hub slot: ",d->tt_slot); log_debug_hex("USB TT port: ",d->tt_port); }
-    if (!enumerate_device(d)) { xhci_warn("USB: device rejected; shell continues.\n"); detach(d); }
+    if (!enumerate_device(d)) { detach(d); }
 }
 static void hub_ports(struct xhci_device *hub)
 {

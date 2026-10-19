@@ -1,4 +1,4 @@
-param([string]$Iso='')
+param([string]$Iso='',[ValidateSet('Info','Debug')][string]$LogLevel='Info')
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot/../scripts/Common.ps1"
 $tools=Get-KernelTools
@@ -10,7 +10,7 @@ New-Item -ItemType Directory -Path $root -Force | Out-Null
 # Every media object used here is created under a new test directory as a
 # single-link regular file. This profile has no target pin, so QEMU inventory
 # is expected to stop before any target-specific READ command.
-& "$PSScriptRoot/../scripts/Build.ps1" -UsbStoragePhysicalPreflight -BootCheckpoint 0
+& "$PSScriptRoot/../scripts/Build.ps1" -UsbStoragePhysicalPreflight -BootCheckpoint 0 -LogLevel $LogLevel
 if (!$?) { throw 'The isolated inventory-only physical preflight image did not build.' }
 $buildRoot=Join-Path $script:Build 'usb-storage-physical-preflight'
 if (!$Iso) { $Iso=Join-Path $buildRoot 'seyrix-usb-physical-preflight.iso' }
@@ -202,16 +202,27 @@ function Invoke-UaspCase {
         $null=$reader.ReadLine(); $null=Send-Qmp $session @{execute='qmp_capabilities'}
         $text=Await-Serial $serial 'USB_PREFLIGHT_FINAL_RESULT=INCONCLUSIVE' $process
         foreach ($marker in @('USB_STORAGE_UASP=UNSUPPORTED; BOT protocol 0x50 is required; no storage transport was submitted.',
-            'USB_ENUM_REJECT_STAGE=INTERFACE_SELECTION','USB_ENUM_REJECT_REASON=UASP_PROTOCOL_0X62_UNSUPPORTED_BOT_PROTOCOL_0X50_REQUIRED',
-            'USB_ENUM_REJECT_INTERFACE_CLASS=0x0000000000000008','USB_ENUM_REJECT_INTERFACE_SUBCLASS=0x0000000000000006',
-            'USB_ENUM_REJECT_INTERFACE_PROTOCOL=0x0000000000000062','USB_ENUM_REJECT_INTERFACE_CLASS_SUBCLASS_PROTOCOL=0x0000000000080662',
-            'USB: device rejected; shell continues.',
             'USB_PREFLIGHT_DEVICE_COUNT=0','USB_PREFLIGHT_READ_TEST=NOT_TESTED','USB_PREFLIGHT_FINAL_RESULT=INCONCLUSIVE')) {
             if (!$text.Contains($marker)) { throw "UASP rejection marker '$marker' missing in QEMU serial output." }
         }
-        if ($text -notmatch 'USB_ENUM_REJECT_VID=0x[0-9a-f]{16}' -or $text -notmatch 'USB_ENUM_REJECT_PID=0x[0-9a-f]{16}' -or
-            [regex]::Matches($text,'USB_ENUM_REJECT=YES').Count -ne 1 -or $text.Contains('USB_SCSI_DISCOVERY_STAGE=')) {
-            throw 'UASP case did not identify one rejected device or unexpectedly entered BOT/SCSI discovery.'
+        if ($text -notmatch 'USB: device rejected, VID 0x[0-9a-f]{4}: uasp protocol 0x62 unsupported bot protocol 0x50 required\.' -or
+            [regex]::Matches($text,'(?m)^USB: device rejected, VID ').Count -ne 1 -or
+            $text.Contains('USB: device rejected; shell continues.') -or $text.Contains('USB_SCSI_DISCOVERY_STAGE=')) {
+            throw 'UASP case did not emit exactly one concise VID/reason warning or unexpectedly entered BOT/SCSI discovery.'
+        }
+        if ($LogLevel -eq 'Debug') {
+            foreach ($marker in @('USB_ENUM_REJECT=YES','USB_ENUM_REJECT_STAGE=INTERFACE_SELECTION',
+                'USB_ENUM_REJECT_REASON=UASP_PROTOCOL_0X62_UNSUPPORTED_BOT_PROTOCOL_0X50_REQUIRED',
+                'USB_ENUM_REJECT_INTERFACE_CLASS=0x0000000000000008','USB_ENUM_REJECT_INTERFACE_SUBCLASS=0x0000000000000006',
+                'USB_ENUM_REJECT_INTERFACE_PROTOCOL=0x0000000000000062','USB_ENUM_REJECT_INTERFACE_CLASS_SUBCLASS_PROTOCOL=0x0000000000080662')) {
+                if (!$text.Contains($marker)) { throw "DEBUG serial diagnostic '$marker' missing in UASP case." }
+            }
+            if ($text -notmatch 'USB_ENUM_REJECT_VID=0x[0-9a-f]{16}' -or $text -notmatch 'USB_ENUM_REJECT_PID=0x[0-9a-f]{16}' -or
+                [regex]::Matches($text,'USB_ENUM_REJECT=YES').Count -ne 1) {
+                throw 'DEBUG serial output did not identify exactly one rejected USB device.'
+            }
+        } elseif ($text.Contains('USB_ENUM_REJECT_')) {
+            throw 'Default INFO serial output exposed detailed USB enumeration diagnostics.'
         }
         $stats=(Send-Qmp $session @{execute='query-blockstats'}).return
         $stats | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath (Join-Path $caseDir 'blockstats.json') -Encoding ascii
@@ -230,7 +241,7 @@ function Invoke-UaspCase {
             rejected_device_vid_pid='captured';reason='UASP unsupported; BOT required';bot_commands=0;read_operations=0;write_operations=0;flush_operations=0;
             whole_image_sha256_unchanged=$true;serial_log=$serial;blockstats=(Join-Path $caseDir 'blockstats.json')}
         $result | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $caseDir 'result.json') -Encoding ascii
-        Write-Host 'PASS: QEMU UASP interface 08/06/62 identified and rejected before BOT/SCSI discovery; zero reads, writes and flushes.'
+        Write-Host "PASS: QEMU UASP interface 08/06/62 rejected with one concise warning at $LogLevel; storage operation counters remain zero."
         return $result
     } catch {
         if (!$process.HasExited) { Stop-Process -Id $process.Id -Force }

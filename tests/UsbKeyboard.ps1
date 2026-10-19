@@ -178,7 +178,8 @@ try {
             if ([regex]::Matches($s,'HID boot keyboard configured, interrupt IN armed').Count -lt ($cycle+2+[int]$TwoKeyboards.IsPresent)) { throw 'USB replug did not configure.' }
         }
         $s=[string](Get-Content -LiteralPath $serial -Raw)
-        if ([regex]::Matches($s,'USB: device connected; enumeration started\.').Count -ne 4 -or
+        $expectedConnections=4+$HubDepth # Initial hub chain plus keyboard and three keyboard replug cycles.
+        if ([regex]::Matches($s,'USB: device connected; enumeration started\.').Count -ne $expectedConnections -or
             [regex]::Matches($s,'USB: device removal or retirement detected\.').Count -ne 3) {
             throw 'USB hotplug did not report one connection and removal message per device transition.'
         }
@@ -303,7 +304,7 @@ try {
     foreach ($m in $dmaControllers) { if ([Convert]::ToInt64($m.Groups[1].Value,16) -ne 52) { throw 'Unexpected controller DMA pool.' } }
     if ($counts['USB IRQs'] -lt 100 -or $counts['HID reports'] -lt 500 -or $counts['USB errors']) { throw 'USB IRQ/report counts failed.' }
     if ($HubDepth -and [regex]::Matches($s,'USB2 hub configured, bounded port polling').Count -ne ($HubDepth*(1+[int]$HubHotplug.IsPresent))) { throw 'Missing supported hub objects.' }
-    if ($HubDepth -eq 2 -and !$s.Contains('USB route string: 0x0000000000000011')) { throw 'Nested route did not retain both tiers.' }
+    if ($HubDepth -eq 2 -and $ExpectedLogLevel -eq 'Debug' -and !$s.Contains('USB route string: 0x0000000000000011')) { throw 'Nested route did not retain both tiers.' }
     if ($s -notmatch 'Phase5C thread slots final: 0x0*4\b') { throw 'Unexpected resident kernel workers.' }
     $activeKeyboards=0; $activeHubs=0; $quarantined=0
     foreach ($m in [regex]::Matches($s,'Phase6B4 active USB keyboards: 0x([0-9a-f]+)')) { $activeKeyboards += [Convert]::ToInt32($m.Groups[1].Value,16) }

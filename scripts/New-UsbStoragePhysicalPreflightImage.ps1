@@ -1,9 +1,10 @@
+param([ValidateSet('Error','Warn','Info','Debug','Trace')][string]$LogLevel='Info')
 . "$PSScriptRoot/Common.ps1"
 
 $buildRoot=Join-Path $script:Build 'usb-storage-physical-preflight'
 $expectedRoot=[IO.Path]::GetFullPath((Join-Path $script:Build 'usb-storage-physical-preflight'))
 
-& "$PSScriptRoot/Build.ps1" -UsbStoragePhysicalPreflight -BootCheckpoint 0
+& "$PSScriptRoot/Build.ps1" -UsbStoragePhysicalPreflight -BootCheckpoint 0 -LogLevel $LogLevel
 if (!$?) { throw 'The isolated inventory-only USB preflight build failed.' }
 
 if ([IO.Path]::GetFullPath($buildRoot) -cne $expectedRoot -or !(Test-Path -LiteralPath $buildRoot -PathType Container)) {

@@ -54,7 +54,7 @@ struct xhci_device {
     uint8_t diagnostic_interface_class, diagnostic_interface_subclass, diagnostic_interface_protocol;
     uint8_t diagnostic_interface_number, diagnostic_interface_alternate;
     bool diagnostic_device_descriptor_valid, diagnostic_interface_descriptor_valid;
-    bool retirement_logged, valid_logged, invalid_logged;
+    bool retirement_logged, rejection_logged, valid_logged, invalid_logged;
     uint32_t report_prefix;
     uint64_t report_last_ns, report_interval_min_ns, report_interval_max_ns;
     uint64_t report_intervals, report_service_max_ns;
