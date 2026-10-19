@@ -18,6 +18,7 @@ try {
     & "$PSScriptRoot/Inspect-Initramfs.ps1"
     & "$PSScriptRoot/../scripts/New-Image.ps1"
     foreach ($ram in @(64,128,256)) { & "$PSScriptRoot/UsbKeyboard.ps1" -MemoryMiB $ram }
+    & "$PSScriptRoot/UsbKeyboard.ps1" -MemoryMiB 128 -Mouse
     foreach ($mode in @('MSI','MSIX','Both')) {
         & "$PSScriptRoot/UsbKeyboard.ps1" -MemoryMiB 128 -IrqMode $mode
         & "$PSScriptRoot/UsbKeyboard.ps1" -MemoryMiB 128 -IrqMode $mode -Uefi
@@ -29,9 +30,9 @@ try {
     & "$PSScriptRoot/UsbKeyboard.ps1" -MemoryMiB 128 -UsbDisk
     & "$PSScriptRoot/UsbKeyboard.ps1" -MemoryMiB 128 -IrqMode Both -DualController
     & "$PSScriptRoot/Interactive.ps1" -MemoryMiB 128 -XhciMsi
-    & "$PSScriptRoot/../scripts/Build.ps1" -UsbPoll
+    & "$PSScriptRoot/../scripts/Build.ps1" -UsbPoll -LogLevel Debug
     & "$PSScriptRoot/../scripts/New-Image.ps1"
-    & "$PSScriptRoot/UsbKeyboard.ps1" -MemoryMiB 128 -IrqMode MSIX -PollExpected
+    & "$PSScriptRoot/UsbKeyboard.ps1" -MemoryMiB 128 -IrqMode MSIX -PollExpected -ExpectedLogLevel Debug
     Write-Host 'PASS: Phase6A automated USB suite and complete Phase0-5C chain. Physical acceptance remains a separate measured test.'
 } finally {
     & "$PSScriptRoot/../scripts/Build.ps1"

@@ -73,13 +73,23 @@ void usb_input_notice(void)
 }
 void xhci_diagnostic_hex(const char *label, uint64_t value)
 {
+    xhci_diagnostic_hex_at_level(SEYRIX_LOG_INFO,label,value);
+}
+void xhci_diagnostic_hex_at_level(enum seyrix_log_level level, const char *label, uint64_t value)
+{
+    if (!log_level_enabled(level)) { return; }
     char text[] = "0x0000000000000000\n";
     const char *digits = "0123456789abcdef";
     for (unsigned int i = 0; i < 16; ++i) { text[17-i] = digits[value & 15]; value >>= 4; }
-    xhci_diagnostic(label); xhci_diagnostic(text);
+    xhci_diagnostic_at_level(level,label); xhci_diagnostic_at_level(level,text);
 }
 void xhci_diagnostic(const char *text)
 {
+    xhci_diagnostic_at_level(SEYRIX_LOG_INFO,text);
+}
+void xhci_diagnostic_at_level(enum seyrix_log_level level, const char *text)
+{
+    if (!log_level_enabled(level)) { return; }
     log_text(text);
     irq_state flags = arch_irq_save();
     while (*text) { framebuffer_console_put(*text++); }
@@ -310,7 +320,7 @@ static void drain_events(struct xhci_controller *c, bool polling)
     }
     if (!polling && !(status & (1u << 3))) { return; }
     if (!polling) {
-        if (!c->interrupts) { xhci_diagnostic("USB PHASE: first xHCI interrupt.\n"); }
+        if (!c->interrupts) { xhci_debug("USB PHASE: first xHCI interrupt.\n"); }
         ++c->interrupts;
     }
     for (unsigned int count = 0; count < 64; ++count) {
@@ -321,8 +331,11 @@ static void drain_events(struct xhci_controller *c, bool polling)
         struct xhci_trb e = {source->parameter,source->status,control};
         if (polling) { ++c->poll_events; }
         unsigned int type = (control >> 10) & 63;
+#if SEYRIX_LOG_LEVEL >= SEYRIX_LOG_TRACE_VALUE
+        log_trace_hex("USB TRACE: xHCI event type: ",type);
+#endif
         if (type == 32 && !c->first_transfer) {
-            c->first_transfer = true; xhci_diagnostic("USB PHASE: first transfer event.\n");
+            c->first_transfer = true; xhci_debug("USB PHASE: first transfer event.\n");
         }
         if (type == 33) { request_event(c,&e); }
         else if (type == 32) {
@@ -386,8 +399,8 @@ bool xhci_request_wait(struct xhci_controller *c)
      * verifies final endpoint state before deciding whether ownership is safe. */
     bool stop_race = c->request.stop_command && c->request.done && c->request.code == 19 && !c->failed;
     if (!ok && !stop_race) {
-        xhci_diagnostic("USB: command/transfer failed or timed out.\n");
-        log_hex("USB completion code: ",c->request.code);
+        xhci_warn("USB: command/transfer failed or timed out.\n");
+        log_warn_hex("USB completion code: ",c->request.code);
         ++c->errors;
         /* Timed-out ring cannot be reused: late completion must never satisfy
          * another request at the same address after wrap. Quarantine controller. */
@@ -430,7 +443,7 @@ static bool extended_capabilities(struct xhci_controller *c, uint32_t hcc)
         if (minimum > c->bar.size-at || (next && next < minimum)) { return false; }
         if (id == 1) {
             xhci_write(c,at,header | (1u << 24));
-            if (!xhci_wait(c,at,1u << 16,0,200)) { xhci_diagnostic("USB: firmware ownership timeout.\n"); return false; }
+            if (!xhci_wait(c,at,1u << 16,0,200)) { xhci_error("USB: firmware ownership timeout.\n"); return false; }
             /* USBLEGCTLSTS: disable SMI enables, clear defined SMI status. */
             xhci_write(c,at+4,UINT32_C(0xe0000000));
         } else if (id == 2) {
@@ -465,7 +478,7 @@ static bool extended_capabilities(struct xhci_controller *c, uint32_t hcc)
                 for (unsigned int j = 0; j < 16; ++j) { port->speeds[j] = speeds[j]; }
                 c->port_major[i] = (uint8_t)major;
             }
-            log_hex("USB protocol major: ",major); log_hex("USB protocol first port: ",first); log_hex("USB protocol port count: ",count);
+            log_debug_hex("USB protocol major: ",major); log_debug_hex("USB protocol first port: ",first); log_debug_hex("USB protocol port count: ",count);
         }
         if (!next) { return true; }
         if (at > UINT32_MAX-next) { return false; } at += next;
@@ -487,7 +500,7 @@ static bool map_mmio(struct xhci_controller *c, unsigned int index)
 static bool initialize(struct xhci_controller *c, unsigned int index)
 {
     c->poll_mode = SEYRIX_USB_POLL != 0;
-    if (!map_mmio(c,index)) { xhci_diagnostic("USB: malformed/unsupported MMIO BAR or mapping.\n"); return false; }
+    if (!map_mmio(c,index)) { xhci_error("USB: malformed/unsupported MMIO BAR or mapping.\n"); return false; }
     uint16_t pci_cmd = (uint16_t)pci_read(c->pci,4);
     pci_command(c->pci,(uint16_t)((pci_cmd | 2u) & ~4u));
     xhci_diagnostic("USB PHASE: xHCI MMIO mapped.\n");
@@ -496,11 +509,11 @@ static bool initialize(struct xhci_controller *c, unsigned int index)
     c->context_size = (hcc & 4) ? 64 : 32;
     c->dma64 = (hcc & 1) != 0;
     c->port_power_control = (hcc & 8) != 0;
-    log_hex("USB xHCI version: ",cap >> 16); log_hex("USB xHCI MaxSlots: ",c->slots);
-    log_hex("USB xHCI MaxPorts: ",c->ports); log_hex("USB xHCI MaxInterrupters: ",(hcs >> 8) & 0x7ff);
-    log_hex("USB xHCI context bytes: ",c->context_size);
-    log_hex("USB xHCI HCSPARAMS2: ",xhci_read(c,8)); log_hex("USB xHCI HCSPARAMS3: ",xhci_read(c,12));
-    log_hex("USB xHCI HCCPARAMS1: ",hcc); log_hex("USB xHCI HCCPARAMS2: ",xhci_read(c,28));
+    log_debug_hex("USB xHCI version: ",cap >> 16); log_debug_hex("USB xHCI MaxSlots: ",c->slots);
+    log_debug_hex("USB xHCI MaxPorts: ",c->ports); log_debug_hex("USB xHCI MaxInterrupters: ",(hcs >> 8) & 0x7ff);
+    log_debug_hex("USB xHCI context bytes: ",c->context_size);
+    log_debug_hex("USB xHCI HCSPARAMS2: ",xhci_read(c,8)); log_debug_hex("USB xHCI HCSPARAMS3: ",xhci_read(c,12));
+    log_debug_hex("USB xHCI HCCPARAMS1: ",hcc); log_debug_hex("USB xHCI HCCPARAMS2: ",xhci_read(c,28));
     c->doorbell = xhci_read(c,20) & ~3u; c->runtime = xhci_read(c,24) & ~31u;
     unsigned int version = cap >> 16;
 #if SEYRIX_USB_FAULT == 4
@@ -512,17 +525,17 @@ static bool initialize(struct xhci_controller *c, unsigned int index)
         c->doorbell < c->op+0x400u+c->ports*16u || (uint64_t)c->doorbell+(c->slots+1u)*4u > c->bar.size ||
         (c->doorbell < c->runtime+0x40u && c->runtime < (uint64_t)c->doorbell+(c->slots+1u)*4u) ||
         !((hcs >> 8) & 0x7ff) || !extended_capabilities(c,hcc)) {
-        xhci_diagnostic("USB: unsupported capabilities/firmware handoff.\n"); return false;
+        xhci_error("USB: unsupported capabilities/firmware handoff.\n"); return false;
     }
     c->capabilities_valid = true;
-    if (!xhci_wait(c,c->op+4,1u << 11,0,200)) { xhci_diagnostic("USB: controller-not-ready timeout before reset.\n"); return false; }
+    if (!xhci_wait(c,c->op+4,1u << 11,0,200)) { xhci_error("USB: controller-not-ready timeout before reset.\n"); return false; }
     xhci_write(c,c->op,xhci_read(c,c->op) & ~5u);
-    if (!xhci_wait(c,c->op+4,1,1,100)) { xhci_diagnostic("USB: halt timeout.\n"); return false; }
+    if (!xhci_wait(c,c->op+4,1,1,100)) { xhci_error("USB: halt timeout.\n"); return false; }
     xhci_write(c,c->op,2);
-    if (!xhci_wait(c,c->op,2,0,200)) { xhci_diagnostic("USB: controller reset timeout.\n"); return false; }
-    if (!xhci_wait(c,c->op+4,1u << 11,0,200)) { xhci_diagnostic("USB: controller-not-ready timeout after reset.\n"); return false; }
+    if (!xhci_wait(c,c->op,2,0,200)) { xhci_error("USB: controller reset timeout.\n"); return false; }
+    if (!xhci_wait(c,c->op+4,1u << 11,0,200)) { xhci_error("USB: controller-not-ready timeout after reset.\n"); return false; }
     xhci_diagnostic("USB PHASE: reset complete, controller ready.\n");
-    if (!(xhci_read(c,c->op+8) & 1)) { xhci_diagnostic("USB: 4KiB controller page size unsupported.\n"); return false; }
+    if (!(xhci_read(c,c->op+8) & 1)) { xhci_error("USB: 4KiB controller page size unsupported.\n"); return false; }
     c->dcbaa_phys = xhci_dma_page(c); uint64_t command = xhci_dma_page(c);
     c->event_phys = xhci_dma_page(c); c->erst_phys = xhci_dma_page(c);
     if (!c->dcbaa_phys || !command || !c->event_phys || !c->erst_phys) { return false; }
@@ -531,7 +544,7 @@ static bool initialize(struct xhci_controller *c, unsigned int index)
     c->event_cycle = true;
     uint32_t hcs2 = xhci_read(c,8);
     unsigned int scratch = ((hcs2 >> 27) & 31) | ((hcs2 >> 16) & 0x3e0);
-    if (scratch > 64) { xhci_diagnostic("USB: scratchpad pool limit exceeded.\n"); return false; }
+    if (scratch > 64) { xhci_error("USB: scratchpad pool limit exceeded.\n"); return false; }
     if (scratch) {
         uint64_t array = xhci_dma_page(c); if (!array) { return false; }
         uint64_t *pointers = xhci_dma_pointer(array); c->dcbaa[0] = array;
@@ -557,13 +570,13 @@ static bool initialize(struct xhci_controller *c, unsigned int index)
     xhci_diagnostic("USB PHASE: DMA rings and contexts installed.\n");
     if (!xhci_irq_enable(c)) { return false; }
     xhci_write(c,c->op,5);
-    if (!xhci_wait(c,c->op+4,1,0,100)) { xhci_diagnostic("USB: run timeout.\n"); return false; }
+    if (!xhci_wait(c,c->op+4,1,0,100)) { xhci_error("USB: run timeout.\n"); return false; }
     c->running = true;
     xhci_diagnostic(c->poll_mode ? "USB PHASE: controller running, diagnostic polling enabled.\n" :
         c->message_irq ? "USB PHASE: controller running, message interrupts enabled.\n" : "USB PHASE: controller running, INTx enabled.\n");
-    log_hex("USB interrupt dispatch ID: ",c->irq);
+    log_debug_hex("USB interrupt dispatch ID: ",c->irq);
 #if SEYRIX_USB_POLL
-    xhci_diagnostic("USB DIAG: bounded polling, controller interrupt enable suppressed.\n");
+    xhci_debug("USB DIAG: bounded polling, controller interrupt enable suppressed.\n");
 #endif
 #if SEYRIX_PCI_IRQ_DELIVERY && !SEYRIX_USB_POLL && SEYRIX_USB_FAULT == 0
     /* Test-only existing command-ring exercise: force hardware delivery even
@@ -579,16 +592,16 @@ static bool initialize(struct xhci_controller *c, unsigned int index)
     for (unsigned int i = 0; i < 100000000u && !c->failed && kernel_ticks() < deadline; ++i) {
         diagnostic_poll(c); __asm__ volatile("pause" : : : "memory");
     }
-    xhci_diagnostic("USB DIAG: polling window ended; restoring interrupt delivery.\n");
+    xhci_debug("USB DIAG: polling window ended; restoring interrupt delivery.\n");
     c->poll_mode = false; xhci_write(c,c->runtime+0x20,2); /* Enable IE without clearing a newly pending IP. */
 #endif
-    xhci_diagnostic_hex("USB xHCI ISR calls after enumeration: ",c->isr_calls);
-    xhci_diagnostic_hex("USB polled events after enumeration: ",c->poll_events);
+    xhci_debug_hex("USB xHCI ISR calls after enumeration: ",c->isr_calls);
+    xhci_debug_hex("USB polled events after enumeration: ",c->poll_events);
     return !c->failed;
 }
 bool xhci_init(struct pci_device pci)
 {
-    if (controller_count == CONTROLLERS) { xhci_diagnostic("USB: controller pool full.\n"); return false; }
+    if (controller_count == CONTROLLERS) { xhci_warn("USB: controller pool full.\n"); return false; }
     unsigned int index = controller_count++; struct xhci_controller *c = &controllers[index]; c->pci = pci;
     bool ok = xhci_irq_probe(c) && initialize(c,index);
     if (!ok) {
@@ -612,10 +625,10 @@ bool xhci_init(struct pci_device pci)
             if (pci_unmap_bar(&c->bar_mapping)) { c->mmio=0; c->poll_mode=false; c->running=false; }
         }
         c->failed = true;
-        xhci_diagnostic("USB: initialization failed; DMA quarantined, shell continues.\n");
+        xhci_error("USB: initialization failed; DMA quarantined, shell continues.\n");
     }
-    log_hex("USB resident DMA pages: ",c->page_count);
-    log_hex("USB resident MMIO page-table pages: ",c->mapping_pages);
+    log_debug_hex("USB resident DMA pages: ",c->page_count);
+    log_debug_hex("USB resident MMIO page-table pages: ",c->mapping_pages);
     return ok;
 }
 #ifdef SEYRIX_USB_STORAGE_PHYSICAL_PREFLIGHT

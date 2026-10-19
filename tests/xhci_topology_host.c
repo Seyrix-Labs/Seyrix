@@ -46,6 +46,10 @@ void keyboard_push(char c) { if (c) { ++emitted_keys; } }
 char keyboard_translate(char c, bool shift, bool caps) { (void)caps; return shift && c >= 'a' && c <= 'z' ? (char)(c-'a'+'A') : c; }
 void xhci_diagnostic(const char *text) { (void)text; }
 void xhci_diagnostic_hex(const char *text, uint64_t value) { (void)text; (void)value; }
+void xhci_diagnostic_at_level(enum seyrix_log_level level,const char *text) { (void)level;(void)text; }
+void xhci_diagnostic_hex_at_level(enum seyrix_log_level level,const char *text,uint64_t value) { (void)level;(void)text;(void)value; }
+void log_at_level(enum seyrix_log_level level,const char *text) { (void)level;(void)text; }
+void log_hex_at_level(enum seyrix_log_level level,const char *text,uint64_t value) { (void)level;(void)text;(void)value; }
 uint64_t xhci_dma_page(struct xhci_controller *c)
 {
     if (allocated == 64) { return 0; }

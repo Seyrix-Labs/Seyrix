@@ -12,7 +12,8 @@ param([switch]$Patriot4KActivation, [switch]$Patriot4KActivationVerifier, [switc
     [string]$PhysicalStorageWriteSerial='', [string]$PhysicalStorageWriteWwn='',
     [string]$PhysicalStorageWriteController='', [ValidateRange(-1,31)][int]$PhysicalStorageWritePort=-1,
     [ValidateSet('Normal', 'Divide', 'InvalidOpcode', 'PageFault', 'Guard', 'MissingResponse', 'MalformedResponse', 'Memory', 'StackOverflow', 'WriteProtect', 'NoExecute', 'Timer', 'Unrouted')]
-    [string]$Test = 'Normal')
+    [string]$Test = 'Normal',
+    [ValidateSet('Error','Warn','Info','Debug','Trace')][string]$LogLevel='Info')
 . "$PSScriptRoot/Common.ps1"
 $runWriter=$Patriot4KActivation -or $Patriot4KActivationFixture
 $runVerifier=$Patriot4KActivationVerifier -or $Patriot4KActivationVerifierFixture
@@ -350,6 +351,8 @@ $flags = @('--target=x86_64-unknown-none-elf', '-ffreestanding', '-fno-stack-pro
     '-fno-pic', '-fno-pie', '-mno-red-zone', '-mcmodel=kernel', '-mgeneral-regs-only',
     '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '-g', '-O2',
     '-I', "$script:Root/kernel/include", '-I', "$script:Root/kernel/include/third_party", '-I', $temporaryBuild)
+$logLevelValue = @{Error=0;Warn=1;Info=2;Debug=3;Trace=4}[$LogLevel]
+$flags += "-DSEYRIX_LOG_LEVEL=$logLevelValue"
 if ($GraphicsTest) { $flags += '-DSEYRIX_GRAPHICS_TEST' }
 if ($UsbStorageRebootVerifier -or $UsbStoragePhysicalPreflight) { $flags += @('-ffunction-sections','-fdata-sections') }
 foreach ($source in $sources) {

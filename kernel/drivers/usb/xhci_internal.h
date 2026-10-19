@@ -1,6 +1,7 @@
 #ifndef SEYRIX_XHCI_INTERNAL_H
 #define SEYRIX_XHCI_INTERNAL_H
 #include <seyrix/xhci.h>
+#include <seyrix/log.h>
 #include <seyrix/irq.h>
 #include <seyrix/usb.h>
 #include <seyrix/usb_storage.h>
@@ -146,6 +147,14 @@ void xhci_irq_disable(struct xhci_controller *c);
 
 void xhci_diagnostic_hex(const char *label, uint64_t value);
 void xhci_diagnostic(const char *text);
+void xhci_diagnostic_at_level(enum seyrix_log_level level, const char *text);
+void xhci_diagnostic_hex_at_level(enum seyrix_log_level level, const char *label, uint64_t value);
+#define xhci_error(text) xhci_diagnostic_at_level(SEYRIX_LOG_ERROR,(text))
+#define xhci_warn(text) xhci_diagnostic_at_level(SEYRIX_LOG_WARN,(text))
+#define xhci_debug(text) xhci_diagnostic_at_level(SEYRIX_LOG_DEBUG,(text))
+#define xhci_trace(text) xhci_diagnostic_at_level(SEYRIX_LOG_TRACE,(text))
+#define xhci_debug_hex(label,value) xhci_diagnostic_hex_at_level(SEYRIX_LOG_DEBUG,(label),(value))
+#define xhci_trace_hex(label,value) xhci_diagnostic_hex_at_level(SEYRIX_LOG_TRACE,(label),(value))
 #endif
 
 

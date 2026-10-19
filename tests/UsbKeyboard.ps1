@@ -1,6 +1,7 @@
-param([switch]$DualController, [switch]$IntxShared, [ValidateRange(0,2)][int]$BridgeDepth=0, [string]$RoutingFixture='', [switch]$PollExpected, [ValidateSet('INTx','MSI','MSIX','Both')][string]$IrqMode='INTx', [int]$MemoryMiB=128, [switch]$Uefi, [switch]$Trace, [switch]$UsbDisk,
+param([switch]$DualController, [switch]$IntxShared, [ValidateRange(0,2)][int]$BridgeDepth=0, [string]$RoutingFixture='', [switch]$PollExpected, [ValidateSet('INTx','MSI','MSIX','Both')][string]$IrqMode='INTx', [int]$MemoryMiB=128, [switch]$Uefi, [switch]$Trace, [switch]$UsbDisk, [switch]$Mouse,
     [ValidateSet(1,2)][int]$UsbVersion=2, [ValidateRange(0,2)][int]$HubDepth=0, [switch]$TwoKeyboards, [switch]$KeyboardOnSecond, [switch]$Hotplug, [switch]$ConnectAfterBoot, [switch]$HubHotplug,
-    [ValidatePattern('^[a-z0-9-]*$')][string]$EvidenceSuffix='')
+    [ValidatePattern('^[a-z0-9-]*$')][string]$EvidenceSuffix='',
+    [ValidateSet('Info','Debug','Trace')][string]$ExpectedLogLevel='Info')
 . "$PSScriptRoot/../scripts/Common.ps1"
 $tag=[string]$MemoryMiB
 if ($IrqMode -ne 'INTx') { $tag+='-'+$IrqMode }
@@ -11,6 +12,8 @@ if ($RoutingFixture) { $tag+='-fixture' }
 if ($PollExpected) { $tag+='-poll' }
 if ($Uefi) { $tag+='-uefi' }
 if ($UsbDisk) { $tag+='-usbdisk' }
+if ($Mouse) { $tag+='-mouse' }
+if ($ExpectedLogLevel -ne 'Info') { $tag+="-log-$($ExpectedLogLevel.ToLowerInvariant())" }
 if ($UsbVersion -eq 1) { $tag+='-fullspeed' }
 if ($HubDepth) { $tag+="-hub$HubDepth" }
 if ($TwoKeyboards) { $tag+='-two' }
@@ -60,6 +63,8 @@ for ($tier=1;$tier -le $HubDepth;++$tier) {
 }
 $keyboardDevice="-device usb-kbd,id=usbkeys,bus=$usbBus,port=$usbPath,usb_version=$UsbVersion"
 if (!$ConnectAfterBoot) { $extraDevices+=$keyboardDevice }
+if ($Mouse -and $TwoKeyboards) { throw 'Mouse output check uses root port 2, already assigned to the second keyboard.' }
+if ($Mouse) { $extraDevices+='-device usb-mouse,id=usbmouse,bus=xhci.0,port=2' }
 if ($TwoKeyboards) { $extraDevices+="-device usb-kbd,id=usbkeys2,bus=$usbBus,port=2,usb_version=$UsbVersion" }
 $arguments=$topology+@('-machine q35,i8042=off','-accel tcg',"-m ${MemoryMiB}M",'-smp 1',
     '-display none',
@@ -114,6 +119,14 @@ try {
     }
     AwaitText 'USB PHASE: HID boot keyboard configured, interrupt IN armed.'
     AwaitText '$ '
+    if ($Mouse -and $ExpectedLogLevel -eq 'Trace') {
+        $null=Qmp @{execute='input-send-event';arguments=@{events=@(
+            @{type='rel';data=@{axis='x';value=40}},@{type='rel';data=@{axis='y';value=20}})}}
+        Start-Sleep -Milliseconds 100
+        $null=Qmp @{execute='input-send-event';arguments=@{events=@(@{type='btn';data=@{button='left';down=$true}})}}
+        Start-Sleep -Milliseconds 100
+        $null=Qmp @{execute='input-send-event';arguments=@{events=@(@{type='btn';data=@{button='left';down=$false}})}}
+    }
     $keys=@{' '='spc'; "`b"='backspace'; "`t"='tab'; '/'='slash'; '.'='dot'; '-'='minus'; '_'='shift-minus'; "`n"='ret'}
     function TypeCommand($command) {
         foreach ($c in ($command+"`n").ToCharArray()) {
@@ -164,6 +177,11 @@ try {
             } while ([regex]::Matches($s,'HID boot keyboard configured, interrupt IN armed').Count -lt ($cycle+2+[int]$TwoKeyboards.IsPresent) -and [DateTime]::UtcNow -lt $until)
             if ([regex]::Matches($s,'HID boot keyboard configured, interrupt IN armed').Count -lt ($cycle+2+[int]$TwoKeyboards.IsPresent)) { throw 'USB replug did not configure.' }
         }
+        $s=[string](Get-Content -LiteralPath $serial -Raw)
+        if ([regex]::Matches($s,'USB: device connected; enumeration started\.').Count -ne 4 -or
+            [regex]::Matches($s,'USB: device removal or retirement detected\.').Count -ne 3) {
+            throw 'USB hotplug did not report one connection and removal message per device transition.'
+        }
         TypeCommand 'echo replug works'; AwaitText "replug works`r`n"
     }
     if ($HubHotplug) {
@@ -209,9 +227,32 @@ try {
     TypeCommand 'exit'; AwaitText 'Phase5C interactive session recovered.'
     $s=[string](Get-Content -LiteralPath $serial -Raw)
     foreach ($marker in @('PCI xHCI controller found','reset complete, controller ready','DMA rings and contexts installed',
-        'controller running','device descriptor validated','configuration selected','HID boot keyboard configured',
+        'controller running','device connected; enumeration started','HID boot keyboard configured',
         'keyboard input received through IRQ and generic queue')) {
         if (!$s.Contains($marker)) { throw "Missing USB milestone $marker" }
+    }
+    if ($Mouse) {
+        if (!$Hotplug -and !$HubHotplug -and
+            [regex]::Matches($s,'USB PHASE: HID boot keyboard configured, interrupt IN armed\.').Count -ne 1) {
+            throw 'The single USB keyboard did not produce exactly one successful initialization message.'
+        }
+        if ([regex]::Matches($s,'USB PHASE: HID boot mouse configured, interrupt IN armed\.').Count -ne 1) {
+            throw 'The attached USB mouse did not produce exactly one successful initialization message.'
+        }
+        if ($ExpectedLogLevel -eq 'Info') {
+            foreach ($verboseMarker in @('USB DIAG: mouse','last boot prefix (buttons/X/Y)','report interval min ns','USB TRACE:')) {
+                if ($s.Contains($verboseMarker)) { throw "Default INFO logging emitted verbose HID diagnostics: $verboseMarker" }
+            }
+        } elseif (!$s.Contains('USB DIAG: mouse') -or !$s.Contains('report interval min ns')) {
+            throw "ExpectedLogLevel $ExpectedLogLevel did not enable bounded mouse diagnostics."
+        }
+        if ($ExpectedLogLevel -eq 'Trace' -and (!$s.Contains('USB TRACE: HID mouse dx=') -or
+            !$s.Contains('USB TRACE: HID keyboard report:') -or !$s.Contains('USB TRACE: xHCI event type:'))) {
+            throw 'TRACE logging did not emit xHCI events and keyboard/mouse reports.'
+        }
+        if ($ExpectedLogLevel -ne 'Trace' -and $s.Contains('USB TRACE:')) {
+            throw "ExpectedLogLevel $ExpectedLogLevel emitted TRACE input or controller events."
+        }
     }
     $route = @{INTx='USB IRQ: using INTx'; MSI='USB IRQ: using MSI vector'; MSIX='USB IRQ: using MSI-X vector'; Both='USB IRQ: using MSI-X vector'}
     if ($DualController) {

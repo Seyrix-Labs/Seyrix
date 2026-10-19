@@ -18,3 +18,18 @@ void log_hex(const char *label, uint64_t value)
     log_text(label);
     log_text(buffer);
 }
+
+bool log_level_enabled(enum seyrix_log_level level)
+{
+    return level >= SEYRIX_LOG_ERROR && level <= SEYRIX_LOG_LEVEL;
+}
+
+void log_at_level(enum seyrix_log_level level, const char *text)
+{
+    if (log_level_enabled(level)) { log_text(text); }
+}
+
+void log_hex_at_level(enum seyrix_log_level level, const char *label, uint64_t value)
+{
+    if (log_level_enabled(level)) { log_hex(label,value); }
+}

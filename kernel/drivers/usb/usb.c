@@ -91,8 +91,8 @@ static bool discover(struct pci_device d, uint32_t class_code, void *context)
 {
     unsigned int *found = context;
     if (class_code == UINT32_C(0x0c0330)) {
-        ++*found; log_text("USB PHASE: PCI xHCI controller found.\n");
-        log_hex("USB PCI bus: ",d.bus); log_hex("USB PCI device: ",d.device); log_hex("USB PCI function: ",d.function);
+        ++*found; log_info("USB PHASE: PCI xHCI controller found.\n");
+        log_debug_hex("USB PCI bus: ",d.bus); log_debug_hex("USB PCI device: ",d.device); log_debug_hex("USB PCI function: ",d.function);
         (void)xhci_init(d);
     }
     return true;
@@ -104,7 +104,7 @@ bool usb_init(void)
 #if !defined(SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL) && !defined(SEYRIX_USB_STORAGE_REBOOT_VERIFIER)
     usb_topology_start();
 #endif
-    if (!found) { log_text("USB: no xHCI controller; PS/2 remains available.\n"); }
+    if (!found) { log_info("USB: no xHCI controller; PS/2 remains available.\n"); }
     return found != 0;
 }
 #ifdef SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL
