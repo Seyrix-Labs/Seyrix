@@ -26,6 +26,7 @@ if ($Phase9A) {
     foreach ($app in @('aerocomp','aero-one','aero-two')) {
         $entries += @{Path="/bin/$app";Type=0;Data=[IO.File]::ReadAllBytes("$script:Build/$app.elf")}
     }
+    $entries += @{Path='/bin/aero-cpp-test';Type=0;Data=[IO.File]::ReadAllBytes("$script:Build/aero-cpp-test.elf")}
 }
 if ($Phase8E) {
     $native = [IO.File]::ReadAllBytes("$script:Build/nativehello.elf")

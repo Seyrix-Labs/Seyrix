@@ -39,7 +39,11 @@
 #define SEYRIX_WAIT_NOHANG 1u
 #define SEYRIX_ERR_NOEXEC 8
 struct seyrix_dirent { uint64_t size; uint32_t type; uint32_t reserved; char name[128]; };
+#ifdef __cplusplus
+static_assert(sizeof(struct seyrix_dirent) == 144, "Directory ABI layout");
+#else
 _Static_assert(sizeof(struct seyrix_dirent) == 144, "Directory ABI layout");
+#endif
 #define SEYRIX_ERR_NOENT 2
 #define SEYRIX_ERR_ACCESS 13
 #define SEYRIX_ERR_BADF 9

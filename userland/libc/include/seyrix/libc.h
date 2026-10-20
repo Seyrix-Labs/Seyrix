@@ -3,7 +3,12 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <seyrix/abi.h>
+#ifdef __cplusplus
+extern "C" {
+[[noreturn]] void exit(int status);
+#else
 _Noreturn void exit(int status);
+#endif
 int64_t getpid(void);
 int64_t open(const char *path);
 int64_t open_write(const char *);
@@ -39,4 +44,7 @@ int puts(const char *s);
 int putchar(int c);
 int print(const char *s);
 void print_integer(int64_t value);
+#ifdef __cplusplus
+}
+#endif
 #endif

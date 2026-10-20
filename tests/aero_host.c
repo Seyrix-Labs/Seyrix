@@ -1,3 +1,5 @@
+#include "../userland/aero/appearance.c"
+#include "../userland/aero/render.c"
 #include "../userland/aero/core.c"
 #include <stddef.h>
 
@@ -116,7 +118,7 @@ int aero_host_composition_run(void)
     CHECK(aero_focus_window(&state,0));
     aero_compose_tile(&state,128,128,AERO_TILE_WIDTH,AERO_TILE_HEIGHT,tile);
     CHECK(tile[12*AERO_TILE_WIDTH+102]==blue);
-    CHECK(tile[0]==0x00212933u);
+    CHECK(tile[0]==(aero_palette_for(state.appearance)->secondary&0x00ffffffu));
 
     uint32_t far=0x0000ff55u;
     pixel_message(&update,1,170*320+310,1,&far);
@@ -181,13 +183,13 @@ __declspec(dllexport)
 int aero_host_resize_run(void)
 {
     int result;
-    resize_case_index=1; result=resize_case(41,41,-20,-10,340,190,20,30); if(result) { return result; }
+    resize_case_index=1; result=resize_case(44,44,-20,-10,340,190,20,30); if(result) { return result; }
     resize_case_index=2; result=resize_case(200,41,0,-15,320,195,40,25); if(result) { return result; }
-    resize_case_index=3; result=resize_case(367,41,20,-10,340,190,40,30); if(result) { return result; }
+    resize_case_index=3; result=resize_case(364,44,20,-10,340,190,40,30); if(result) { return result; }
     resize_case_index=4; result=resize_case(367,100,15,0,335,180,40,40); if(result) { return result; }
-    resize_case_index=5; result=resize_case(367,237,20,15,340,195,40,40); if(result) { return result; }
+    resize_case_index=5; result=resize_case(364,234,20,15,340,195,40,40); if(result) { return result; }
     resize_case_index=6; result=resize_case(200,237,0,20,320,200,40,40); if(result) { return result; }
-    resize_case_index=7; result=resize_case(41,237,-12,15,332,195,28,40); if(result) { return result; }
+    resize_case_index=7; result=resize_case(44,234,-12,15,332,195,28,40); if(result) { return result; }
     resize_case_index=8; result=resize_case(41,100,-16,0,336,180,24,40); if(result) { return result; }
 
     CHECK(aero_state_init(&state,1024,768));
@@ -288,10 +290,10 @@ int aero_host_lifecycle_run(void)
     CHECK(state.pointer_mode==AERO_POINTER_IDLE && state.pointer_slot==-1 && state.focused==1);
     CHECK(!aero_pointer_move(&state,140,90,1));
 
-    CHECK(aero_pointer_press(&state,547,317)==AERO_ACTION_NONE);
+    CHECK(aero_pointer_press(&state,544,314)==AERO_ACTION_NONE);
     CHECK(state.pointer_mode==AERO_POINTER_RESIZE);
-    CHECK(aero_pointer_move(&state,570,340,1));
-    CHECK(aero_pointer_release(&state,570,340,0)==1);
+    CHECK(aero_pointer_move(&state,567,337,1));
+    CHECK(aero_pointer_release(&state,567,337,0)==1);
     struct aero_resize request;
     CHECK(aero_begin_resize_request(&state,1,1,&request));
     aero_remove_window(&state,1);

@@ -10,7 +10,8 @@ $apps=@(
     @{Name='ipcclient';Source='userland/apps/ipcclient/main.c'},
     @{Name='aerocomp';Source='userland/apps/aerocomp/main.c'},
     @{Name='aero-one';Source='userland/apps/aero/one.c'},
-    @{Name='aero-two';Source='userland/apps/aero/two.c'}
+    @{Name='aero-two';Source='userland/apps/aero/two.c'},
+    @{Name='aero-cpp-test';Source='userland/apps/aero/cpp-test.cpp'}
 )
 foreach($app in $apps) {
     & "$PSScriptRoot/Build-App.ps1" -Source (Join-Path $script:Root $app.Source) -Output (Join-Path $script:Build "$($app.Name).elf")

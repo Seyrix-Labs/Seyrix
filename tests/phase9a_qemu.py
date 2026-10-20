@@ -171,20 +171,22 @@ try:
     width,height,_=initial
     assert width>=128 and height>=128,(width,height)
     mouse_x=width//2;mouse_y=height//2
+    desktop=(232,238,245)
     expect_pixel(initial,50,70,(115,199,231))
     expect_pixel(initial,230,140,(212,154,55))
     expect_pixel(initial,500,250,(212,154,55))
-    expect_pixel(initial,523,128,(228,92,87))
-    expect_pixel(initial,532,128,(242,193,78))
-    expect_pixel(initial,541,128,(103,197,135))
-    expect_pixel(initial,40,40,(82,96,108))
-    expect_pixel(initial,500,120,(89,169,234))
+    expect_pixel(initial,516,130,(241,92,87))
+    expect_pixel(initial,525,130,(255,189,46))
+    expect_pixel(initial,534,130,(40,200,64))
+    expect_pixel(initial,20,20,desktop)
+    expect_pixel(initial,40,100,(184,196,208))
+    expect_pixel(initial,500,122,(238,245,251))
 
     # Raise Aero One, verify keyboard ownership, then click the overlap. The
     # overlap must still select the topmost window.
     click(70,80,width,height)
-    one_focused=wait_pixel(40,40,(89,169,234),'focus-one')
-    expect_pixel(one_focused,500,120,(82,96,108))
+    one_focused=wait_pixel(40,100,(40,123,209),'focus-one')
+    expect_pixel(one_focused,500,122,(241,243,246))
     send_key('a')
     one_changed=wait_pixel(84,78,(162,239,117),'focus-one-input')
     expect_pixel(one_changed,500,250,(212,154,55))
@@ -211,30 +213,30 @@ try:
     send_mouse([{'type':'btn','data':{'button':'left','down':True}}])
     move_mouse_to(140,80,width,height)
     send_mouse([{'type':'btn','data':{'button':'left','down':False}}])
-    dragged=wait_pixel(50,100,(21,29,41),'drag-old-region')
+    dragged=wait_pixel(50,100,desktop,'drag-old-region')
     expect_pixel(dragged,90,90,(115,199,231))
 
     # Resize through bottom-right corner. Server sends versioned resize request;
     # client acknowledges before publishing its new framebuffer.
-    move_mouse_to(407,267,width,height)
+    move_mouse_to(403,263,width,height)
     send_mouse([{'type':'btn','data':{'button':'left','down':True}}])
-    move_mouse_to(447,287,width,height)
+    move_mouse_to(443,283,width,height)
     send_mouse([{'type':'btn','data':{'button':'left','down':False}}])
     wait_pixel(426,268,(240,224,80),'resize-client-notification')
     resized=wait_pixel(434,276,(115,199,231),'resize-content')
     expect_pixel(resized,426,268,(240,224,80))
-    expect_pixel(resized,50,100,(21,29,41))
+    expect_pixel(resized,50,100,desktop)
 
     # Green toggles fullscreen and restores saved geometry. Yellow minimizes;
     # F9 restores and returns keyboard focus to the window.
-    click(441,78,width,height)
-    fullscreen=wait_pixel(width//2,height//2,(115,199,231),'fullscreen')
-    expect_pixel(fullscreen,0,0,(89,169,234))
-    click(width-7,8,width,height)
-    restored=wait_pixel(90,90,(115,199,231),'fullscreen-restore')
-    expect_pixel(restored,50,100,(21,29,41))
     click(432,78,width,height)
-    wait_pixel(100,100,(21,29,41),'minimized')
+    fullscreen=wait_pixel(width//2,height//2,(115,199,231),'fullscreen')
+    expect_pixel(fullscreen,0,100,(40,123,209))
+    click(width-16,8,width,height)
+    restored=wait_pixel(90,90,(115,199,231),'fullscreen-restore')
+    expect_pixel(restored,50,100,desktop)
+    click(423,78,width,height)
+    wait_pixel(100,100,desktop,'minimized')
     send_key('a')
     send_key('f9')
     restored_focus=wait_pixel(124,108,(162,239,117),'minimize-restore')
@@ -242,7 +244,7 @@ try:
     wait_pixel(124,108,(115,199,231),'restored-focus-input')
 
     # Red requests orderly client closure over IPC.
-    click(423,78,width,height)
+    click(414,78,width,height)
     wait('AERO_APP_EXIT id=1 status=0',1,30)
     wait('AERO_GRAPHICS_CLEANUP PASS',1,30)
     wait('AERO_IPC_CLEANUP PASS',1,30)

@@ -1,14 +1,17 @@
 # Aero native desktop
 
 Aero is Seyrix's only desktop environment. Chroma is permanently discontinued.
-Phase 9C adds a Ring 3 desktop shell to the Phase 9B compositor: persistent
-menu bar and Dock, a native application launcher, and compositor-owned
-application lifecycle state.
+Phase 9D refines the Ring 3 Aero shell with a shared light/dark appearance,
+rounded window frames, soft shadows, antialiased text, native icons, and
+bounded C++ userspace support. Phase 9C's menu bar, Dock, launcher, and
+compositor-owned application lifecycle remain in place.
 
 The compositor and clients are freestanding C programs built as static ELF64
 ET_EXEC files. The compositor owns the existing graphics lease and IPC
 channels. The kernel does not manage windows or composite pixels. No GPU,
 shared surface, raw device interface, or new Ring 0 privilege is used.
+Freestanding C++ is available to userspace applications only; kernel, graphics,
+and syscall interfaces remain C.
 
 ## Process and capability model
 
@@ -37,14 +40,14 @@ limit at 128×64 and four surface slots.
 ## Desktop shell
 
 The shell is statically linked into the Ring 3 compositor. It renders a
-full-width top bar, centered bottom Dock, pop-up menus, launcher, and simple
-native-drawn icons in the existing tiled software renderer. It allocates no
-framebuffer-sized surface and uses no external icon assets. Shell hit testing
-runs ahead of window hit testing, and shell chrome is composed after windows,
-so windows cannot cover or receive clicks intended for these controls. The
-window work area reserves space below the menu bar and above the Dock. Dragging
-and fullscreen bounds respect that work area; fullscreen geometry is saved and
-restored as before.
+full-width top bar, centered floating Dock, pop-up menus, launcher, and native
+icons in the existing tiled software renderer. It allocates no
+framebuffer-sized surface and decodes no untrusted icon files. Shell hit
+testing runs ahead of window hit testing, and shell chrome is composed after
+windows, so windows cannot cover or receive clicks intended for these
+controls. The work area reserves the menu bar and Dock. Dragging and fullscreen
+bounds respect that work area; fullscreen geometry is saved and restored as
+before.
 
 The Dock has launcher, Aero One, and Aero Two entries. It highlights the entry
 under the pointer and shows an indicator while that application is running.
@@ -58,10 +61,11 @@ The menu bar contains the Seyrix system menu, active app name, App and Window
 menus, and a live count of running apps. System actions open the launcher,
 focus the desktop, or request Aero shutdown. App actions focus or launch a
 registered app, or request closing the active app. Window actions minimize,
-restore the most recently minimized window, and cycle focus. Menus dismiss on
-Escape or an outside click. Status deliberately contains no fabricated clock,
-network, battery, or audio state; no live API for those values is present in
-the current ABI.
+restore the most recently minimized window, and cycle focus. The fourth System
+menu item switches between Light Mode and Dark Mode. Menus dismiss on Escape or
+an outside click. Status deliberately contains no fabricated clock, network,
+battery, or audio state; no live API for those values is present in the current
+ABI.
 
 Super+L opens the launcher. This uses the verified HID usage values for the
 left/right Super key and `L`; Tab remains window focus cycling and F9 restores
@@ -69,7 +73,7 @@ the most recently minimized window. Escape dismisses an open launcher or menu
 and does not exit fullscreen. The shell consumes its own shortcut and popup
 input before it can reach an application.
 
-## Coordinates, rendering, and damage
+## Appearance, rendering, and damage
 
 Window and pointer positions use absolute framebuffer-relative desktop
 coordinates. Hit tests and rectangle calculations use widened signed
@@ -78,16 +82,83 @@ display and client buffers before indexing pixels. Client content can extend
 across many composition tiles and overlapping windows can have different
 sizes.
 
-For each damaged tile, the compositor paints the background, then visible
-windows from bottom to top, then the cursor. Moving, resizing, focusing,
-minimizing, restoring, fullscreen changes, and closing redraw affected old and
-new regions. Each client pixel message damages only its corresponding content
-region; overlapping content is recomposed from the window stack. Fullscreen
-uses a full-display damage pass. All rendering remains deterministic software
-work bounded by the 128×64 output tile.
+`appearance.c` owns the Light and Dark palettes and the 1×/2× metrics. Displays
+below 1920 pixels wide use 1×; wider displays use 2×. Light Mode uses a soft
+white window surface, cool-gray secondary panels, dark text, subtle borders,
+and Seyrix blue accents. Dark Mode uses charcoal surfaces, soft lighter
+panels, light text, and the same blue accent family. The compositor switches
+tokens and repaints the desktop, Dock, menu bar, popups, frames, and shadows;
+it does not invert existing pixels. No settings database is used.
 
-The renderer draws square corners. Rounded corners remain a future visual
-feature. It does not measure or claim a frame rate.
+`render.c` provides straight-alpha source-over blending, antialiased rounded
+rectangles and rounded clips, three bounded shadow layers, and text drawing.
+The output is still a single 128×64 XRGB8888 tile. Each damaged tile is painted
+from the desktop through visible windows bottom-to-top, then shell chrome and
+the cursor. Window movement and geometry changes redraw old and new bounds
+expanded by the maximum shadow extent. Client pixel messages accumulate a
+bounded batch of up to 64 IPC records and union their content damage before
+recomposition; client updates do not repaint an unchanged shadow. The idle
+event loop blocks on graphics and private IPC readiness. Fullscreen changes
+use a full-display damage pass. There is no framebuffer-sized allocation,
+GPU path, real-time blur, or measured FPS claim.
+
+Window corners use a 9-pixel 1× radius and antialiased coverage. Rounded hit
+testing matches the visible frame. The three traffic lights keep their close,
+minimize, and fullscreen actions; their group sits inward from the rounded
+resize corner so edge resizing stays reachable. Redraw composition starts
+from the desktop and walks the stack for every tile, which clears stale corner
+pixels and preserves correct overlap clipping.
+
+## Fonts and icons
+
+The checked-in font atlas is generated by `tools/gen_aero_font.py` from Noto
+Sans. It stores a fixed 16×20, 4-bit coverage cell for printable ASCII plus
+U+FFFD, and 96 fixed advances: 15,360 coverage bytes and 96 advance bytes.
+UTF-8 decoding is bounded; invalid sequences and unsupported code points draw
+the replacement glyph. Atlas memory is static and rendering does not allocate.
+There is no shaping engine, kerning, bidirectional layout, or general Unicode
+coverage yet.
+
+Noto Sans is distributed under the SIL Open Font License 1.1. The license and
+its conditions are included in [`userland/aero/fonts/OFL.txt`](../userland/aero/fonts/OFL.txt).
+The font name and copyright attribution must be retained when redistributing
+the font or derivatives; the repository stores the generated raster atlas,
+not the full TTF. The atlas generator needs Pillow and an OFL-licensed Noto
+Sans TTF supplied with `--font`.
+
+Dock and launcher icons use immutable, generated 24×24 straight-alpha
+`0xAARRGGBB` pixels. The three resources occupy 6,912 bytes and are bilinearly
+scaled with alpha preserved. Icon data is compiled into Aero; arbitrary file
+decoding is not present. The interface can add icons for native applications
+such as Orbit later without changing the pixel format.
+
+## Native C++ applications
+
+`scripts/Build-App.ps1` accepts either a C `.c` source or C++ `.cpp` source.
+Both target the existing `x86_64-unknown-none-elf` ABI, ELF64 ET_EXEC loader,
+syscall table, and userspace C ABI. For C++, the script uses Clang C++17 with
+freestanding/no-hosted-library flags, `-fno-exceptions`, `-fno-rtti`, disabled
+thread-safe local statics, and no aligned allocation. No Linux or Windows
+runtime library is linked. C interfaces such as `seyrix/syscall.h` retain
+`extern "C"` linkage when included from C++.
+
+`userland/crt/cpp_start.S` calls `__seyrix_cpp_start`, C++ `main`, and
+`__seyrix_cpp_finish` before the existing C `exit` syscall wrapper. The small
+userspace-only runtime walks the static init/fini arrays, records at most 32
+`__cxa_atexit` destructors, and provides `new`/`delete` over a fixed 16 KiB,
+16-byte-aligned first-fit heap with coalescing. Allocation exhaustion,
+invalid frees, and pure-virtual calls fail closed in that process. There is no
+standard library, exceptions, RTTI, threads, unbounded heap growth, or kernel
+C++ initialization. The built `aero-cpp-test` exercises global construction,
+inheritance, templates, stack RAII, heap deletion, the C syscall ABI, global
+destruction, and a normal application return.
+
+Native applications can opt into appearance reads with the private Aero IPC
+capability `AERO_CAP_APPEARANCE`. After registration, an app sends the fixed
+`AERO_MESSAGE_APPEARANCE_QUERY`; the compositor responds with the current mode
+and eight palette colors. The capability grants read access to these tokens
+only: it does not grant graphics ownership, shared memory, or authority to
+change the system appearance.
 
 ## Window movement, resizing, and focus
 
@@ -147,6 +218,7 @@ lengths before changing state.
 | `MOUSE` | compositor → app | Sends a hit-tested client-relative mouse event. |
 | `CLOSE_REQUEST` / `CLOSED` | app ↔ compositor | Supports both app-requested and compositor-requested orderly closure. |
 | `RESIZE` / `RESIZE_ACK` | compositor ↔ app | Negotiated client resize. Each 16-byte payload carries version, dimensions, window ID, and a serial. |
+| `APPEARANCE_QUERY` / `APPEARANCE` | app ↔ compositor | Capability-gated read of the current mode and palette colors; fixed 36-byte response. |
 
 `REGISTER` capability bit `AERO_CAP_RESIZE` (`0x00000001`) enables `RESIZE`.
 The app sends a matching `RESIZE_ACK` before sending pixels for the new
@@ -155,6 +227,11 @@ dimensions. The compositor validates the serial and exact requested geometry
 before switching the accepted client buffer size. Older clients with no
 resize capability still work; the compositor scales their fixed buffer during
 geometry changes.
+
+`AERO_CAP_APPEARANCE` (`0x00000002`) enables `APPEARANCE_QUERY`; a query
+before registration, without the capability, or with malformed fields is a
+protocol error. Existing C clients register only the resize capability and
+continue using their previous messages unchanged.
 
 Each client may create one compositor-assigned window. The protocol carries no
 application pointers. The compositor masks the unused high byte of each XRGB
@@ -177,11 +254,11 @@ IPC endpoints, handles, queued messages, and waiters are reclaimed.
 
 ## Build and verification
 
-Build the Aero image at the canonical ISO path and run Phase 9C acceptance:
+Build the Aero image at the canonical ISO path and run Phase 9D acceptance:
 
 ```powershell
 ./scripts/Build-Phase9A.ps1
-./tests/Phase9C.ps1
+./tests/Phase9D.ps1
 ```
 
 To launch Aero interactively in a visible QEMU SDL window, use the existing
@@ -196,19 +273,18 @@ xHCI controller, USB keyboard, and USB mouse used by the automated tests. At the
 Seyrix shell, enter `aerocomp` to start the desktop. If the ISO is missing, run
 `./scripts/Build-Phase9A.ps1` first.
 
-The acceptance runner executes deterministic shell and Phase 9B host tests,
-the Phase 8F graphics and wait regressions, the Phase 8G IPC regressions, and
-the actual compositor and native clients in BIOS QEMU at 64, 128, and 256 MiB
-plus UEFI at 128 MiB. QEMU uses one vCPU, q35/TCG, a virtual xHCI keyboard and
-mouse, and no physical disks. QMP drives the same graphics input path for
-deterministic interaction; screenshots receive pixel checks for the desktop,
-launcher, launched apps, running indicators, Dock restoration, dragging,
-resize, fullscreen, menus, crash cleanup, and close/relaunch. Evidence is
-recorded under `build/verification/phase9c-smoke/`; Phase 9B host regressions
-are under `build/verification/phase9b-regression/` and QEMU captures under
-`build/verification/phase9b-smoke/`.
+The runner executes Aero rendering, shell, window-management, and C++ ABI host
+checks plus Phase 9B/8F/8G regressions. It then boots the native C++ test,
+compositor, and C clients under BIOS QEMU at 64, 128, and 256 MiB and UEFI at
+128 MiB. QEMU uses one vCPU, q35/TCG, a virtual xHCI keyboard and mouse, and no
+physical disks. QMP exercises Light and Dark Mode, Dock/menu updates, app
+launch, window movement, resize, fullscreen, crash isolation, relaunch, and
+resource cleanup. Screenshot pixel assertions and serial/memory evidence are
+stored under `build/verification/phase9d/`; Phase 9B host regressions remain
+under `build/verification/phase9b-regression/`.
 
 Physical graphics and input hardware remain untested. The launcher intentionally
-uses an explicit two-app registry rather than filesystem discovery. The shell
-does not include Spaces, rounded corners, magnification, minimize animations,
-GPU acceleration, or hardware status APIs.
+uses an explicit two-app registry rather than filesystem discovery. Real-time
+blur, icon file loading, text shaping, user-selectable scale, Dock magnification,
+minimize animations, GPU acceleration, and hardware status APIs are not part of
+this phase.

@@ -1,13 +1,7 @@
 #include "core.h"
 #include <limits.h>
 #include <stddef.h>
-
-#define AERO_BACKGROUND 0x00151d29u
-#define AERO_FRAME_ACTIVE 0x0059a9eau
-#define AERO_FRAME_INACTIVE 0x0052606cu
-#define AERO_CLIENT_EMPTY 0x00212933u
-#define AERO_TITLE_ACTIVE 0x002e78b9u
-#define AERO_TITLE_INACTIVE 0x003b4853u
+#include "render.h"
 
 static void clear_bytes(void *memory,size_t length)
 {
@@ -15,11 +9,23 @@ static void clear_bytes(void *memory,size_t length)
     for(size_t i=0;i<length;++i) { bytes[i]=0; }
 }
 
-static uint32_t outer_width(const struct aero_window *window)
-{ return (uint32_t)window->width+AERO_FRAME_WIDTH; }
+static uint32_t outer_width(const struct aero_state *state,const struct aero_window *window)
+{ return (uint32_t)window->width+2u*aero_metrics_for(state->ui_scale)->window_frame_x; }
 
-static uint32_t outer_height(const struct aero_window *window)
-{ return (uint32_t)window->height+AERO_FRAME_HEIGHT; }
+static uint32_t frame_width(const struct aero_state *state)
+{ return 2u*aero_metrics_for(state->ui_scale)->window_frame_x; }
+
+static uint32_t frame_height(const struct aero_state *state)
+{
+    const struct aero_metrics *metrics=aero_metrics_for(state->ui_scale);
+    return metrics->window_title_height+metrics->window_frame_bottom;
+}
+
+static uint32_t outer_height(const struct aero_state *state,const struct aero_window *window)
+{
+    const struct aero_metrics *metrics=aero_metrics_for(state->ui_scale);
+    return (uint32_t)window->height+metrics->window_title_height+metrics->window_frame_bottom;
+}
 
 static int8_t top_visible_window(const struct aero_state *state)
 {
@@ -36,6 +42,7 @@ bool aero_state_init(struct aero_state *state,uint32_t width,uint32_t height)
        width>INT32_MAX || height>INT32_MAX) { return false; }
     clear_bytes(state,sizeof(*state));
     state->display_width=width; state->display_height=height;
+    state->appearance=AERO_APPEARANCE_LIGHT; state->ui_scale=aero_scale_for_display(width);
     state->stacking[0]=0; state->stacking[1]=1;
     state->focused=-1; state->pointer_slot=-1; state->last_minimized=-1;
     state->pointer_x=(int32_t)(width/2); state->pointer_y=(int32_t)(height/2);
@@ -44,8 +51,16 @@ bool aero_state_init(struct aero_state *state,uint32_t width,uint32_t height)
 
 bool aero_set_work_area(struct aero_state *state,uint16_t top,uint16_t bottom)
 {
-    if(!state || (uint32_t)top+bottom+AERO_FRAME_HEIGHT+AERO_RESIZE_HEIGHT_MIN>state->display_height) { return false; }
+    if(!state || (uint32_t)top+bottom+aero_metrics_for(state->ui_scale)->window_title_height+
+       aero_metrics_for(state->ui_scale)->window_frame_bottom+AERO_RESIZE_HEIGHT_MIN>state->display_height) { return false; }
     state->work_top=top; state->work_bottom=bottom;
+    return true;
+}
+
+bool aero_set_appearance(struct aero_state *state,uint8_t appearance)
+{
+    if(!state || appearance>AERO_APPEARANCE_DARK) { return false; }
+    state->appearance=appearance;
     return true;
 }
 
@@ -53,7 +68,8 @@ bool aero_create_window(struct aero_state *state,unsigned int slot,uint32_t id,u
 {
     if(!state || slot>=AERO_APP_COUNT || !id || width<8 || width>AERO_CLIENT_WIDTH_MAX ||
        !height || height>AERO_CLIENT_HEIGHT_MAX || state->windows[slot].created) { return false; }
-    uint32_t ow=(uint32_t)width+AERO_FRAME_WIDTH,oh=(uint32_t)height+AERO_FRAME_HEIGHT;
+    uint32_t ow=(uint32_t)width+frame_width(state);
+    uint32_t oh=(uint32_t)height+frame_height(state);
     if(ow>state->display_width || oh>state->display_height-state->work_top-state->work_bottom) { return false; }
     int32_t x=slot ? 220 : 40,y=slot ? 120 : 40;
     if((uint64_t)x+ow>state->display_width) { x=(int32_t)(state->display_width-ow); }
@@ -67,7 +83,8 @@ bool aero_create_window(struct aero_state *state,unsigned int slot,uint32_t id,u
     window->id=id; window->width=width; window->height=height;
     window->pixel_width=width; window->pixel_height=height;
     window->x=x; window->y=y; window->created=true;
-    for(uint32_t i=0;i<(uint32_t)width*height;++i) { window->pixels[i]=AERO_CLIENT_EMPTY; }
+    uint32_t empty=aero_palette_for(state->appearance)->secondary&0x00ffffffu;
+    for(uint32_t i=0;i<(uint32_t)width*height;++i) { window->pixels[i]=empty; }
     return true;
 }
 
@@ -150,8 +167,19 @@ bool aero_window_bounds(const struct aero_state *state,unsigned int slot,struct 
         *bounds=(struct aero_rect){0,state->work_top,state->display_width,
             state->display_height-state->work_top-state->work_bottom};
     } else {
-        *bounds=(struct aero_rect){window->x,window->y,outer_width(window),outer_height(window)};
+        *bounds=(struct aero_rect){window->x,window->y,outer_width(state,window),outer_height(state,window)};
     }
+    return true;
+}
+
+bool aero_window_damage_bounds(const struct aero_state *state,unsigned int slot,struct aero_rect *bounds)
+{
+    if(!aero_window_bounds(state,slot,bounds)) { return false; }
+    uint32_t extent=aero_metrics_for(state->ui_scale)->shadow_extent;
+    if(bounds->x<INT32_MIN+(int32_t)extent || bounds->y<INT32_MIN+(int32_t)extent ||
+       bounds->width>UINT32_MAX-2u*extent || bounds->height>UINT32_MAX-2u*extent) { return false; }
+    bounds->x-=(int32_t)extent; bounds->y-=(int32_t)extent;
+    bounds->width+=2u*extent; bounds->height+=2u*extent;
     return true;
 }
 
@@ -162,8 +190,8 @@ int aero_hit_test(const struct aero_state *state,int32_t x,int32_t y)
         unsigned int slot=state->stacking[i];
         struct aero_rect bounds;
         if(!aero_window_bounds(state,slot,&bounds)) { continue; }
-        int64_t dx=(int64_t)x-bounds.x,dy=(int64_t)y-bounds.y;
-        if(dx>=0 && dy>=0 && (uint64_t)dx<bounds.width && (uint64_t)dy<bounds.height) { return (int)slot; }
+        uint32_t radius=aero_metrics_for(state->ui_scale)->window_radius;
+        if(aero_round_rect_contains(bounds.x,bounds.y,bounds.width,bounds.height,radius,x,y)) { return (int)slot; }
     }
     return -1;
 }
@@ -234,25 +262,29 @@ bool aero_toggle_fullscreen(struct aero_state *state,unsigned int slot)
 static int control_hit(const struct aero_state *state,const struct aero_window *window,int32_t x,int32_t y)
 {
     struct aero_rect bounds;
+    const struct aero_metrics *metrics=aero_metrics_for(state->ui_scale);
     unsigned int slot=state->pointer_slot<0 ? 0u : (unsigned int)state->pointer_slot;
-    if(!aero_window_bounds(state,slot,&bounds) || y<bounds.y+5 || y>=bounds.y+5+(int32_t)AERO_CONTROL_SIZE) { return -1; }
-    int32_t start=bounds.x+(int32_t)bounds.width-(int32_t)(3u*AERO_CONTROL_SIZE+2u*AERO_CONTROL_GAP)-4;
+    if(!aero_window_bounds(state,slot,&bounds) || y<bounds.y+(int32_t)metrics->control_top ||
+       y>=bounds.y+(int32_t)metrics->control_top+(int32_t)metrics->control_size) { return -1; }
+    int32_t margin=(int32_t)metrics->window_radius+2*(int32_t)metrics->scale;
+    int32_t start=bounds.x+(int32_t)bounds.width-
+        (int32_t)(2u*metrics->control_step+metrics->control_size)-margin;
     for(int control=0;control<3;++control) {
-        int32_t left=start+control*(int32_t)(AERO_CONTROL_SIZE+AERO_CONTROL_GAP);
-        if(x>=left && x<left+(int32_t)AERO_CONTROL_SIZE) { return control; }
+        int32_t left=start+control*(int32_t)metrics->control_step;
+        if(x>=left && x<left+(int32_t)metrics->control_size) { return control; }
     }
     (void)window;
     return -1;
 }
 
-static uint8_t resize_edges(const struct aero_rect *bounds,int32_t x,int32_t y)
+static uint8_t resize_edges(const struct aero_rect *bounds,int32_t x,int32_t y,uint32_t edge)
 {
     uint8_t edges=0;
     int64_t right=(int64_t)bounds->x+bounds->width,bottom=(int64_t)bounds->y+bounds->height;
-    if((int64_t)x-bounds->x<(int64_t)AERO_RESIZE_EDGE) { edges|=AERO_RESIZE_LEFT; }
-    else if(right-1-x<(int64_t)AERO_RESIZE_EDGE) { edges|=AERO_RESIZE_RIGHT; }
-    if((int64_t)y-bounds->y<(int64_t)AERO_RESIZE_EDGE) { edges|=AERO_RESIZE_TOP; }
-    else if(bottom-1-y<(int64_t)AERO_RESIZE_EDGE) { edges|=AERO_RESIZE_BOTTOM; }
+    if((int64_t)x-bounds->x<(int64_t)edge) { edges|=AERO_RESIZE_LEFT; }
+    else if(right-1-x<(int64_t)edge) { edges|=AERO_RESIZE_RIGHT; }
+    if((int64_t)y-bounds->y<(int64_t)edge) { edges|=AERO_RESIZE_TOP; }
+    else if(bottom-1-y<(int64_t)edge) { edges|=AERO_RESIZE_BOTTOM; }
     return edges;
 }
 
@@ -266,6 +298,7 @@ int aero_pointer_press(struct aero_state *state,int32_t x,int32_t y)
     state->pointer_slot=(int8_t)slot;
     if(slot<0) { return AERO_ACTION_NONE; }
     struct aero_window *window=&state->windows[(unsigned int)slot];
+    const struct aero_metrics *metrics=aero_metrics_for(state->ui_scale);
     (void)aero_focus_window(state,(unsigned int)slot);
     int control=control_hit(state,window,x,y);
     if(control==0) { return AERO_ACTION_CLOSE; }
@@ -274,14 +307,14 @@ int aero_pointer_press(struct aero_state *state,int32_t x,int32_t y)
     if(window->fullscreen) { return AERO_ACTION_NONE; }
     struct aero_rect bounds;
     if(!aero_window_bounds(state,(unsigned int)slot,&bounds)) { return AERO_ACTION_NONE; }
-    uint8_t edges=resize_edges(&bounds,x,y);
+    uint8_t edges=resize_edges(&bounds,x,y,AERO_RESIZE_EDGE*metrics->scale);
     if(edges) {
         state->pointer_mode=AERO_POINTER_RESIZE;
         state->resize_edges=edges;
         state->gesture_x=x; state->gesture_y=y;
         state->gesture_window_x=window->x; state->gesture_window_y=window->y;
         state->gesture_width=window->width; state->gesture_height=window->height;
-    } else if(y>=bounds.y && (int64_t)y<(int64_t)bounds.y+AERO_FRAME_TOP) {
+    } else if(y>=bounds.y && (int64_t)y<(int64_t)bounds.y+metrics->window_title_height) {
         state->pointer_mode=AERO_POINTER_MOVE;
         state->grab_offset_x=x-window->x; state->grab_offset_y=y-window->y;
     }
@@ -306,16 +339,18 @@ bool aero_pointer_move(struct aero_state *state,int32_t x,int32_t y,uint32_t but
     if(!window->created || window->minimized || window->fullscreen) { return false; }
     int32_t old_x=window->x,old_y=window->y;
     uint16_t old_width=window->width,old_height=window->height;
+    const struct aero_metrics *metrics=aero_metrics_for(state->ui_scale);
+    uint32_t visible_min=AERO_TITLE_VISIBLE_MIN*metrics->scale;
     if(state->pointer_mode==AERO_POINTER_MOVE) {
-        int64_t max_x=(int64_t)state->display_width-AERO_TITLE_VISIBLE_MIN;
-        int64_t min_x=(int64_t)AERO_TITLE_VISIBLE_MIN-outer_width(window);
-        int64_t max_y=(int64_t)state->display_height-state->work_bottom-AERO_FRAME_TOP;
+        int64_t max_x=(int64_t)state->display_width-visible_min;
+        int64_t min_x=(int64_t)visible_min-outer_width(state,window);
+        int64_t max_y=(int64_t)state->display_height-state->work_bottom-metrics->window_title_height;
         window->x=(int32_t)clamp_i64((int64_t)x-state->grab_offset_x,min_x,max_x);
         window->y=(int32_t)clamp_i64((int64_t)y-state->grab_offset_y,state->work_top,max_y);
     } else if(state->pointer_mode==AERO_POINTER_RESIZE) {
         int64_t dx=(int64_t)x-state->gesture_x,dy=(int64_t)y-state->gesture_y;
-        int64_t max_width=(int64_t)state->display_width-AERO_FRAME_WIDTH;
-        int64_t max_height=(int64_t)state->display_height-state->work_top-state->work_bottom-AERO_FRAME_HEIGHT;
+        int64_t max_width=(int64_t)state->display_width-frame_width(state);
+        int64_t max_height=(int64_t)state->display_height-state->work_top-state->work_bottom-frame_height(state);
         if(max_width>AERO_CLIENT_WIDTH_MAX) { max_width=AERO_CLIENT_WIDTH_MAX; }
         if(max_height>AERO_CLIENT_HEIGHT_MAX) { max_height=AERO_CLIENT_HEIGHT_MAX; }
         if(max_width<AERO_RESIZE_WIDTH_MIN) { max_width=AERO_RESIZE_WIDTH_MIN; }
@@ -331,8 +366,8 @@ bool aero_pointer_move(struct aero_state *state,int32_t x,int32_t y,uint32_t but
             (int64_t)state->gesture_window_x+state->gesture_width-width : state->gesture_window_x;
         int64_t next_y=state->resize_edges&AERO_RESIZE_TOP ?
             (int64_t)state->gesture_window_y+state->gesture_height-height : state->gesture_window_y;
-        int64_t max_x=(int64_t)state->display_width-width-AERO_FRAME_WIDTH;
-        int64_t max_y=(int64_t)state->display_height-state->work_bottom-height-AERO_FRAME_HEIGHT;
+        int64_t max_x=(int64_t)state->display_width-width-frame_width(state);
+        int64_t max_y=(int64_t)state->display_height-state->work_bottom-height-frame_height(state);
         if(max_x<0) { max_x=0; } if(max_y<0) { max_y=0; }
         window->x=(int32_t)clamp_i64(next_x,0,max_x);
         window->y=(int32_t)clamp_i64(next_y,state->work_top,max_y);
@@ -395,84 +430,64 @@ bool aero_apply_resize_ack(struct aero_state *state,unsigned int slot,const stru
     window->pixel_width=ack.width; window->pixel_height=ack.height;
     window->resize_pending=false; window->resize_width=0; window->resize_height=0;
     uint32_t total=(uint32_t)ack.width*ack.height;
-    for(uint32_t i=0;i<total;++i) { window->pixels[i]=AERO_CLIENT_EMPTY; }
+    uint32_t empty=aero_palette_for(state->appearance)->secondary&0x00ffffffu;
+    for(uint32_t i=0;i<total;++i) { window->pixels[i]=empty; }
     return true;
-}
-
-static void tile_pixel(uint32_t *pixels,uint32_t width,uint32_t height,int32_t tile_x,int32_t tile_y,
-                       int32_t x,int32_t y,uint32_t color)
-{
-    int64_t dx=(int64_t)x-tile_x,dy=(int64_t)y-tile_y;
-    if(dx>=0 && dy>=0 && (uint64_t)dx<width && (uint64_t)dy<height) {
-        pixels[(uint64_t)dy*width+(uint64_t)dx]=color;
-    }
-}
-
-static void tile_rect(uint32_t *pixels,uint32_t width,uint32_t height,int32_t tile_x,int32_t tile_y,
-                      int32_t x,int32_t y,uint32_t rect_width,uint32_t rect_height,uint32_t color)
-{
-    int64_t left=x<tile_x ? tile_x : x,top=y<tile_y ? tile_y : y;
-    int64_t right=(int64_t)x+rect_width,bottom=(int64_t)y+rect_height;
-    int64_t tile_right=(int64_t)tile_x+width,tile_bottom=(int64_t)tile_y+height;
-    if(right>tile_right) { right=tile_right; } if(bottom>tile_bottom) { bottom=tile_bottom; }
-    for(int64_t row=top;row<bottom;++row) {
-        for(int64_t column=left;column<right;++column) {
-            pixels[(uint64_t)(row-tile_y)*width+(uint64_t)(column-tile_x)]=color;
-        }
-    }
-}
-
-static void glyph(uint32_t *pixels,uint32_t width,uint32_t height,int32_t tx,int32_t ty,
-                  int32_t x,int32_t y,char c,uint32_t color)
-{
-    static const uint8_t rows[8][5]={
-        {2,5,7,5,5},{7,4,6,4,7},{7,5,5,5,7},{6,5,6,5,5},
-        {5,7,7,7,5},{7,2,2,2,2},{5,5,5,7,5},{2,6,2,2,7}
-    };
-    const char letters[8]={'A','E','O','R','N','T','W','1'};
-    for(unsigned int i=0;i<8;++i) {
-        if(letters[i]!=c) { continue; }
-        for(unsigned int row=0;row<5;++row) {
-            for(unsigned int column=0;column<3;++column) {
-                if(rows[i][row]&(1u<<(2-column))) {
-                    tile_pixel(pixels,width,height,tx,ty,x+(int32_t)column,y+(int32_t)row,color);
-                }
-            }
-        }
-    }
-}
-
-static void title(uint32_t *pixels,uint32_t width,uint32_t height,int32_t tx,int32_t ty,
-                  int32_t x,int32_t y,unsigned int slot,uint32_t color)
-{
-    const char *text=slot ? "AERO TWO" : "AERO ONE";
-    for(unsigned int i=0;text[i];++i) { glyph(pixels,width,height,tx,ty,x+(int32_t)(i*4),y,text[i],color); }
 }
 
 static void draw_window(const struct aero_state *state,unsigned int slot,int32_t tx,int32_t ty,
                         uint32_t width,uint32_t height,uint32_t *pixels)
 {
     const struct aero_window *window=&state->windows[slot];
+    const struct aero_metrics *metrics=aero_metrics_for(state->ui_scale);
+    const struct aero_palette *palette=aero_palette_for(state->appearance);
     struct aero_rect bounds;
     if(!aero_window_bounds(state,slot,&bounds)) { return; }
     bool active=state->focused==(int8_t)slot;
-    uint32_t border=active ? AERO_FRAME_ACTIVE : AERO_FRAME_INACTIVE;
-    tile_rect(pixels,width,height,tx,ty,bounds.x,bounds.y,bounds.width,bounds.height,border);
-    tile_rect(pixels,width,height,tx,ty,bounds.x+1,bounds.y+1,bounds.width-2,bounds.height-2,AERO_CLIENT_EMPTY);
-    tile_rect(pixels,width,height,tx,ty,bounds.x+1,bounds.y+1,bounds.width-2,AERO_FRAME_TOP-2,
-              active ? AERO_TITLE_ACTIVE : AERO_TITLE_INACTIVE);
-    title(pixels,width,height,tx,ty,bounds.x+5,bounds.y+5,slot,0x00ffffffu);
-    int32_t controls_x=bounds.x+(int32_t)bounds.width-(int32_t)(3u*AERO_CONTROL_SIZE+2u*AERO_CONTROL_GAP)-4;
-    const uint32_t controls[3]={0x00e45c57u,0x00f2c14eu,0x0067c587u};
+    struct aero_canvas canvas;
+    if(!aero_canvas_init(&canvas,pixels,width,height,width,tx,ty)) { return; }
+    uint32_t radius=metrics->window_radius;
+    uint32_t border=active ? palette->accent : palette->border;
+    aero_draw_shadow(&canvas,bounds.x,bounds.y,bounds.width,bounds.height,radius,palette->shadow);
+    if(!aero_canvas_push_clip(&canvas,bounds.x,bounds.y,bounds.width,bounds.height,radius,true)) { return; }
+    aero_fill_round_rect(&canvas,bounds.x,bounds.y,bounds.width,bounds.height,radius,border);
+    if(bounds.width>2u && bounds.height>2u) {
+        aero_fill_round_rect(&canvas,bounds.x+1,bounds.y+1,bounds.width-2u,bounds.height-2u,
+            radius>1u ? radius-1u : 0u,palette->window);
+        if(metrics->window_title_height>2u) {
+            aero_fill_round_rect_corners(&canvas,bounds.x+1,bounds.y+1,bounds.width-2u,
+                metrics->window_title_height,radius>1u ? radius-1u : 0u,
+                AERO_ROUND_TOP_LEFT|AERO_ROUND_TOP_RIGHT,active ? palette->title_active : palette->title_inactive);
+            aero_fill_rect(&canvas,bounds.x+1,bounds.y+(int32_t)metrics->window_title_height,
+                bounds.width-2u,1u,palette->border);
+        }
+    }
+    const char *name=slot ? "AERO 2" : "AERO 1";
+    int32_t title_y=bounds.y+((int32_t)metrics->window_title_height-
+        (int32_t)(AERO_FONT_CELL_HEIGHT*metrics->scale))/2;
+    (void)aero_draw_text(&canvas,bounds.x+(int32_t)(8u*metrics->scale),title_y,name,
+        palette->text,metrics->scale);
+    int32_t control_step=metrics->control_step;
+    int32_t control_margin=(int32_t)metrics->window_radius+2*(int32_t)metrics->scale;
+    int32_t controls_x=bounds.x+(int32_t)bounds.width-
+        (2*control_step+(int32_t)metrics->control_size)-control_margin;
+    const uint32_t controls[3]={0xfff15c57u,0xffffbd2eu,0xff28c840u};
     for(unsigned int i=0;i<3;++i) {
-        tile_rect(pixels,width,height,tx,ty,controls_x+(int32_t)(i*(AERO_CONTROL_SIZE+AERO_CONTROL_GAP)),
-                  bounds.y+5,AERO_CONTROL_SIZE,AERO_CONTROL_SIZE,controls[i]);
+        int32_t x=controls_x+(int32_t)i*control_step;
+        int32_t y=bounds.y+(int32_t)metrics->control_top;
+        aero_fill_round_rect(&canvas,x,y,metrics->control_size,metrics->control_size,
+            metrics->control_size/2u,controls[i]);
+        aero_fill_round_rect(&canvas,x+2*(int32_t)metrics->scale,y+2*(int32_t)metrics->scale,
+            metrics->control_size/3u,metrics->control_size/3u,metrics->control_size/6u,0x30ffffffu);
     }
 
-    uint32_t destination_width=bounds.width-AERO_FRAME_WIDTH;
-    uint32_t destination_height=bounds.height-AERO_FRAME_HEIGHT;
-    if(!destination_width || !destination_height || !window->pixel_width || !window->pixel_height) { return; }
-    int64_t client_x=(int64_t)bounds.x+AERO_FRAME_X,client_y=(int64_t)bounds.y+AERO_FRAME_TOP;
+    uint32_t destination_width=bounds.width-frame_width(state);
+    uint32_t destination_height=bounds.height-frame_height(state);
+    if(!destination_width || !destination_height || !window->pixel_width || !window->pixel_height) {
+        aero_canvas_pop_clip(&canvas); return;
+    }
+    int64_t client_x=(int64_t)bounds.x+metrics->window_frame_x;
+    int64_t client_y=(int64_t)bounds.y+metrics->window_title_height;
     int64_t left=client_x>tx ? client_x : tx,top=client_y>ty ? client_y : ty;
     int64_t right=client_x+destination_width,bottom=client_y+destination_height;
     if(right>(int64_t)tx+width) { right=(int64_t)tx+width; }
@@ -483,22 +498,25 @@ static void draw_window(const struct aero_state *state,unsigned int slot,int32_t
         for(int64_t column=left;column<right;++column) {
             uint64_t dx=(uint64_t)(column-client_x);
             uint32_t source_x=(uint32_t)(dx*window->pixel_width/destination_width);
-            uint64_t destination=(uint64_t)(row-ty)*width+(uint64_t)(column-tx);
-            pixels[destination]=window->pixels[(uint64_t)source_y*window->pixel_width+source_x];
+            uint32_t source=window->pixels[(uint64_t)source_y*window->pixel_width+source_x]&0x00ffffffu;
+            aero_put_pixel(&canvas,(int32_t)column,(int32_t)row,0xff000000u|source);
         }
     }
+    aero_canvas_pop_clip(&canvas);
 }
 
 static void draw_cursor(const struct aero_state *state,int32_t tx,int32_t ty,
                         uint32_t width,uint32_t height,uint32_t *pixels)
 {
     if(!state->pointer_visible) { return; }
+    struct aero_canvas canvas;
+    if(!aero_canvas_init(&canvas,pixels,width,height,width,tx,ty)) { return; }
     for(unsigned int row=0;row<11;++row) {
         unsigned int span=row<7 ? row/2+1 : 4;
         for(unsigned int column=0;column<span;++column) {
             int32_t x=state->pointer_x+(int32_t)column,y=state->pointer_y+(int32_t)row;
             bool edge=column==0 || column+1==span || row==0 || (row>=7 && column==3);
-            tile_pixel(pixels,width,height,tx,ty,x,y,edge ? 0x000b1018u : 0x00f5f7f8u);
+            aero_put_pixel(&canvas,x,y,edge ? 0xff0b1018u : 0xfff5f7f8u);
         }
     }
 }
@@ -514,8 +532,10 @@ void aero_compose_cursor_tile(const struct aero_state *state,int32_t x,int32_t y
 void aero_compose_tile(const struct aero_state *state,int32_t x,int32_t y,uint32_t width,uint32_t height,uint32_t *pixels)
 {
     if(!pixels || width>AERO_TILE_WIDTH || height>AERO_TILE_HEIGHT) { return; }
-    uint64_t count=(uint64_t)width*height;
-    for(uint64_t i=0;i<count;++i) { pixels[i]=AERO_BACKGROUND; }
+    struct aero_canvas canvas;
+    if(!aero_canvas_init(&canvas,pixels,width,height,width,x,y)) { return; }
+    const struct aero_palette *palette=aero_palette_for(state ? state->appearance : AERO_APPEARANCE_LIGHT);
+    aero_fill_rect(&canvas,x,y,width,height,palette->desktop);
     if(!state) { return; }
     for(unsigned int i=0;i<AERO_APP_COUNT;++i) { draw_window(state,state->stacking[i],x,y,width,height,pixels); }
     draw_cursor(state,x,y,width,height,pixels);

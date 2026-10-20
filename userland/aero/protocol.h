@@ -19,9 +19,12 @@
 #define AERO_MESSAGE_CLOSED 0xA90Bu
 #define AERO_MESSAGE_RESIZE 0xA90Cu
 #define AERO_MESSAGE_RESIZE_ACK 0xA90Du
+#define AERO_MESSAGE_APPEARANCE_QUERY 0xA90Eu
+#define AERO_MESSAGE_APPEARANCE 0xA90Fu
 
 #define AERO_CAP_RESIZE 0x00000001u
-#define AERO_CAPABILITIES_SUPPORTED AERO_CAP_RESIZE
+#define AERO_CAP_APPEARANCE 0x00000002u
+#define AERO_CAPABILITIES_SUPPORTED (AERO_CAP_RESIZE|AERO_CAP_APPEARANCE)
 #define AERO_CLIENT_WIDTH_MAX 640u
 #define AERO_CLIENT_HEIGHT_MAX 360u
 #define AERO_RESIZE_WIDTH_MIN 96u
@@ -44,6 +47,12 @@ struct aero_focus { uint16_t version, focused; uint32_t window_id; };
 struct aero_key { uint16_t version, pressed; uint32_t window_id, usage; };
 struct aero_mouse { uint16_t version, type; uint32_t window_id; int16_t x, y; uint32_t buttons, code, value; };
 struct aero_close { uint16_t version, reserved; uint32_t window_id; };
+struct aero_appearance_query { uint16_t version,reserved; };
+struct aero_appearance_update {
+    uint16_t version;
+    uint8_t mode,reserved;
+    uint32_t desktop,menu,window,secondary,text,muted,accent,border;
+};
 
 _Static_assert(sizeof(struct aero_register)==8, "Aero registration ABI");
 _Static_assert(sizeof(struct aero_registered)==8, "Aero registration response ABI");
@@ -56,5 +65,7 @@ _Static_assert(sizeof(struct aero_focus)==8, "Aero focus ABI");
 _Static_assert(sizeof(struct aero_key)==12, "Aero keyboard ABI");
 _Static_assert(sizeof(struct aero_mouse)==24, "Aero mouse ABI");
 _Static_assert(sizeof(struct aero_close)==8, "Aero close ABI");
+_Static_assert(sizeof(struct aero_appearance_query)==4, "Aero appearance query ABI");
+_Static_assert(sizeof(struct aero_appearance_update)==36, "Aero appearance update ABI");
 
 #endif

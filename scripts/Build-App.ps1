@@ -2,18 +2,24 @@ param([Parameter(Mandatory=$true)][string]$Source, [string]$Output='')
 . "$PSScriptRoot/Common.ps1"
 $sourcePath = (Resolve-Path -LiteralPath $Source).Path
 if (!$Output) { $Output = Join-Path $script:Build 'nativehello.elf' }
+$isCpp = [IO.Path]::GetExtension($sourcePath).Equals('.cpp',[StringComparison]::OrdinalIgnoreCase)
+if ([IO.Path]::GetExtension($sourcePath) -notin @('.c','.cpp')) { throw 'Native applications must use a .c or .cpp source file.' }
 $outputPath = [IO.Path]::GetFullPath($Output)
 New-Item -ItemType Directory -Force (Split-Path $outputPath) | Out-Null
 $tools = Get-KernelTools
 $temporary = Join-Path $script:Build ('.app-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory $temporary | Out-Null
 $flags = @('--target=x86_64-unknown-none-elf','-ffreestanding','-fno-builtin','-fno-stack-protector','-fno-pic','-fno-pie','-mno-red-zone','-mgeneral-regs-only','-mcmodel=small','-fno-unwind-tables','-fno-asynchronous-unwind-tables','-O2','-I',"$script:Root/userland/libc/include",'-I',"$script:Root/userland/include",'-I',"$script:Root/kernel/include")
+$cppFlags = $flags + @('-x','c++','-std=c++17','-Wall','-Wextra','-Werror','-Wpedantic','-fno-exceptions','-fno-rtti','-fno-threadsafe-statics','-fno-aligned-new','-nostdinc++')
 try {
     $objects = @(); $index = 0
-    foreach ($inputPath in @("$script:Root/userland/crt/start.S","$script:Root/userland/lib/syscall.S","$script:Root/userland/libc/string.c","$script:Root/userland/libc/syscalls.c","$script:Root/userland/libc/stdio.c",$sourcePath)) {
+    $startup = if ($isCpp) { "$script:Root/userland/crt/cpp_start.S" } else { "$script:Root/userland/crt/start.S" }
+    $inputs = @($startup,"$script:Root/userland/lib/syscall.S","$script:Root/userland/libc/string.c","$script:Root/userland/libc/syscalls.c","$script:Root/userland/libc/stdio.c",$sourcePath)
+    if ($isCpp) { $inputs += "$script:Root/userland/libc/cpp_runtime.cpp" }
+    foreach ($inputPath in $inputs) {
         $object = Join-Path $temporary "$index.o"; ++$index
-        $arguments = $flags
-        if ($inputPath.EndsWith('.c')) { $arguments += @('-std=c17','-Wall','-Wextra','-Werror','-Wpedantic') }
+        $arguments = if ($inputPath.EndsWith('.cpp',[StringComparison]::OrdinalIgnoreCase)) { $cppFlags } else { $flags }
+        if ($inputPath.EndsWith('.c',[StringComparison]::OrdinalIgnoreCase)) { $arguments += @('-std=c17','-Wall','-Wextra','-Werror','-Wpedantic') }
         Invoke-Tool $tools.Clang ($arguments + @('-c',$inputPath,'-o',$object))
         $objects += $object
     }
@@ -21,7 +27,8 @@ try {
     Invoke-Tool $tools.Lld (@('-m','elf_x86_64','-static','--no-undefined','--fatal-warnings','-z','max-page-size=0x1000','-z','noexecstack','-T',"$script:Root/userland/linker.ld",'-o',$linked) + $objects)
     & "$PSScriptRoot/Validate-App.ps1" -Path $linked
     Copy-Item -LiteralPath $linked -Destination $outputPath -Force
-    Write-Host "Built independent native application: $outputPath"
+    $language = if ($isCpp) { 'C++' } else { 'C' }
+    Write-Host "Built freestanding native $language application: $outputPath"
 } finally {
     # This directory is generated beneath the fixed build workspace.
     $resolved = [IO.Path]::GetFullPath($temporary)

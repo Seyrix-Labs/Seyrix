@@ -1,5 +1,9 @@
+#include "../userland/aero/appearance.c"
+#include "../userland/aero/render.c"
+#include "../userland/aero/icons.c"
 #include "../userland/aero/core.c"
 #include "../userland/aero/shell.c"
+#include "../userland/aero/render.h"
 #include <stddef.h>
 
 void *memcpy(void *out,const void *in,size_t size)
@@ -81,6 +85,10 @@ int aero_shell_host_menu_run(void)
     (void)aero_shell_click(&shell,&desktop,20,10);
     request=aero_shell_click(&shell,&desktop,600,300);
     CHECK(request.consumed && shell.menu_open==AERO_MENU_NONE);
+    (void)aero_shell_click(&shell,&desktop,20,10);
+    request=aero_shell_click(&shell,&desktop,30,110);
+    CHECK(request.consumed && request.kind==AERO_SHELL_REQUEST_APPEARANCE);
+    CHECK(shell.menu_open==AERO_MENU_NONE);
     return 0;
 }
 
@@ -132,19 +140,102 @@ int aero_shell_host_render_run(void)
     aero_compose_tile(&desktop,512,704,AERO_TILE_WIDTH,AERO_TILE_HEIGHT,tile+1);
     aero_shell_compose_tile(&shell,&desktop,512,704,AERO_TILE_WIDTH,AERO_TILE_HEIGHT,tile+1);
     CHECK(tile[0]==0xdeadbeefu && tile[AERO_TILE_WIDTH*AERO_TILE_HEIGHT+1]==0xdeadbeefu);
-    CHECK(tile[1+38*AERO_TILE_WIDTH+52]==SHELL_EDGE);
+    CHECK(tile[1+38*AERO_TILE_WIDTH+52]!=aero_palette_for(AERO_APPEARANCE_LIGHT)->desktop);
     aero_compose_tile(&desktop,512,768,AERO_TILE_WIDTH,AERO_TILE_HEIGHT,tile+1);
     aero_shell_compose_tile(&shell,&desktop,512,768,AERO_TILE_WIDTH,AERO_TILE_HEIGHT,tile+1);
-    CHECK(tile[1+21*AERO_TILE_WIDTH+124]==SHELL_TEXT);
+    CHECK(tile[1+21*AERO_TILE_WIDTH+124]!=aero_palette_for(AERO_APPEARANCE_LIGHT)->desktop);
     shell.menu_open=AERO_MENU_SYSTEM;
     aero_compose_tile(&desktop,0,0,AERO_TILE_WIDTH,AERO_TILE_HEIGHT,tile+1);
     aero_shell_compose_tile(&shell,&desktop,0,0,AERO_TILE_WIDTH,AERO_TILE_HEIGHT,tile+1);
-    CHECK(tile[1]==SHELL_BAR || tile[1]==SHELL_HOVER);
-    CHECK(tile[1+24*AERO_TILE_WIDTH+2]==SHELL_EDGE);
+    CHECK(tile[1]==aero_blend_pixel(aero_palette_for(AERO_APPEARANCE_LIGHT)->desktop,
+                                    aero_palette_for(AERO_APPEARANCE_LIGHT)->menu));
+    CHECK(tile[1+24*AERO_TILE_WIDTH+2]!=aero_palette_for(AERO_APPEARANCE_LIGHT)->desktop);
     shell.menu_open=0; shell.launcher_open=true;
     aero_compose_tile(&desktop,384,256,AERO_TILE_WIDTH,AERO_TILE_HEIGHT,tile+1);
     aero_shell_compose_tile(&shell,&desktop,384,256,AERO_TILE_WIDTH,AERO_TILE_HEIGHT,tile+1);
-    CHECK(tile[1+49*AERO_TILE_WIDTH+76]==SHELL_EDGE);
+    CHECK(tile[1+49*AERO_TILE_WIDTH+76]!=aero_palette_for(AERO_APPEARANCE_LIGHT)->desktop);
     CHECK(tile[0]==0xdeadbeefu && tile[AERO_TILE_WIDTH*AERO_TILE_HEIGHT+1]==0xdeadbeefu);
+    return 0;
+}
+
+#if defined(_WIN32)
+__declspec(dllexport)
+#endif
+int aero_shell_host_renderer_run(void)
+{
+    uint32_t pixels[32u*32u];
+    struct aero_canvas canvas;
+    for(unsigned int i=0;i<32u*32u;++i) { pixels[i]=0xff102030u; }
+    CHECK(aero_blend_pixel(0xff000000u,0x80ffffffu)==0x00808080u);
+    CHECK(aero_canvas_init(&canvas,pixels,32,32,32,0,0));
+    CHECK(aero_canvas_push_clip(&canvas,2,2,16,16,6,true));
+    aero_fill_rect(&canvas,0,0,32,32,0xffff0000u);
+    aero_canvas_pop_clip(&canvas);
+    CHECK(pixels[2u*32u+2u]==0xff102030u);
+    CHECK(pixels[9u*32u+9u]==0x00ff0000u);
+
+    for(unsigned int i=0;i<32u*32u;++i) { pixels[i]=0xfff0f2f5u; }
+    aero_draw_shadow(&canvas,10,10,10,10,3,0xff000000u);
+    CHECK(pixels[3u*32u+3u]==0xfff0f2f5u);
+    CHECK(pixels[10u*32u+7u]!=0xfff0f2f5u);
+
+    for(unsigned int i=0;i<32u*32u;++i) { pixels[i]=0xff000000u; }
+    CHECK(aero_canvas_init(&canvas,pixels,32,32,32,0,0));
+    (void)aero_draw_text(&canvas,2,4,"A",0xffffffffu,1);
+    unsigned int antialiased=0;
+    for(unsigned int i=0;i<32u*32u;++i) {
+        uint32_t pixel=pixels[i]&255u;
+        if(pixel && pixel<255u) { ++antialiased; }
+    }
+    CHECK(antialiased>0);
+
+    uint32_t replacement[32u*32u],missing[32u*32u];
+    for(unsigned int i=0;i<32u*32u;++i) { replacement[i]=missing[i]=0xff000000u; }
+    CHECK(aero_canvas_init(&canvas,replacement,32,32,32,0,0));
+    (void)aero_draw_text(&canvas,2,4,"\xef\xbf\xbd",0xffffffffu,1);
+    CHECK(aero_canvas_init(&canvas,missing,32,32,32,0,0));
+    (void)aero_draw_text(&canvas,2,4,"\xe2\x98\x83",0xffffffffu,1);
+    for(unsigned int i=0;i<32u*32u;++i) { CHECK(replacement[i]==missing[i]); }
+
+    const struct aero_icon *icon=aero_icon_get(AERO_ICON_APP_ONE);
+    CHECK(icon && icon->width==24 && icon->height==24 && (icon->argb[0]>>24)==0);
+    for(unsigned int i=0;i<32u*32u;++i) { pixels[i]=0xff112233u; }
+    CHECK(aero_canvas_init(&canvas,pixels,32,32,32,0,0));
+    aero_draw_icon(&canvas,icon,4,4,24,24);
+    CHECK(pixels[4u*32u+4u]==0xff112233u);
+    CHECK(pixels[16u*32u+16u]!=0xff112233u);
+
+    CHECK(aero_state_init(&desktop,1280,800));
+    CHECK(aero_create_window(&desktop,0,1,200,100));
+    struct aero_rect bounds,damage;
+    CHECK(aero_window_bounds(&desktop,0,&bounds));
+    CHECK(aero_window_damage_bounds(&desktop,0,&damage));
+    uint32_t extent=aero_metrics_for(desktop.ui_scale)->shadow_extent;
+    CHECK(damage.x==bounds.x-(int32_t)extent && damage.y==bounds.y-(int32_t)extent);
+    CHECK(damage.width==bounds.width+2u*extent && damage.height==bounds.height+2u*extent);
+    CHECK(aero_hit_test(&desktop,bounds.x,bounds.y)==-1);
+    CHECK(aero_hit_test(&desktop,bounds.x+(int32_t)extent,bounds.y+(int32_t)extent)==0);
+    CHECK(aero_scale_for_display(1919)==1 && aero_scale_for_display(1920)==2);
+    CHECK(aero_metrics_for(2)->menu_height==2u*aero_metrics_for(1)->menu_height);
+    CHECK(aero_set_appearance(&desktop,AERO_APPEARANCE_DARK));
+    CHECK(aero_palette_for(desktop.appearance)->window!=aero_palette_for(AERO_APPEARANCE_LIGHT)->window);
+    CHECK(!aero_set_appearance(&desktop,2));
+    for(unsigned int i=0;i<1000;++i) {
+        CHECK(aero_set_appearance(&desktop,(uint8_t)(i&1u)));
+        CHECK(aero_palette_for(desktop.appearance)!=0);
+    }
+
+    CHECK(aero_state_init(&desktop,1280,800));
+    CHECK(aero_create_window(&desktop,0,1,100,100));
+    CHECK(aero_create_window(&desktop,1,2,100,100));
+    desktop.windows[1].x=80; desktop.windows[1].y=60;
+    for(unsigned int i=0;i<10000;++i) {
+        desktop.windows[0].pixels[i]=0x00ff0000u;
+        desktop.windows[1].pixels[i]=0x000000ffu;
+    }
+    CHECK(aero_focus_window(&desktop,1));
+    aero_compose_tile(&desktop,64,48,32,32,pixels);
+    uint32_t clipped_corner=pixels[12u*32u+16u];
+    CHECK(((clipped_corner>>16)&255u)>(clipped_corner&255u));
     return 0;
 }
