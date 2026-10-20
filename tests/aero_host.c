@@ -38,12 +38,12 @@ static uint32_t tile[AERO_TILE_WIDTH*AERO_TILE_HEIGHT];
 static int setup_windows(void)
 {
     if(!aero_state_init(&state,1024,768)) { return __LINE__; }
-    if(!aero_create_window(&state,0,1,48,24)) { return __LINE__; }
+    if(!aero_create_window(&state,0,1,320,180)) { return __LINE__; }
     if(!aero_focus_window(&state,0)) { return __LINE__; }
-    if(!aero_create_window(&state,1,2,48,24)) { return __LINE__; }
+    if(!aero_create_window(&state,1,2,320,180)) { return __LINE__; }
     if(!aero_focus_window(&state,1)) { return __LINE__; }
-    if(state.stacking[1]!=1 || state.focused!=1 || aero_hit_test(&state,75,60)!=1) { return __LINE__; }
-    if(!aero_focus_window(&state,0) || aero_hit_test(&state,75,60)!=0) { return __LINE__; }
+    if(state.stacking[1]!=1 || state.focused!=1 || aero_hit_test(&state,230,140)!=1) { return __LINE__; }
+    if(!aero_focus_window(&state,0) || aero_hit_test(&state,230,140)!=0) { return __LINE__; }
     return 0;
 }
 
@@ -52,10 +52,15 @@ __declspec(dllexport)
 #endif
 int aero_host_bounds_run(void)
 {
-    if(aero_state_init(&state,63,48) || aero_state_init(&state,5000,768)) { return __LINE__; }
+    if(aero_state_init(&state,63,48) || aero_state_init(&state,5000,768) || aero_state_init(&state,1024,2161)) { return __LINE__; }
     if(!aero_state_init(&state,1024,768)) { return __LINE__; }
     if(aero_create_window(&state,0,0,48,24) || aero_create_window(&state,0,1,0,24) ||
-       aero_create_window(&state,0,1,AERO_CLIENT_WIDTH_MAX+1,24)) { return __LINE__; }
+       aero_create_window(&state,0,1,AERO_CLIENT_WIDTH_MAX+1,24) || aero_create_window(&state,0,1,48,AERO_CLIENT_HEIGHT_MAX+1)) { return __LINE__; }
+    CHECK(aero_state_init(&state,600,500));
+    CHECK(!aero_create_window(&state,0,1,640,360));
+    CHECK(aero_hit_test(&state,INT32_MIN,INT32_MIN)==-1);
+    CHECK(aero_hit_test(&state,INT32_MAX,INT32_MAX)==-1);
+    CHECK(aero_hit_test(&state,-1,100)==-1);
     return 0;
 }
 
@@ -66,9 +71,9 @@ int aero_host_update_run(void)
 {
     int setup=setup_windows(); if(setup) { return setup; }
     uint32_t primary=0x0073c7e7u;
-    struct ipc_message valid; pixel_message(&valid,1,2*48+2,1,&primary);
+    struct ipc_message valid; pixel_message(&valid,1,10*320+20,1,&primary);
     CHECK(aero_apply_pixel_message(&state,0,&valid));
-    CHECK(state.windows[0].pixels[98]==primary);
+    CHECK(state.windows[0].pixels[10*320+20]==primary);
     struct ipc_message bad=valid; bad.length++;
     CHECK(!aero_apply_pixel_message(&state,0,&bad));
     bad=valid; bad.data[0]=2;
@@ -88,6 +93,9 @@ int aero_host_update_run(void)
     bytes_copy(bad.data,&oversized,sizeof(oversized));
     bad.length=IPC_PAYLOAD;
     CHECK(!aero_apply_pixel_message(&state,0,&bad));
+    uint32_t trailing[2]={primary,primary};
+    pixel_message(&bad,1,320*180-1,2,trailing);
+    CHECK(!aero_apply_pixel_message(&state,0,&bad));
     return 0;
 }
 
@@ -97,20 +105,221 @@ __declspec(dllexport)
 int aero_host_composition_run(void)
 {
     int setup=setup_windows(); if(setup) { return setup; }
-    uint32_t primary=0x0073c7e7u;
-    struct ipc_message valid; pixel_message(&valid,1,2*48+2,1,&primary);
-    CHECK(aero_apply_pixel_message(&state,0,&valid));
-    aero_compose_tile(&state,0,0,AERO_TILE_WIDTH,AERO_TILE_HEIGHT,tile);
-    CHECK(tile[36*AERO_TILE_WIDTH+30]==0x00ffffffu && tile[36*AERO_TILE_WIDTH+33]==0x00ffffffu);
-    CHECK(tile[48*AERO_TILE_WIDTH+30]==primary);
-    CHECK(tile[60*AERO_TILE_WIDTH+75]==0x00212933u);
+    uint32_t blue=0x0073c7e7u,amber=0x00d49a37u;
+    struct ipc_message update; pixel_message(&update,1,84*320+186,1,&blue);
+    CHECK(aero_apply_pixel_message(&state,0,&update));
+    pixel_message(&update,2,4*320+6,1,&amber);
+    CHECK(aero_apply_pixel_message(&state,1,&update));
     CHECK(aero_focus_window(&state,1));
-    aero_compose_tile(&state,0,0,AERO_TILE_WIDTH,AERO_TILE_HEIGHT,tile);
-    CHECK(tile[60*AERO_TILE_WIDTH+75]==0x002e78b9u);
-    aero_compose_tile(&state,128,0,AERO_TILE_WIDTH,AERO_TILE_HEIGHT,tile);
-    CHECK(tile[0]==0x00151d29u);
+    aero_compose_tile(&state,128,128,AERO_TILE_WIDTH,AERO_TILE_HEIGHT,tile);
+    CHECK(tile[12*AERO_TILE_WIDTH+102]==amber);
+    CHECK(aero_focus_window(&state,0));
+    aero_compose_tile(&state,128,128,AERO_TILE_WIDTH,AERO_TILE_HEIGHT,tile);
+    CHECK(tile[12*AERO_TILE_WIDTH+102]==blue);
+    CHECK(tile[0]==0x00212933u);
+
+    uint32_t far=0x0000ff55u;
+    pixel_message(&update,1,170*320+310,1,&far);
+    CHECK(aero_apply_pixel_message(&state,0,&update));
+    aero_compose_tile(&state,256,192,AERO_TILE_WIDTH,AERO_TILE_HEIGHT,tile);
+    CHECK(tile[34*AERO_TILE_WIDTH+98]==far);
     aero_compose_tile(&state,-64,-32,AERO_TILE_WIDTH,AERO_TILE_HEIGHT,tile);
     CHECK(aero_hit_test(&state,-1,-1)==-1);
+    return 0;
+}
+
+#if defined(_WIN32)
+__declspec(dllexport)
+#endif
+int aero_host_drag_run(void)
+{
+    CHECK(aero_state_init(&state,1024,768));
+    CHECK(aero_create_window(&state,0,1,320,180));
+    CHECK(aero_pointer_press(&state,100,50)==AERO_ACTION_NONE);
+    CHECK(state.pointer_mode==AERO_POINTER_MOVE);
+    CHECK(aero_pointer_move(&state,140,90,1));
+    CHECK(state.windows[0].x==80 && state.windows[0].y==80);
+    CHECK(aero_pointer_release(&state,140,90,0)==-1);
+    CHECK(state.windows[0].x==80 && state.windows[0].y==80);
+
+    CHECK(aero_pointer_press(&state,140,90)==AERO_ACTION_NONE);
+    CHECK(aero_pointer_move(&state,INT32_MIN,INT32_MIN,1));
+    CHECK(state.windows[0].x==(int32_t)AERO_TITLE_VISIBLE_MIN-(int32_t)(320+AERO_FRAME_WIDTH));
+    CHECK(state.windows[0].y==0);
+    CHECK(aero_pointer_move(&state,INT32_MAX,INT32_MAX,1));
+    CHECK(state.windows[0].x==1024-(int32_t)AERO_TITLE_VISIBLE_MIN);
+    CHECK(state.windows[0].y==768-(int32_t)AERO_FRAME_TOP);
+    CHECK(aero_pointer_release(&state,INT32_MAX,INT32_MAX,0)==-1);
+    return 0;
+}
+
+static unsigned int resize_case_index;
+static int resize_case(int32_t press_x,int32_t press_y,int32_t dx,int32_t dy,
+                       uint16_t expected_width,uint16_t expected_height,int32_t expected_x,int32_t expected_y)
+{
+    if(!aero_state_init(&state,1024,768) || !aero_create_window(&state,0,1,320,180)) { return __LINE__; }
+    if(aero_pointer_press(&state,press_x,press_y)!=AERO_ACTION_NONE || state.pointer_mode!=AERO_POINTER_RESIZE) { return __LINE__; }
+    if(!aero_pointer_move(&state,press_x+dx,press_y+dy,1)) { return __LINE__; }
+    if(aero_pointer_release(&state,press_x+dx,press_y+dy,0)!=0) { return __LINE__; }
+    if(state.windows[0].width!=expected_width) { return (int)(1000+resize_case_index*10+1); }
+    if(state.windows[0].height!=expected_height) { return (int)(1000+resize_case_index*10+2); }
+    if(state.windows[0].x!=expected_x) { return (int)(1000+resize_case_index*10+3); }
+    if(state.windows[0].y!=expected_y) { return (int)(1000+resize_case_index*10+4); }
+    return 0;
+}
+
+#if defined(_WIN32)
+__declspec(dllexport)
+#endif
+int aero_host_resize_run(void)
+{
+    int result;
+    resize_case_index=1; result=resize_case(41,41,-20,-10,340,190,20,30); if(result) { return result; }
+    resize_case_index=2; result=resize_case(200,41,0,-15,320,195,40,25); if(result) { return result; }
+    resize_case_index=3; result=resize_case(367,41,20,-10,340,190,40,30); if(result) { return result; }
+    resize_case_index=4; result=resize_case(367,100,15,0,335,180,40,40); if(result) { return result; }
+    resize_case_index=5; result=resize_case(367,237,20,15,340,195,40,40); if(result) { return result; }
+    resize_case_index=6; result=resize_case(200,237,0,20,320,200,40,40); if(result) { return result; }
+    resize_case_index=7; result=resize_case(41,237,-12,15,332,195,28,40); if(result) { return result; }
+    resize_case_index=8; result=resize_case(41,100,-16,0,336,180,24,40); if(result) { return result; }
+
+    CHECK(aero_state_init(&state,1024,768));
+    CHECK(aero_create_window(&state,0,1,320,180));
+    CHECK(aero_pointer_press(&state,367,100)==AERO_ACTION_NONE);
+    CHECK(aero_pointer_move(&state,INT32_MAX,100,1));
+    CHECK(state.windows[0].width==AERO_CLIENT_WIDTH_MAX);
+    CHECK(aero_pointer_release(&state,INT32_MAX,100,0)==0);
+    CHECK(aero_pointer_press(&state,40+640+AERO_FRAME_WIDTH-1,100)==AERO_ACTION_NONE);
+    CHECK(aero_pointer_move(&state,INT32_MIN,100,1));
+    CHECK(state.windows[0].width==AERO_RESIZE_WIDTH_MIN);
+    CHECK(aero_pointer_release(&state,INT32_MIN,100,0)==0);
+    CHECK(state.windows[0].x==40 && state.windows[0].y==40);
+    CHECK(aero_hit_test(&state,100,40+180+AERO_FRAME_HEIGHT-1)==0);
+    CHECK(aero_pointer_press(&state,100,40+180+AERO_FRAME_HEIGHT-1)==AERO_ACTION_NONE);
+    CHECK(state.pointer_mode==AERO_POINTER_RESIZE && state.resize_edges==AERO_RESIZE_BOTTOM);
+    (void)aero_pointer_move(&state,100,INT32_MIN,1);
+    CHECK(state.windows[0].height==AERO_RESIZE_HEIGHT_MIN);
+    CHECK(aero_pointer_release(&state,100,INT32_MIN,0)==0);
+    return 0;
+}
+
+#if defined(_WIN32)
+__declspec(dllexport)
+#endif
+int aero_host_controls_run(void)
+{
+    int setup=setup_windows(); if(setup) { return setup; }
+    CHECK(aero_focus_window(&state,1));
+    CHECK(aero_minimize_window(&state,1));
+    CHECK(state.windows[1].minimized && state.focused==0);
+    CHECK(aero_hit_test(&state,230,140)==0);
+    CHECK(aero_next_focus(&state)==0);
+    CHECK(aero_restore_minimized(&state)==1);
+    CHECK(!state.windows[1].minimized && state.focused==1 && state.stacking[1]==1);
+
+    int32_t old_x=state.windows[1].x,old_y=state.windows[1].y;
+    uint16_t old_width=state.windows[1].width,old_height=state.windows[1].height;
+    CHECK(aero_toggle_fullscreen(&state,1));
+    struct aero_rect bounds;
+    CHECK(aero_window_bounds(&state,1,&bounds));
+    CHECK(bounds.x==0 && bounds.y==0 && bounds.width==1024 && bounds.height==768);
+    CHECK(aero_hit_test(&state,1000,760)==1);
+    CHECK(aero_toggle_fullscreen(&state,1));
+    CHECK(state.windows[1].x==old_x && state.windows[1].y==old_y &&
+       state.windows[1].width==old_width && state.windows[1].height==old_height && state.focused==1);
+
+    CHECK(aero_minimize_window(&state,1));
+    CHECK(aero_minimize_window(&state,0));
+    CHECK(state.focused==-1 && aero_next_focus(&state)==-1);
+    CHECK(aero_restore_minimized(&state)==0);
+    CHECK(aero_restore_minimized(&state)==1);
+    CHECK(state.focused==1 && !state.windows[0].minimized && !state.windows[1].minimized);
+    return 0;
+}
+
+#if defined(_WIN32)
+__declspec(dllexport)
+#endif
+int aero_host_resize_protocol_run(void)
+{
+    CHECK(aero_state_init(&state,1024,768));
+    CHECK(aero_create_window(&state,0,1,320,180));
+    state.windows[0].width=400; state.windows[0].height=200;
+    struct aero_resize request;
+    CHECK(!aero_begin_resize_request(&state,0,0,&request));
+    CHECK(aero_begin_resize_request(&state,0,1,&request));
+    struct ipc_message message={.version=IPC_VERSION,.type=AERO_MESSAGE_RESIZE_ACK,.length=sizeof(request)};
+    struct aero_resize ack=request;
+    ack.width--; bytes_copy(message.data,&ack,sizeof(ack));
+    CHECK(!aero_apply_resize_ack(&state,0,&message));
+    ack=request; bytes_copy(message.data,&ack,sizeof(ack));
+    message.type=AERO_MESSAGE_RESIZE; CHECK(!aero_apply_resize_ack(&state,0,&message));
+    message.type=AERO_MESSAGE_RESIZE_ACK; message.length--; CHECK(!aero_apply_resize_ack(&state,0,&message));
+    message.length=sizeof(request); ack.version=2; bytes_copy(message.data,&ack,sizeof(ack)); CHECK(!aero_apply_resize_ack(&state,0,&message));
+    ack=request; ack.reserved=1; bytes_copy(message.data,&ack,sizeof(ack)); CHECK(!aero_apply_resize_ack(&state,0,&message));
+    ack=request; ack.window_id=2; bytes_copy(message.data,&ack,sizeof(ack)); CHECK(!aero_apply_resize_ack(&state,0,&message));
+    ack=request; ack.serial++; bytes_copy(message.data,&ack,sizeof(ack)); CHECK(!aero_apply_resize_ack(&state,0,&message));
+    ack=request; ack.width++; bytes_copy(message.data,&ack,sizeof(ack)); CHECK(!aero_apply_resize_ack(&state,0,&message));
+    ack=request; ack.height=UINT16_MAX; bytes_copy(message.data,&ack,sizeof(ack)); CHECK(!aero_apply_resize_ack(&state,0,&message));
+    ack=request; bytes_copy(message.data,&ack,sizeof(ack));
+    message.reserved=1; CHECK(!aero_apply_resize_ack(&state,0,&message));
+    message.reserved=0; CHECK(aero_apply_resize_ack(&state,0,&message));
+    CHECK(state.windows[0].pixel_width==400 && state.windows[0].pixel_height==200 && !state.windows[0].resize_pending);
+    CHECK(!aero_begin_resize_request(&state,0,2,&request));
+    return 0;
+}
+
+#if defined(_WIN32)
+__declspec(dllexport)
+#endif
+int aero_host_lifecycle_run(void)
+{
+    CHECK(setup_windows()==0);
+    CHECK(aero_pointer_press(&state,100,50)==AERO_ACTION_NONE);
+    CHECK(state.pointer_mode==AERO_POINTER_MOVE);
+    aero_remove_window(&state,0);
+    CHECK(state.pointer_mode==AERO_POINTER_IDLE && state.pointer_slot==-1 && state.focused==1);
+    CHECK(!aero_pointer_move(&state,140,90,1));
+
+    CHECK(aero_pointer_press(&state,547,317)==AERO_ACTION_NONE);
+    CHECK(state.pointer_mode==AERO_POINTER_RESIZE);
+    CHECK(aero_pointer_move(&state,570,340,1));
+    CHECK(aero_pointer_release(&state,570,340,0)==1);
+    struct aero_resize request;
+    CHECK(aero_begin_resize_request(&state,1,1,&request));
+    aero_remove_window(&state,1);
+    CHECK(!state.windows[1].created && !state.windows[1].resize_pending && state.pointer_mode==AERO_POINTER_IDLE);
+    CHECK(aero_create_window(&state,1,3,320,180));
+    CHECK(state.windows[1].pixel_width==320 && state.windows[1].pixel_height==180);
+    return 0;
+}
+
+#if defined(_WIN32)
+__declspec(dllexport)
+#endif
+int aero_host_repeat_run(void)
+{
+    CHECK(aero_state_init(&state,1024,768));
+    for(uint32_t iteration=1;iteration<=500;++iteration) {
+        CHECK(aero_create_window(&state,0,iteration,64,40));
+        CHECK(aero_focus_window(&state,0));
+        CHECK(aero_pointer_press(&state,60,50)==AERO_ACTION_NONE);
+        CHECK(state.pointer_mode==AERO_POINTER_MOVE);
+        CHECK(aero_pointer_move(&state,70,60,1));
+        CHECK(aero_pointer_release(&state,70,60,0)==-1);
+        CHECK(state.windows[0].x==50 && state.windows[0].y==50);
+        CHECK(aero_pointer_press(&state,121,60)==AERO_ACTION_NONE);
+        CHECK(state.pointer_mode==AERO_POINTER_RESIZE);
+        CHECK(aero_pointer_move(&state,120,60,1));
+        CHECK(state.windows[0].width==AERO_RESIZE_WIDTH_MIN);
+        CHECK(aero_pointer_release(&state,120,60,0)==0);
+        CHECK(aero_toggle_fullscreen(&state,0));
+        CHECK(aero_toggle_fullscreen(&state,0));
+        CHECK(aero_minimize_window(&state,0));
+        CHECK(aero_restore_minimized(&state)==0);
+        aero_remove_window(&state,0);
+        CHECK(state.focused==-1 && aero_hit_test(&state,40,40)==-1);
+    }
     return 0;
 }
 
@@ -121,7 +330,7 @@ int aero_host_remove_run(void)
 {
     int setup=setup_windows(); if(setup) { return setup; }
     aero_remove_window(&state,1);
-    CHECK(state.focused==0 && aero_hit_test(&state,75,60)==0);
+    CHECK(state.focused==0 && aero_hit_test(&state,230,140)==0);
     aero_remove_window(&state,0);
     CHECK(state.focused==-1 && aero_hit_test(&state,30,50)==-1);
     return 0;

@@ -29,6 +29,8 @@ stderr=open(stderr_path,'w',encoding='utf-8')
 proc=subprocess.Popen(args,stdout=stderr,stderr=stderr)
 result={'status':'RUNNING','ramMiB':ram,'bootMode':mode,'command':args,'physicalDisksAttached':False,'screenshots':[]}
 screen_number=0
+mouse_x=640
+mouse_y=400
 
 def serial_text():
     return serial.read_text(errors='replace') if serial.exists() else ''
@@ -79,7 +81,8 @@ def send_mouse(events):
     time.sleep(.12)
 
 def move_mouse_to(x,y,width,height):
-    dx=x-width//2;dy=y-height//2
+    global mouse_x,mouse_y
+    dx=x-mouse_x;dy=y-mouse_y
     while dx or dy:
         step_x=max(-100,min(100,dx));step_y=max(-100,min(100,dy))
         events=[]
@@ -87,6 +90,12 @@ def move_mouse_to(x,y,width,height):
         if step_y: events.append({'type':'rel','data':{'axis':'y','value':step_y}})
         send_mouse(events)
         dx-=step_x;dy-=step_y
+        mouse_x+=step_x;mouse_y+=step_y
+
+def click(x,y,width,height):
+    move_mouse_to(x,y,width,height)
+    send_mouse([{'type':'btn','data':{'button':'left','down':True}}])
+    send_mouse([{'type':'btn','data':{'button':'left','down':False}}])
 
 def type_line(value):
     for char in value+'\n':
@@ -161,35 +170,79 @@ try:
     initial=take_screenshot('initial')
     width,height,_=initial
     assert width>=128 and height>=128,(width,height)
-    expect_pixel(initial,32,50,(115,199,231))
-    expect_pixel(initial,80,76,(212,154,55))
-    expect_pixel(initial,24,32,(82,96,108))
+    mouse_x=width//2;mouse_y=height//2
+    expect_pixel(initial,50,70,(115,199,231))
+    expect_pixel(initial,230,140,(212,154,55))
+    expect_pixel(initial,500,250,(212,154,55))
+    expect_pixel(initial,523,128,(228,92,87))
+    expect_pixel(initial,532,128,(242,193,78))
+    expect_pixel(initial,541,128,(103,197,135))
+    expect_pixel(initial,40,40,(82,96,108))
+    expect_pixel(initial,500,120,(89,169,234))
 
-    # Select Aero One with the USB mouse. A key must update only that app while
-    # Aero Two remains unfocused and keeps its original accent area.
-    move_mouse_to(32,36,width,height)
-    send_mouse([{'type':'btn','data':{'button':'left','down':True}}])
-    send_mouse([{'type':'btn','data':{'button':'left','down':False}}])
-    wait_pixel(24,32,(89,169,234),'mouse-focus-one')
+    # Raise Aero One, verify keyboard ownership, then click the overlap. The
+    # overlap must still select the topmost window.
+    click(70,80,width,height)
+    one_focused=wait_pixel(40,40,(89,169,234),'focus-one')
+    expect_pixel(one_focused,500,120,(82,96,108))
     send_key('a')
-    focused_one=wait_pixel(68,66,(162,239,117),'focus-one')
-    expect_pixel(focused_one,116,92,(212,154,55))
-    expect_pixel(focused_one,24,32,(89,169,234))
+    one_changed=wait_pixel(84,78,(162,239,117),'focus-one-input')
+    expect_pixel(one_changed,500,250,(212,154,55))
+    click(260,150,width,height)
+    send_key('a')
+    topmost=wait_pixel(84,78,(115,199,231),'overlap-topmost')
+    expect_pixel(topmost,500,250,(212,154,55))
 
-    # Focus Aero Two, verify its independent content update, then crash it with
-    # a real Ring 3 invalid-opcode fault.
+    # Tab sends keyboard input to Aero Two. Its deliberate Ring 3 fault must
+    # remove only that client and expose the surviving Aero One window.
     send_key('tab');send_key('b')
-    focused_two=wait_pixel(116,92,(239,99,208),'focus-two')
-    expect_pixel(focused_two,68,66,(162,239,117))
+    focused_two=wait_pixel(264,158,(239,99,208),'focus-two-input')
+    expect_pixel(focused_two,84,78,(115,199,231))
     send_key('f12')
     wait('AERO_APP_EXIT id=2 status=134',1,30)
-    after_crash=wait_pixel(68,66,(162,239,117),'survivor-visible')
-    expect_pixel(after_crash,116,92,(21,29,41))
-    # Aero One is still focused and responsive after the other process faulted.
+    move_mouse_to(width-30,height-30,width,height)
+    after_crash=wait_pixel(280,170,(115,199,231),'survivor-visible')
+    expect_pixel(after_crash,264,158,(115,199,231))
     send_key('a')
-    after_survivor_input=wait_pixel(68,66,(115,199,231),'survivor-input')
-    expect_pixel(after_survivor_input,116,92,(21,29,41))
-    send_key('esc')
+    wait_pixel(84,78,(162,239,117),'survivor-input')
+
+    # Drag from title bar and verify grab offset plus old-region damage.
+    move_mouse_to(100,50,width,height)
+    send_mouse([{'type':'btn','data':{'button':'left','down':True}}])
+    move_mouse_to(140,80,width,height)
+    send_mouse([{'type':'btn','data':{'button':'left','down':False}}])
+    dragged=wait_pixel(50,100,(21,29,41),'drag-old-region')
+    expect_pixel(dragged,90,90,(115,199,231))
+
+    # Resize through bottom-right corner. Server sends versioned resize request;
+    # client acknowledges before publishing its new framebuffer.
+    move_mouse_to(407,267,width,height)
+    send_mouse([{'type':'btn','data':{'button':'left','down':True}}])
+    move_mouse_to(447,287,width,height)
+    send_mouse([{'type':'btn','data':{'button':'left','down':False}}])
+    wait_pixel(426,268,(240,224,80),'resize-client-notification')
+    resized=wait_pixel(434,276,(115,199,231),'resize-content')
+    expect_pixel(resized,426,268,(240,224,80))
+    expect_pixel(resized,50,100,(21,29,41))
+
+    # Green toggles fullscreen and restores saved geometry. Yellow minimizes;
+    # F9 restores and returns keyboard focus to the window.
+    click(441,78,width,height)
+    fullscreen=wait_pixel(width//2,height//2,(115,199,231),'fullscreen')
+    expect_pixel(fullscreen,0,0,(89,169,234))
+    click(width-7,8,width,height)
+    restored=wait_pixel(90,90,(115,199,231),'fullscreen-restore')
+    expect_pixel(restored,50,100,(21,29,41))
+    click(432,78,width,height)
+    wait_pixel(100,100,(21,29,41),'minimized')
+    send_key('a')
+    send_key('f9')
+    restored_focus=wait_pixel(124,108,(162,239,117),'minimize-restore')
+    send_key('a')
+    wait_pixel(124,108,(115,199,231),'restored-focus-input')
+
+    # Red requests orderly client closure over IPC.
+    click(423,78,width,height)
     wait('AERO_APP_EXIT id=1 status=0',1,30)
     wait('AERO_GRAPHICS_CLEANUP PASS',1,30)
     wait('AERO_IPC_CLEANUP PASS',1,30)
@@ -220,7 +273,7 @@ try:
     assert counts['user faults']>=1,counts
     assert 'AERO_COMPOSITOR_EXIT FAIL' not in log,log[-4000:]
     result.update({'status':'PASS','counts':counts,'resolution':[width,height]})
-    print(f'PASS: Phase9A {mode} {ram} MiB, two native apps, pixel composition, focus isolation, crash survival, normal exit, resource recovery')
+    print(f'PASS: Aero window manager {mode} {ram} MiB, native apps, drag, resize, stacking, controls, crash containment and resource recovery')
 except BaseException as error:
     result.update({'status':'FAIL','error':str(error),'serialTail':serial_text()[-4000:]})
     raise

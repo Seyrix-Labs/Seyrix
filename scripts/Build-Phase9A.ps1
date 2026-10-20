@@ -16,4 +16,4 @@ foreach($app in $apps) {
     & "$PSScriptRoot/Build-App.ps1" -Source (Join-Path $script:Root $app.Source) -Output (Join-Path $script:Build "$($app.Name).elf")
 }
 & "$PSScriptRoot/New-Image.ps1" -Phase9A
-Write-Host "Built the Phase 9A demonstration image at $(Join-Path $script:Build 'seyrix.iso')."
+Write-Host "Built the Aero demonstration image at $(Join-Path $script:Build 'seyrix.iso')."

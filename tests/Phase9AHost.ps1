@@ -1,4 +1,4 @@
-param([ValidatePattern('^phase9a(?:-[a-z0-9]+)?$')][string]$EvidenceName='phase9a')
+param([ValidatePattern('^(?:phase9a|phase9b)(?:-[a-z0-9]+)?$')][string]$EvidenceName='phase9a')
 . "$PSScriptRoot/../scripts/Common.ps1"
 $tools=Get-KernelTools
 Invoke-Tool $tools.Clang @('--target=x86_64-pc-windows-msvc','-ffreestanding','-fno-builtin','-fno-stack-protector','-mno-stack-arg-probe','-std=c17','-O2','-Wall','-Wextra','-Werror','-Wpedantic','-I',"$script:Root/kernel/include",'-c',"$PSScriptRoot/aero_host.c",'-o',"$script:Build/aero_host.obj")

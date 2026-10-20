@@ -97,5 +97,6 @@ Build and package the independent examples:
 The complete runner rebuilds apps, tests 64/128/256 MiB native sessions and
 isolated lifecycle fixtures, executes configured regressions, saves hashes and
 restores the ordinary image. `-SkipRegression` cannot establish full acceptance.
-No physical disk, SMP or shared-memory transport is included. Phase 9A's bounded
-Aero application protocol is described in [Aero compositor](aero-compositor.md).
+No physical disk, SMP or shared-memory transport is included. Phase 9B's
+capability-negotiated Aero window protocol is described in
+[Aero compositor](aero-compositor.md).

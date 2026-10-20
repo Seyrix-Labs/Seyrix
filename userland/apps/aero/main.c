@@ -7,13 +7,14 @@
 #error AERO_APP_ID must identify this demo application
 #endif
 
-#define APP_WIDTH 48u
-#define APP_HEIGHT 24u
+#define APP_WIDTH_INITIAL 320u
+#define APP_HEIGHT_INITIAL 180u
 
-static uint32_t pixels[APP_WIDTH*APP_HEIGHT];
+static uint32_t pixels[AERO_CLIENT_WIDTH_MAX*AERO_CLIENT_HEIGHT_MAX];
+static uint16_t client_width=APP_WIDTH_INITIAL,client_height=APP_HEIGHT_INITIAL;
 static uint64_t channel;
 static uint32_t window_id;
-static bool focused;
+static bool focused, resized_once;
 static bool accent;
 
 static int send_message(uint32_t type,const void *payload,uint32_t length)
@@ -43,19 +44,21 @@ static void draw_pixels(void)
 {
     uint32_t base=AERO_APP_ID==AERO_APP_ONE ? 0x0073c7e7u : 0x00d49a37u;
     uint32_t dark=AERO_APP_ID==AERO_APP_ONE ? 0x00256b8du : 0x00734d24u;
-    for(uint32_t y=0;y<APP_HEIGHT;++y) {
-        for(uint32_t x=0;x<APP_WIDTH;++x) {
+    for(uint32_t y=0;y<client_height;++y) {
+        for(uint32_t x=0;x<client_width;++x) {
             uint32_t color=base;
-            if(x<3 || y<2 || x>=APP_WIDTH-3 || y>=APP_HEIGHT-2) { color=dark; }
-            else if((AERO_APP_ID==AERO_APP_ONE && x>=8 && x<23 && y>=6 && y<18) ||
-                    (AERO_APP_ID==AERO_APP_TWO && x>=27 && x<42 && y>=5 && y<17)) {
+            if(x<4 || y<3 || x>=client_width-4 || y>=client_height-3) { color=dark; }
+            else if((AERO_APP_ID==AERO_APP_ONE && x>=48 && x<104 && y>=36 && y<84) ||
+                    (AERO_APP_ID==AERO_APP_TWO && x>=172 && x<228 && y>=88 && y<136)) {
                 bool stripe=((x+y)&3u)==0;
                 color=stripe ? 0x00f0f4f7u : dark;
             }
-            if(x>=36 && y>=18) {
+            if(x>=36 && x<52 && y>=18 && y<34) {
                 color=accent ? (AERO_APP_ID==AERO_APP_ONE ? 0x00a2ef75u : 0x00ef63d0u) : base;
             }
-            pixels[y*APP_WIDTH+x]=color;
+            if(resized_once && x>=client_width-24 && x<client_width-12 &&
+               y>=client_height-24 && y<client_height-12) { color=0x00f0e050u; }
+            pixels[y*client_width+x]=color;
         }
     }
 }
@@ -64,7 +67,8 @@ static int send_pixel_span(uint32_t offset,uint16_t count)
 {
     struct ipc_message message={.version=IPC_VERSION,.type=AERO_MESSAGE_PIXELS};
     struct aero_pixel_update header={AERO_PROTOCOL_VERSION,0,window_id,offset,count,0};
-    if(!count || count>AERO_PIXEL_CHUNK_MAX || offset>=APP_WIDTH*APP_HEIGHT || count>APP_WIDTH*APP_HEIGHT-offset) { return -1; }
+    uint32_t total=(uint32_t)client_width*client_height;
+    if(!count || count>AERO_PIXEL_CHUNK_MAX || offset>=total || count>total-offset) { return -1; }
     message.length=AERO_PIXEL_HEADER_SIZE+(uint32_t)count*sizeof(uint32_t);
     memcpy(message.data,&header,sizeof(header));
     memcpy(message.data+sizeof(header),pixels+offset,(size_t)count*sizeof(uint32_t));
@@ -73,7 +77,7 @@ static int send_pixel_span(uint32_t offset,uint16_t count)
 
 static int send_initial_pixels(void)
 {
-    uint32_t total=APP_WIDTH*APP_HEIGHT;
+    uint32_t total=(uint32_t)client_width*client_height;
     for(uint32_t offset=0;offset<total;) {
         uint32_t count=total-offset;
         if(count>AERO_PIXEL_CHUNK_MAX) { count=AERO_PIXEL_CHUNK_MAX; }
@@ -85,8 +89,8 @@ static int send_initial_pixels(void)
 
 static int send_accent(void)
 {
-    for(uint32_t y=18;y<APP_HEIGHT;++y) {
-        if(send_pixel_span(y*APP_WIDTH+36,12)<0) { return -1; }
+    for(uint32_t y=18;y<34 && y<client_height;++y) {
+        if(send_pixel_span(y*client_width+36,16)<0) { return -1; }
     }
     return 0;
 }
@@ -103,6 +107,13 @@ static int request_close(void)
 
 static int handle_server_message(const struct ipc_message *message)
 {
+    if(message->type==AERO_MESSAGE_CLOSE_REQUEST) {
+        struct aero_close close;
+        if(message->length!=sizeof(close)) { return -1; }
+        memcpy(&close,message->data,sizeof(close));
+        if(close.version!=AERO_PROTOCOL_VERSION || close.reserved || close.window_id!=window_id) { return -1; }
+        return send_message(AERO_MESSAGE_CLOSED,&close,sizeof(close))<0 ? -1 : 1;
+    }
     if(message->type==AERO_MESSAGE_CLOSED) {
         struct aero_close close;
         if(message->length!=sizeof(close)) { return -1; }
@@ -137,9 +148,22 @@ static int handle_server_message(const struct ipc_message *message)
         if(message->length!=sizeof(mouse)) { return -1; }
         memcpy(&mouse,message->data,sizeof(mouse));
         if(mouse.version!=AERO_PROTOCOL_VERSION || mouse.window_id!=window_id ||
-           mouse.x<0 || mouse.y<0 || mouse.x>=(int16_t)APP_WIDTH || mouse.y>=(int16_t)APP_HEIGHT) { return -1; }
-        pixels[(uint32_t)mouse.y*APP_WIDTH+(uint32_t)mouse.x]=0x00ffffffu;
-        return send_pixel_span((uint32_t)mouse.y*APP_WIDTH+(uint32_t)mouse.x,1)<0 ? -1 : 0;
+           mouse.x<0 || mouse.y<0 || mouse.x>=(int16_t)client_width || mouse.y>=(int16_t)client_height) { return -1; }
+        pixels[(uint32_t)mouse.y*client_width+(uint32_t)mouse.x]=0x00ffffffu;
+        return send_pixel_span((uint32_t)mouse.y*client_width+(uint32_t)mouse.x,1)<0 ? -1 : 0;
+    }
+    if(message->type==AERO_MESSAGE_RESIZE) {
+        struct aero_resize resize;
+        if(message->length!=sizeof(resize)) { return -1; }
+        memcpy(&resize,message->data,sizeof(resize));
+        if(resize.version!=AERO_PROTOCOL_VERSION || resize.reserved || resize.window_id!=window_id || !resize.serial ||
+           resize.width<AERO_RESIZE_WIDTH_MIN || resize.width>AERO_CLIENT_WIDTH_MAX ||
+           resize.height<AERO_RESIZE_HEIGHT_MIN || resize.height>AERO_CLIENT_HEIGHT_MAX) { return -1; }
+        client_width=resize.width; client_height=resize.height;
+        resized_once=true;
+        if(send_message(AERO_MESSAGE_RESIZE_ACK,&resize,sizeof(resize))<0) { return -1; }
+        draw_pixels();
+        return send_initial_pixels()<0 ? -1 : 0;
     }
     return -1;
 }
@@ -150,13 +174,13 @@ int main(void)
     if(inherited<0) { exit(96); }
     channel=(uint64_t)inherited;
     if(gfx_acquire()!=-SEYRIX_ERR_ACCESS) { exit(97); }
-    struct aero_register registration={AERO_PROTOCOL_VERSION,AERO_APP_ID,0};
+    struct aero_register registration={AERO_PROTOCOL_VERSION,AERO_APP_ID,AERO_CAP_RESIZE};
     if(send_message(AERO_MESSAGE_REGISTER,&registration,sizeof(registration))<0) { exit(2); }
     struct aero_registered registered;
     if(receive_expected(AERO_MESSAGE_REGISTERED,&registered,sizeof(registered)) ||
        registered.version!=AERO_PROTOCOL_VERSION || registered.reserved || registered.app_id!=AERO_APP_ID) { exit(3); }
 
-    struct aero_create create={AERO_PROTOCOL_VERSION,APP_WIDTH,APP_HEIGHT,0};
+    struct aero_create create={AERO_PROTOCOL_VERSION,APP_WIDTH_INITIAL,APP_HEIGHT_INITIAL,0};
     if(send_message(AERO_MESSAGE_CREATE,&create,sizeof(create))<0) { exit(4); }
     struct aero_created created;
     if(receive_expected(AERO_MESSAGE_CREATED,&created,sizeof(created)) ||

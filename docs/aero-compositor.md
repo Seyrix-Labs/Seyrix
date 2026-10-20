@@ -1,111 +1,156 @@
-# Aero compositor
+# Aero native desktop
 
-Phase 9A introduces Seyrix's first native graphical desktop process. Aero's
-compositor and clients are freestanding C programs built as static ELF64
-ET_EXEC files. The compositor runs at Ring 3 and uses the existing graphics,
-process, and IPC ABIs; the kernel does not manage windows or composite pixels.
-The normal image still boots to the native shell. Aero is launched explicitly
-with `aerocomp` from a Phase 9A image.
+Phase 9B extends Aero's Phase 9A Ring 3 compositor into Seyrix's interactive
+window manager. Aero is Seyrix's only desktop environment. Chroma is
+permanently discontinued.
+
+The compositor and clients are freestanding C programs built as static ELF64
+ET_EXEC files. The compositor owns the existing graphics lease and IPC
+channels. The kernel does not manage windows or composite pixels. No GPU,
+shared surface, raw device interface, or new Ring 0 privilege is used.
 
 ## Process and capability model
 
 The shell starts `aerocomp` through the ordinary spawn path, which carries the
-existing graphics capability grant. The compositor acquires the single display
-lease, queries the validated display format and dimensions, and creates one
-128×64 XRGB8888 output surface. It then creates one private IPC pair per app
-and starts `/bin/aero-one` and `/bin/aero-two` with `spawn_ipc`.
+existing graphics capability grant. The compositor queries the validated
+display format and dimensions, creates one 128×64 XRGB8888 output surface, and
+starts `/bin/aero-one` and `/bin/aero-two` with `spawn_ipc`.
 
-Each child receives only its moved IPC endpoint and no graphics capability.
-Both apps check that `gfx_acquire()` returns `-ACCESS`. They have private
-address spaces and private pixel arrays; IPC copies bounded messages and grants
-no access to another process's memory. There is no shared surface, GPU access,
-raw device interface, or kernel window manager.
+Each child receives only its moved private IPC endpoint and no graphics
+capability. Both apps check that `gfx_acquire()` returns `-ACCESS`. Apps own
+private pixel arrays in separate address spaces. IPC copies bounded messages;
+no app can read another app's pixels, set global focus, or change stacking
+order. The compositor assigns each window ID, position, stack order, focus,
+and state.
 
-## Composition and input
+The demo starts two overlapping 320×180 client windows. The compositor accepts
+client buffers up to 640×360 and displays at most two windows. Each window owns
+a bounded client pixel array. The compositor uses a single 32 KiB composition
+tile, not a framebuffer-sized buffer. The tile renderer supports displays up
+to 4096×2160 while keeping the kernel surface limit at 128×64 and four surface
+slots.
 
-The compositor keeps two fixed window records and a small software stack. Each
-window has an outer border, title strip, active/inactive colors, and client
-pixels. The two demo clients render different XRGB patterns. A small cursor is
-drawn over the top window. Tab cycles keyboard focus; a left click raises and
-focuses the window under the pointer. Keyboard press events go only to the
-focused app. Mouse move/button events go to the window under the pointer only
-when the pointer is inside its client area. Escape asks the current app to
-close. F12 in Aero Two deliberately faults that process for recovery testing.
+## Coordinates, rendering, and damage
 
-The kernel permits at most 128×64 surface presentation and four surface slots.
-The compositor keeps one 128×64 (32 KiB) scratch tile, composes each tile from
-the desktop background and intersecting windows, then presents it through the
-existing `GFX_PRESENT` call. Initial startup paints the display in tiles;
-subsequent content, focus, pointer, and removal changes redraw only intersecting
-tiles where practical. Window and tile intersection arithmetic is clipped
-before indexing pixel memory. The pure composition core caps the display at
-4096×2160, clients at 72×36, and tile storage at 128×64. The shipped apps use
-48×24 client content. An unsupported display is rejected during startup.
+Window and pointer positions use absolute framebuffer-relative desktop
+coordinates. Hit tests and rectangle calculations use widened signed
+arithmetic before clipping. The compositor clips all changed regions to the
+display and client buffers before indexing pixels. Client content can extend
+across many composition tiles and overlapping windows can have different
+sizes.
+
+For each damaged tile, the compositor paints the background, then visible
+windows from bottom to top, then the cursor. Moving, resizing, focusing,
+minimizing, restoring, fullscreen changes, and closing redraw affected old and
+new regions. Each client pixel message damages only its corresponding content
+region; overlapping content is recomposed from the window stack. Fullscreen
+uses a full-display damage pass. All rendering remains deterministic software
+work bounded by the 128×64 output tile.
+
+The renderer draws square corners. Rounded corners remain a future visual
+feature. It does not measure or claim a frame rate.
+
+## Window movement, resizing, and focus
+
+A left press on a title bar raises and focuses that window, then stores the
+pointer-to-window offset. Pointer movement preserves that offset. Dragging can
+move a window partly offscreen, but keeps at least 32 title-bar pixels visible
+and clamps the title bar vertically to the desktop.
+
+The eight border and corner handles resize a window. Interactive client sizes
+are bounded to 96×64 through 640×360. The compositor preserves the opposite
+edge where possible and clips the result to the display. During a resize, the
+current client buffer is scaled to the new content region. Clients that
+negotiate resize support receive the final dimensions after button release.
+
+Clicking a window raises it above covered windows. Only the focused visible
+window receives keyboard presses. Tab cycles visible windows. Minimized
+windows do not receive ordinary focus or input. Mouse events go only to the
+topmost window under the pointer and use client-relative coordinates.
+
+## Window controls
+
+The title bar has red close, yellow minimize, and green fullscreen controls.
+
+- **Red:** The compositor sends `CLOSE_REQUEST` to the app. A cooperative app
+  responds with `CLOSED` and exits. A channel disconnect or user fault removes
+  the window and reclaims the app's resources. The compositor does not kill a
+  process through a privileged mechanism.
+- **Yellow:** The compositor hides the live window and transfers focus. Press
+  F9 to restore the most recently minimized window and focus it. A future Dock
+  will provide the normal restore interface.
+- **Green:** The window fills the desktop display. The renderer scales the
+  existing client buffer to the full content region and preserves the prior
+  geometry. The title bar remains visible so green can restore that geometry.
+  This is an interim fullscreen state, not a separate Space.
+
+The demo clients also use Escape to request their own orderly closure. Aero
+Two's F12 handler deliberately faults that process for crash-containment tests.
 
 ## IPC protocol version 1
 
-Transport uses the existing copied `ipc_message` record (version 1, 256-byte
-payload, 272-byte total record). Aero message payloads carry protocol version 1
-and fixed-width fields. The compositor assigns each channel an app ID and
-validates the transport header, exact payload sizes, reserved fields, app/window
-IDs, dimensions, offsets, and pixel counts before changing state. Malformed
-messages close that app's channel.
+Transport uses the existing copied `ipc_message` record: version 1, a
+256-byte payload, and a 272-byte record. Aero payloads carry protocol version
+1 and fixed-width fields. The compositor validates transport headers, exact
+control-message sizes, capabilities, app and window IDs, pixel offsets and
+counts, resize serials, dimensions, reserved fields, and exact pixel-message
+lengths before changing state.
 
 | Message | Direction | Payload and effect |
 | --- | --- | --- |
-| `REGISTER` / `REGISTERED` | app ↔ compositor | Version, assigned app ID, and zero reserved fields establish the channel. |
-| `CREATE` / `CREATED` | app ↔ compositor | Requested client width/height; response supplies a compositor-assigned window ID. |
-| `PIXELS` | app → compositor | Window ID, pixel offset, count, then XRGB8888 pixels; at most 60 pixels per message. |
-| `READY` | app → compositor | Window ID after its initial pixels are sent. |
-| `FOCUS` | compositor → app | Window ID and current focus state. |
-| `KEY` | compositor → app | Focused window ID, USB HID usage, and press state. |
-| `MOUSE` | compositor → app | Window ID, client-relative coordinates, event type, buttons, code, and value. |
-| `CLOSE_REQUEST` / `CLOSED` | app ↔ compositor | Window ID for orderly removal and acknowledgement. |
+| `REGISTER` / `REGISTERED` | app ↔ compositor | Establishes the private channel and app ID. The former reserved field now carries capability bits; zero remains valid for older Phase 9A clients. |
+| `CREATE` / `CREATED` | app ↔ compositor | Requests client dimensions; response supplies a compositor-assigned window ID. |
+| `PIXELS` | app → compositor | Window ID, flat pixel offset, and up to 60 XRGB8888 pixels. Each span must fit the current client buffer. |
+| `READY` | app → compositor | Marks the initial client image ready. |
+| `FOCUS` | compositor → app | Reports whether the assigned window owns keyboard focus. |
+| `KEY` | compositor → app | Sends a keyboard usage and press state only to the focused app. |
+| `MOUSE` | compositor → app | Sends a hit-tested client-relative mouse event. |
+| `CLOSE_REQUEST` / `CLOSED` | app ↔ compositor | Supports both app-requested and compositor-requested orderly closure. |
+| `RESIZE` / `RESIZE_ACK` | compositor ↔ app | Negotiated client resize. Each 16-byte payload carries version, dimensions, window ID, and a serial. |
 
-Registration is limited to the app ID assigned to that private channel. A
-window may be created once per app. Client dimensions must fit the fixed bounds;
-pixel spans must be nonempty, fit the 60-pixel chunk limit, match the exact
-message size, and stay within the created surface. The compositor masks the
-unused high byte of each XRGB pixel. No app-provided pointer is interpreted.
+`REGISTER` capability bit `AERO_CAP_RESIZE` (`0x00000001`) enables `RESIZE`.
+The app sends a matching `RESIZE_ACK` before sending pixels for the new
+dimensions. FIFO delivery keeps earlier pixel messages valid under the old
+dimensions. The compositor validates the serial and exact requested geometry
+before switching the accepted client buffer size. Older clients with no
+resize capability still work; the compositor scales their fixed buffer during
+geometry changes.
 
-The protocol and composition core live in `userland/aero/`; the compositor and
-clients are in `userland/apps/aerocomp/` and `userland/apps/aero/`.
+Each client may create one compositor-assigned window. The protocol carries no
+application pointers. The compositor masks the unused high byte of each XRGB
+pixel. A malformed message disconnects that app and removes its window without
+affecting the compositor or other client.
 
-## Blocking and lifecycle
+## Blocking, lifecycle, and recovery
 
-The compositor's event loop calls `gfx_wait_any_set()` on its graphics lease
-and up to two private app endpoints. This is the bounded multi-handle form of
-`GFX_WAIT_ANY`: the kernel checks readiness, registers all waiters, and blocks
-atomically, so an idle desktop sleeps without polling. It drains whichever
-sources are ready. Client sends are nonblocking so a stopped or full client
-queue cannot stall input. A closed peer is returned ready in set mode after its
-queued messages drain; the compositor closes that channel, removes and redraws
-its window, then reaps the child with `wait_nonblock()` after termination.
+The event loop uses `gfx_wait_any_set()` to atomically wait for graphics input
+or either private app endpoint. It blocks while idle rather than polling.
+Client sends are nonblocking so a stopped or full client queue cannot stall
+input. A disconnected channel is retired after queued messages drain. The
+compositor reaps terminated children with `wait_nonblock()`.
 
-Normal app close, channel disconnect, and contained user faults all remove the
-app's visible content without terminating the compositor. On compositor exit,
-the demonstration checks that both children are reaped, IPC endpoints/handles/
-messages/waiters are zero, and the display lease can be released and reacquired.
-It verifies that four surface slots can be allocated and a fifth returns
-`-NOSPC`, then releases the lease.
+After both clients exit, the compositor releases and reacquires the graphics
+lease, verifies all four surface slots and the `-NOSPC` limit, and checks that
+IPC endpoints, handles, queued messages, and waiters are reclaimed.
 
-## Build and run
+## Build and verification
 
-Build the explicit demo image and run the production host/QEMU acceptance matrix:
+Build the Aero demo image at the canonical ISO path and run Phase 9B acceptance:
 
 ```powershell
 ./scripts/Build-Phase9A.ps1
-./tests/Phase9A.ps1
+./tests/Phase9B.ps1
 ```
 
-The build reuses the canonical `build/seyrix.iso`; it does not change the normal
-boot path. The test runner checks host-side protocol/composition and existing
-IPC ownership, then runs BIOS QEMU at 64, 128, and 256 MiB plus UEFI at 128 MiB
-when firmware is installed. It attaches only virtual devices and never accesses
-physical disks. Detailed run evidence is recorded in the active engineering
-report.
+The acceptance runner executes deterministic host tests, the Phase 8F graphics
+and wait regressions, the Phase 8G IPC regressions, and the actual compositor
+in BIOS QEMU at 64, 128, and 256 MiB plus UEFI at 128 MiB. QEMU uses one vCPU,
+q35/TCG, a virtual xHCI keyboard and mouse, and no physical disks. QMP
+screenshots receive independent pixel checks for overlap, traffic-light
+controls, focus isolation, dragging, resize notification, fullscreen,
+minimize/restore, and crash containment. Evidence is recorded under
+`build/verification/phase9b-final/`.
 
-This milestone supports two fixed, non-movable windows, simple focus, and basic
-client updates. It does not include a dock, menu bar, window dragging, resizing,
-general-purpose app discovery, multiple workspaces, animations, GPU acceleration,
-themes, or physical-hardware acceptance.
+Physical graphics and input hardware remain untested. The compositor supports
+two demo clients; it does not include app discovery, a Dock, menu bar, desktop
+switching, rounded corners, animations, or GPU acceleration.

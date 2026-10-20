@@ -106,10 +106,11 @@ compiler/linker pipeline. `New-Image.ps1 -Phase8G` explicitly packages their ELF
 plus a malformed-ELF negative fixture. Kernel text never embeds either app.
 See [native IPC API](native-ipc-api.md) for parent-to-child capability inheritance.
 
-Phase 9A adds `aerocomp`, `aero-one`, and `aero-two` through the same native
-pipeline. `scripts/Build-Phase9A.ps1` builds those programs and updates the
-canonical `build/seyrix.iso` with an explicit Phase 9A initramfs profile; normal
-boot remains the existing shell. `tests/Phase9A.ps1` runs host checks followed
-by the BIOS RAM matrix and UEFI where firmware is available. The compositor
-architecture and app protocol are described in
-[Aero compositor](aero-compositor.md).
+Phase 9A introduced `aerocomp`, `aero-one`, and `aero-two` through the same
+native pipeline. Phase 9B adds dragging, resizing, stacking, focus, window
+controls, and a capability-negotiated client resize message. The compositor
+and app protocol are described in [Aero compositor](aero-compositor.md).
+`scripts/Build-Phase9A.ps1` continues to build the demo and update the canonical
+`build/seyrix.iso`; normal boot remains the existing shell.
+`tests/Phase9B.ps1` runs host regressions and the BIOS/UEFI QEMU acceptance
+matrix.

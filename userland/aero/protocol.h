@@ -17,20 +17,28 @@
 #define AERO_MESSAGE_MOUSE 0xA909u
 #define AERO_MESSAGE_CLOSE_REQUEST 0xA90Au
 #define AERO_MESSAGE_CLOSED 0xA90Bu
+#define AERO_MESSAGE_RESIZE 0xA90Cu
+#define AERO_MESSAGE_RESIZE_ACK 0xA90Du
 
-#define AERO_CLIENT_WIDTH_MAX 72u
-#define AERO_CLIENT_HEIGHT_MAX 36u
+#define AERO_CAP_RESIZE 0x00000001u
+#define AERO_CAPABILITIES_SUPPORTED AERO_CAP_RESIZE
+#define AERO_CLIENT_WIDTH_MAX 640u
+#define AERO_CLIENT_HEIGHT_MAX 360u
+#define AERO_RESIZE_WIDTH_MIN 96u
+#define AERO_RESIZE_HEIGHT_MIN 64u
 #define AERO_PIXEL_HEADER_SIZE 16u
 #define AERO_PIXEL_CHUNK_MAX ((IPC_PAYLOAD-AERO_PIXEL_HEADER_SIZE)/sizeof(uint32_t))
 #define AERO_KEY_ESCAPE 41u
 #define AERO_KEY_TAB 43u
+#define AERO_KEY_F9 66u
 #define AERO_KEY_F12 69u
 
-struct aero_register { uint16_t version, app_id; uint32_t reserved; };
+struct aero_register { uint16_t version, app_id; uint32_t capabilities; };
 struct aero_registered { uint16_t version, reserved; uint32_t app_id; };
 struct aero_create { uint16_t version, width, height, reserved; };
 struct aero_created { uint16_t version, reserved; uint32_t window_id; };
 struct aero_pixel_update { uint16_t version, reserved; uint32_t window_id, offset; uint16_t count, reserved2; };
+struct aero_resize { uint16_t version, width, height, reserved; uint32_t window_id, serial; };
 struct aero_ready { uint16_t version, reserved; uint32_t window_id; };
 struct aero_focus { uint16_t version, focused; uint32_t window_id; };
 struct aero_key { uint16_t version, pressed; uint32_t window_id, usage; };
@@ -42,6 +50,7 @@ _Static_assert(sizeof(struct aero_registered)==8, "Aero registration response AB
 _Static_assert(sizeof(struct aero_create)==8, "Aero create ABI");
 _Static_assert(sizeof(struct aero_created)==8, "Aero create response ABI");
 _Static_assert(sizeof(struct aero_pixel_update)==AERO_PIXEL_HEADER_SIZE, "Aero pixel update ABI");
+_Static_assert(sizeof(struct aero_resize)==16, "Aero resize ABI");
 _Static_assert(sizeof(struct aero_ready)==8, "Aero ready ABI");
 _Static_assert(sizeof(struct aero_focus)==8, "Aero focus ABI");
 _Static_assert(sizeof(struct aero_key)==12, "Aero keyboard ABI");
