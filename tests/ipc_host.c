@@ -205,12 +205,14 @@ void process_terminate(struct process *owner) { ipc_cleanup(owner);owner->termin
 void thread_reap(void) { }
 void process_reap(void) { }
 int64_t process_wait(uint64_t pid) { (void)pid;return 0; }
+int64_t process_wait_nonblock(uint64_t pid) { (void)pid;return -SEYRIX_ERR_AGAIN; }
 __declspec(dllexport) int ipc_spawn_test(void)
 {
     const char path[]="/bin/ipcclient",a[]="ipcclient",b[]="exchange";
     const uint64_t vector[]={0x401200,0x401240};
     CHECK(usercopy_to(0x401000,path,sizeof(path)) && usercopy_to(0x401100,vector,sizeof(vector)));
     CHECK(usercopy_to(vector[0],a,sizeof(a)) && usercopy_to(vector[1],b,sizeof(b)));
+    p.capabilities=PROCESS_CAP_ALL;
     for(unsigned int mode=0;mode<8;++mode) {
         CHECK(setup()==0);spawn_mode=mode;thread_publications=0;
         struct syscall_frame f={.rax=SEYRIX_SYS_SPAWN_IPC,.rdi=0x401000,.rsi=2,.rdx=0x401100,.r10=handles.side[0]};
@@ -221,6 +223,7 @@ __declspec(dllexport) int ipc_spawn_test(void)
             CHECK(publication_safe && thread_publications==1 && spawn_child.parent_pid==p.pid);
             CHECK(!ipc_owned(&p,handles.side[0]) && ipc_owned(&spawn_child,handles.side[0]));
             CHECK(spawn_child.inherited_ipc==handles.side[0]);
+            CHECK(spawn_child.capabilities==0);
         } else {
             CHECK(!thread_publications && !spawn_child.inherited_ipc);
             if(mode!=3 && mode!=4) {CHECK(ipc_owned(&p,handles.side[0]));}
@@ -230,8 +233,12 @@ __declspec(dllexport) int ipc_spawn_test(void)
     CHECK(setup()==0);spawn_mode=6;
     struct syscall_frame plain={.rax=SEYRIX_SYS_SPAWN,.rdi=0x401000,.rsi=2,.rdx=0x401100,.r10=handles.side[0]};
     CHECK(native_syscall(&plain,&p)==77 && !spawn_child.inherited_ipc && ipc_owned(&p,handles.side[0]));
+    CHECK(spawn_child.capabilities==PROCESS_CAP_GRAPHICS);
     plain.rax=SEYRIX_SYS_SPAWN_IPC;plain.r10=UINT64_MAX;
     CHECK(native_syscall(&plain,&p)==-SEYRIX_ERR_BADF);
+    struct syscall_frame wait_frame={.rax=SEYRIX_SYS_WAIT,.rdi=77,.rsi=SEYRIX_WAIT_NOHANG};
+    CHECK(native_syscall(&wait_frame,&p)==-SEYRIX_ERR_AGAIN);
+    wait_frame.rsi=SEYRIX_WAIT_NOHANG+1;CHECK(native_syscall(&wait_frame,&p)==-SEYRIX_ERR_INVAL);
     ipc_cleanup(&p);ipc_cleanup(&child);ipc_cleanup(&spawn_child);
     struct ipc_stats s;ipc_snapshot(&s);CHECK(!s.endpoints && !s.handles && !s.waiters && !s.messages && !irq_depth);return 0;
 }

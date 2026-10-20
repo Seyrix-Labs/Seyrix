@@ -12,7 +12,11 @@ int64_t native_syscall(struct syscall_frame *f, struct process *p)
 {
     bool inherit = f->rax == SEYRIX_SYS_SPAWN_IPC;
     if (inherit && !ipc_owned(p,f->r10)) { return -SEYRIX_ERR_BADF; }
-    if (f->rax == SEYRIX_SYS_WAIT) { return process_wait(f->rdi); }
+    if (f->rax == SEYRIX_SYS_WAIT) {
+        if (f->rsi==0) { return process_wait(f->rdi); }
+        if (f->rsi==SEYRIX_WAIT_NOHANG) { return process_wait_nonblock(f->rdi); }
+        return -SEYRIX_ERR_INVAL;
+    }
     if (f->rax == SEYRIX_SYS_READDIR) {
         struct file *file = fd_get(p,f->rdi); struct seyrix_dirent entry;
         if (!file) { return -SEYRIX_ERR_BADF; }
@@ -58,8 +62,9 @@ int64_t native_syscall(struct syscall_frame *f, struct process *p)
     }
     struct process *child = process_create(); uint64_t entry;
     if (!child) { vfs_close(file); return -SEYRIX_ERR_NOMEM; }
-    /* Only graphics is inherited by ordinary applications. */
-    child->capabilities = p->capabilities & PROCESS_CAP_GRAPHICS;
+    /* Ordinary shell launches may request graphics through the existing
+     * grant. IPC-spawned clients receive only their moved IPC handle. */
+    child->capabilities = inherit ? 0 : p->capabilities & PROCESS_CAP_GRAPHICS;
 #ifdef SEYRIX_PHASE8A
     /* Isolated test kernels explicitly grant the immutable boot fixture only. */
     if (initramfs_fixture_admin(file->node)) {

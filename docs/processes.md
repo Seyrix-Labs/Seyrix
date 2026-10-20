@@ -176,3 +176,15 @@ The common termination path revokes all IPC sides at cancellation request,
 including when worker I/O delays final teardown. Peer waits wake immediately;
 process/mapping reap still follows the existing lifetime guards. See
 [IPC design](phase8g-design.md) and [native API](native-ipc-api.md).
+
+## Phase 9A Aero process model
+
+The explicit Phase 9A demonstration starts `aerocomp` from the shell's existing
+graphics grant. The compositor owns the display lease and creates two clients
+with `spawn_ipc`. Those children receive only their moved IPC endpoint and no
+graphics capability; ordinary shell `spawn` behavior remains unchanged. IPC
+payloads are copied and bounded, with no shared memory or cross-process address
+mapping. `WAIT` accepts `SEYRIX_WAIT_NOHANG` and `wait_nonblock(pid)` returns
+`-AGAIN` while an owned child is still running, allowing the compositor to
+reap exited applications without blocking its event loop. See
+[Aero compositor](aero-compositor.md).

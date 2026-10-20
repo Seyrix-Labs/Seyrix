@@ -399,7 +399,7 @@ void process_irq_check(const struct exception_frame *f)
     if (f->vector == 32 && tty_waiting()) { ++irqs_while_stdin_waiting; }
 }
 
-int64_t process_wait(uint64_t pid)
+static int64_t wait_child(uint64_t pid,bool block)
 {
     struct process *parent = thread_current_process(), *child = 0;
     for (unsigned int i = 0; i < LIMIT; ++i) {
@@ -408,6 +408,7 @@ int64_t process_wait(uint64_t pid)
     if (!child) { return -SEYRIX_ERR_CHILD; }
     uint64_t waiter=thread_current_id();
     if (child->waiter && child->waiter!=waiter) { return -SEYRIX_ERR_BUSY; }
+    if (!block && !child->terminated) { return -SEYRIX_ERR_AGAIN; }
     child->waiter=waiter;
     while (!child->terminated) {
         arch_syscall_block();
@@ -418,3 +419,5 @@ int64_t process_wait(uint64_t pid)
     ++waits;
     return status;
 }
+int64_t process_wait(uint64_t pid) { return wait_child(pid,true); }
+int64_t process_wait_nonblock(uint64_t pid) { return wait_child(pid,false); }

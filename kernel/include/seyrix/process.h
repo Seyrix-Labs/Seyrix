@@ -56,6 +56,7 @@ void process_memory_usercopy_test(struct process *p);
 void process_terminate(struct process *p);
 void process_reap(void);
 int64_t process_wait(uint64_t pid);
+int64_t process_wait_nonblock(uint64_t pid);
 unsigned int process_live_count(void);
 void process_interactive_stats(void);
 void process_irq_check(const struct exception_frame *f);

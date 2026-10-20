@@ -21,6 +21,7 @@ int64_t readdir(int64_t fd, struct seyrix_dirent *entry);
 int64_t spawn(const char *path);
 int64_t spawn_args(const char *path, unsigned int argc, const char *const argv[]);
 int64_t wait(int64_t pid);
+int64_t wait_nonblock(int64_t pid);
 int64_t clear(void);
 int64_t storage_info(void);
 int64_t mount(const char *,const char *);

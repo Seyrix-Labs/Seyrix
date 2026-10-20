@@ -90,25 +90,40 @@ second distinct waiter returns BUSY. Cleanup wakes and clears the waiter.
 Sequence saturation refuses new events rather than wrapping.
 
 `GFX_WAIT_ANY` (operation 17 on syscall 22) waits on the graphics event queue,
-an owned IPC receive handle, or both. Pass `(GFX_WAIT_ANY, graphics_token,
+an owned IPC receive handle, or both. `gfx_wait_any(token, handle, sources)`
+uses the legacy single-handle form: pass `(GFX_WAIT_ANY, graphics_token,
 ipc_handle, sources, 0, 0)`. `GFX_WAIT_GRAPHICS` is bit 0 and
-`GFX_WAIT_IPC` is bit 1; `GFX_WAIT_SOURCES` selects both. A source not selected
-must have a zero handle/token. The nonzero supported mask is bounded and
-validated. The call returns the ready bitmask, including both bits when both
-queues are ready. It does not dequeue a graphics event or IPC message; consume
-each through its existing `GFX_EVENT` or `IPC_RECEIVE` operation.
+`GFX_WAIT_IPC` is bit 1; `GFX_WAIT_SOURCES` selects both. An unselected
+graphics token or IPC handle must be zero.
+
+`gfx_wait_any_set(token, &set, sources)` extends the same operation to wait on
+up to two owned IPC receive handles atomically with optional graphics input.
+Set `GFX_WAIT_IPC_SET` instead of `GFX_WAIT_IPC`; the argument is a
+`gfx_ipc_wait_set` with count 1–2, zero reserved fields, distinct nonzero
+handles, and zero unused entries. In this form result bit 0 is graphics, and
+result bits 1 and 2 identify IPC handles 0 and 1. The set selector itself is
+not a result bit. A drained disconnected peer is reported as ready in set mode
+so the caller can retire that channel while continuing to wait on the others;
+the legacy single-handle form retains its `-PIPE` result after queued messages
+drain.
+
+Both forms return the ready bitmask and consume neither graphics events nor
+IPC messages. Consume them through `GFX_EVENT` and `IPC_RECEIVE`. Invalid masks,
+handle combinations, or wait-set layouts return `-INVAL`; foreign or moved IPC
+handles return `-BADF`.
 
 The readiness check, graphics waiter slot and existing IPC receiver waiter slot
 are coordinated with IF clear through `thread_block_locked()`. Event producers
 enqueue before waking the registered thread. After any wake, the syscall removes
-its registrations and checks both predicates again. Graphics overflow/resync
+its registrations and checks all predicates again. Graphics overflow/resync
 and device-disconnect events count as graphics readiness. A revoked graphics
 lease returns ACCESS; a closed/moved IPC handle returns BADF; a disconnected IPC
-peer returns PIPE after queued messages drain. If graphics is ready at the same
-time the peer has disconnected with no queued message, graphics readiness is
-returned first and PIPE is reported by the next wait. A competing graphics
-waiter or exhausted bounded IPC waiter slots returns BUSY. No event is consumed
-by readiness inspection.
+peer returns PIPE after queued messages drain in the legacy single-handle form.
+If graphics is ready at the same time that peer has disconnected, graphics
+readiness is returned first. In set mode a drained disconnected peer instead
+returns its per-handle ready bit. A competing graphics waiter or exhausted
+bounded IPC waiter slots returns BUSY. No event is consumed by readiness
+inspection.
 
 DIAGNOSTICS snapshots queue high water, latest-sample age maximum, coalescing,
 drops, delivered report interval extrema/count, presentation count/submitted
@@ -160,5 +175,7 @@ fixture; its test-only operation 7 starts a kernel worker that cancels the owner
 with status 125. Ordinary kernels return -INVAL for that operation. The normal
 image retains its existing archive membership; `-Phase8F` adds the demo ELF.
 
-Physical graphics/mouse portability is unverified. No compositor, window manager,
-GPU acceleration, desktop theme, shared surface or Phase 8G interface is included.
+Phase 9A adds the first userspace Aero compositor; see
+[Aero compositor](aero-compositor.md). Physical graphics and mouse portability,
+GPU acceleration, desktop themes, and shared surfaces remain unverified or
+unsupported.

@@ -1,9 +1,10 @@
-param([switch]$Phase8A,[switch]$Phase8B,[switch]$Phase8C,[switch]$Phase8E,[switch]$Phase8F,[switch]$Phase8G,[switch]$Hardening,[switch]$UsbStorageWriteExperimental,[string]$ExperimentalOutputRoot='',[switch]$UsbStorageRebootVerifier,[string]$VerifierOutputRoot='',[string]$VerifierManifest='',[switch]$UsbStoragePhysicalPreflight,[string]$PhysicalPreflightOutputRoot='')
-if ($UsbStorageWriteExperimental -and ($Phase8A -or $Phase8B -or $Phase8C -or $Phase8E -or $Phase8F -or $Phase8G -or $Hardening)) { throw 'USB storage write experiment image excludes filesystem builds.' }
-if ($UsbStorageRebootVerifier -and ($UsbStorageWriteExperimental -or $Phase8A -or $Phase8B -or $Phase8C -or $Phase8E -or $Phase8F -or $Phase8G -or $Hardening -or !$VerifierOutputRoot -or !$VerifierManifest)) { throw 'USB reboot verifier packaging requires its isolated output root and external manifest; filesystem and writer modes are forbidden.' }
-if ($UsbStoragePhysicalPreflight -and ($UsbStorageWriteExperimental -or $UsbStorageRebootVerifier -or $Phase8A -or $Phase8B -or $Phase8C -or $Phase8E -or $Phase8F -or $Phase8G -or $Hardening -or !$PhysicalPreflightOutputRoot)) { throw 'USB physical preflight packaging requires its isolated output root and excludes filesystems, writer, and reboot verifier modes.' }
+param([switch]$Phase8A,[switch]$Phase8B,[switch]$Phase8C,[switch]$Phase8E,[switch]$Phase8F,[switch]$Phase8G,[switch]$Phase9A,[switch]$Hardening,[switch]$UsbStorageWriteExperimental,[string]$ExperimentalOutputRoot='',[switch]$UsbStorageRebootVerifier,[string]$VerifierOutputRoot='',[string]$VerifierManifest='',[switch]$UsbStoragePhysicalPreflight,[string]$PhysicalPreflightOutputRoot='')
+if ($UsbStorageWriteExperimental -and ($Phase8A -or $Phase8B -or $Phase8C -or $Phase8E -or $Phase8F -or $Phase8G -or $Phase9A -or $Hardening)) { throw 'USB storage write experiment image excludes filesystem builds.' }
+if ($UsbStorageRebootVerifier -and ($UsbStorageWriteExperimental -or $Phase8A -or $Phase8B -or $Phase8C -or $Phase8E -or $Phase8F -or $Phase8G -or $Phase9A -or $Hardening -or !$VerifierOutputRoot -or !$VerifierManifest)) { throw 'USB reboot verifier packaging requires its isolated output root and external manifest; filesystem and writer modes are forbidden.' }
+if ($UsbStoragePhysicalPreflight -and ($UsbStorageWriteExperimental -or $UsbStorageRebootVerifier -or $Phase8A -or $Phase8B -or $Phase8C -or $Phase8E -or $Phase8F -or $Phase8G -or $Phase9A -or $Hardening -or !$PhysicalPreflightOutputRoot)) { throw 'USB physical preflight packaging requires its isolated output root and excludes filesystems, writer, and reboot verifier modes.' }
 if (($Phase8C -and ($Phase8A -or $Phase8B)) -or ($Phase8B -and $Phase8A)) { throw 'Select one SXFS format version.' }
 if ($Phase8B -or $Phase8C) { $Phase8A=[switch]::new($true) }
+if ($Phase9A) { $Phase8F=[switch]::new($true); $Phase8G=[switch]::new($true) }
 . "$PSScriptRoot/Common.ps1"
 $imageRoot=$script:Build
 if ($UsbStorageWriteExperimental) {
@@ -88,7 +89,7 @@ if (Test-Path -LiteralPath $stage) {
 }
 New-Item -ItemType Directory -Force "$stage/boot/limine", "$stage/EFI/BOOT" | Out-Null
 Copy-Item -LiteralPath (Join-Path $imageRoot 'seyrix-kernel.elf') -Destination "$stage/boot/seyrix-kernel.elf"
-if (!$UsbStorageWriteExperimental -and !$UsbStorageRebootVerifier -and !$UsbStoragePhysicalPreflight) { & "$PSScriptRoot/New-Initramfs.ps1" -Phase8A:$Phase8A -Phase8E:$Phase8E -Phase8F:$Phase8F -Phase8G:$Phase8G -Hardening:$Hardening }
+if (!$UsbStorageWriteExperimental -and !$UsbStorageRebootVerifier -and !$UsbStoragePhysicalPreflight) { & "$PSScriptRoot/New-Initramfs.ps1" -Phase8A:$Phase8A -Phase8E:$Phase8E -Phase8F:$Phase8F -Phase8G:$Phase8G -Phase9A:$Phase9A -Hardening:$Hardening }
 Copy-Item -LiteralPath (Join-Path $imageRoot 'initramfs.sxr') -Destination "$stage/boot/initramfs.sxr"
 Copy-Item -LiteralPath "$script:Root/tools/limine.conf" -Destination "$stage/limine.conf"
 foreach ($file in @('limine-bios.sys', 'limine-bios-cd.bin', 'limine-uefi-cd.bin')) {

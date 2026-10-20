@@ -14,6 +14,10 @@
 #define GFX_WAIT_GRAPHICS 1u
 #define GFX_WAIT_IPC 2u
 #define GFX_WAIT_SOURCES (GFX_WAIT_GRAPHICS | GFX_WAIT_IPC)
+/* Wait on a bounded set of owned IPC handles plus optional graphics input.
+ * The legacy single-handle GFX_WAIT_IPC source remains unchanged. */
+#define GFX_WAIT_IPC_SET 4u
+#define GFX_WAIT_IPC_SET_MAX 2u
 #define GFX_CLOCK 9u
 #define GFX_RENDER_TIME 10u
 #define GFX_DIAGNOSTICS 11u
@@ -48,6 +52,7 @@ struct gfx_display { uint32_t width, height, format, surface_width, surface_heig
 struct gfx_surface { uint64_t buffer; uint32_t width, height, stride, format; };
 struct gfx_present { uint64_t handle; int32_t x, y; };
 struct gfx_event { uint64_t sequence, dropped; uint32_t type, code; int32_t x, y; uint32_t buttons, value; };
+struct gfx_ipc_wait_set { uint32_t count, reserved; uint64_t handles[GFX_WAIT_IPC_SET_MAX]; };
 /* Diagnostic clock: validated invariant TSC when available, delivered PIT
  * otherwise. Zero never proves zero physical latency. Existing ABI retained. */
 struct gfx_diagnostics {
@@ -67,4 +72,5 @@ _Static_assert(sizeof(struct gfx_display)==24, "Display ABI");
 _Static_assert(sizeof(struct gfx_surface)==24, "Surface ABI");
 _Static_assert(sizeof(struct gfx_present)==16, "Present ABI");
 _Static_assert(sizeof(struct gfx_event)==40, "Event ABI");
+_Static_assert(sizeof(struct gfx_ipc_wait_set)==24, "IPC wait set ABI");
 #endif

@@ -3,6 +3,8 @@
 Status: Phases 0–5C boot, CPU/memory, scheduling, isolated processes, the native
 syscall entry path, safe user-copy foundations, and a minimal ELF loader are
 implemented alongside read-only VFS/initramfs and process-local descriptors.
+Later work adds owned graphics, bounded IPC, and the first Ring 3 Aero
+compositor; see [Aero compositor](aero-compositor.md).
 See [verification procedures](verification.md) for available checks.
 Phase6A adds PCI/xHCI/HID keyboard support; physical acceptance is tracked
 separately; see [HID keyboard](hid-keyboard.md) and [hardware compatibility](hardware-compatibility.md).
@@ -49,8 +51,9 @@ Decisions:
 - BIOS CD boot is the tested baseline. The ISO includes EFI boot assets; UEFI
   and hardware support require separate verification.
 - Serial diagnostics remain mandatory. The existing physical framebuffer path
-  and owned-paging presentation are retained; fonts, compositor, and GUI remain
-  deferred.
+  and owned-paging presentation are retained. Phase 9A adds a small tiled
+  software compositor in Ring 3; GPU acceleration and a general desktop
+  environment remain deferred.
 - Kernel selectors 0x08/0x10, Phase 4 IRET user selectors 0x1b/0x23, dedicated
   SYSRET user selectors 0x33/0x2b, and TSS selector 0x38. STAR selector ordering
   requires the SYSRET SS selector to precede CS by eight bytes.

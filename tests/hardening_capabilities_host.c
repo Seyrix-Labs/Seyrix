@@ -57,7 +57,7 @@ int main(void)
     struct syscall_frame f={.rax=SEYRIX_SYS_SPAWN,.rdi=(uintptr_t)"/bin/hello"};
     CHECK(native_syscall(&f,&parent)==23 && child.parent_pid==17 && published_caps==PROCESS_CAP_GRAPHICS && host_if);
     f.rax=SEYRIX_SYS_SPAWN_IPC;f.r10=9;
-    CHECK(native_syscall(&f,&parent)==23 && published_caps==PROCESS_CAP_GRAPHICS);
+    CHECK(native_syscall(&f,&parent)==23 && published_caps==0);
     f.rax=SEYRIX_SYS_SPAWN;f.rdi=(uintptr_t)"/bin/sxfstest";
 #ifdef SEYRIX_PHASE8A
     uint32_t expected=PROCESS_CAP_GRAPHICS|PROCESS_CAP_MOUNT|PROCESS_CAP_FS_ADMIN;

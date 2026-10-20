@@ -63,13 +63,33 @@ static void wake_waiter(uint64_t now)
 }
 static int64_t wait_any(struct syscall_frame *f,struct process *p)
 {
-    uint64_t sources=f->r10, graphics_token=f->rsi, ipc_handle=f->rdx;
+    uint64_t sources=f->r10, graphics_token=f->rsi;
     bool wait_graphics=(sources&GFX_WAIT_GRAPHICS)!=0;
     bool wait_ipc=(sources&GFX_WAIT_IPC)!=0;
-    if(!sources || (sources&~(uint64_t)GFX_WAIT_SOURCES) ||
-       wait_graphics!=(graphics_token!=0) || wait_ipc!=(ipc_handle!=0)) {
+    bool wait_ipc_set=(sources&GFX_WAIT_IPC_SET)!=0;
+    if(!sources || (sources&~(uint64_t)(GFX_WAIT_SOURCES|GFX_WAIT_IPC_SET)) ||
+       (wait_ipc && wait_ipc_set) || wait_graphics!=(graphics_token!=0)) {
         return -SEYRIX_ERR_INVAL;
     }
+    uint64_t ipc_handles[GFX_WAIT_IPC_SET_MAX]={0};
+    unsigned int ipc_count=0;
+    if(wait_ipc) {
+        if(!f->rdx) { return -SEYRIX_ERR_INVAL; }
+        ipc_handles[0]=f->rdx; ipc_count=1;
+    } else if(wait_ipc_set) {
+        struct gfx_ipc_wait_set set;
+        if(!f->rdx || !usercopy_from(&set,f->rdx,sizeof(set))) { return -SEYRIX_ERR_FAULT; }
+        if(set.reserved || !set.count || set.count>GFX_WAIT_IPC_SET_MAX) { return -SEYRIX_ERR_INVAL; }
+        ipc_count=set.count;
+        for(unsigned int i=0;i<GFX_WAIT_IPC_SET_MAX;++i) {
+            if(i<ipc_count) {
+                if(!set.handles[i]) { return -SEYRIX_ERR_INVAL; }
+                ipc_handles[i]=set.handles[i];
+                for(unsigned int j=0;j<i;++j) { if(ipc_handles[j]==ipc_handles[i]) { return -SEYRIX_ERR_INVAL; } }
+            } else if(set.handles[i]) { return -SEYRIX_ERR_INVAL; }
+        }
+    } else if(f->rdx) { return -SEYRIX_ERR_INVAL; }
+    if(!wait_graphics && !ipc_count) { return -SEYRIX_ERR_INVAL; }
 
     /* One IF-clear critical section covers both readiness predicates, waiter
      * registration, and the scheduler's BLOCKED transition. IRQ producers
@@ -82,39 +102,45 @@ static int64_t wait_any(struct syscall_frame *f,struct process *p)
         if(p->terminated || p->termination_pending) { result=-SEYRIX_ERR_ACCESS; break; }
         if(wait_graphics && (owner!=p->pid || token!=graphics_token)) { result=-SEYRIX_ERR_ACCESS; break; }
 
-        uint64_t ready=0;
-        if(wait_graphics && (used || overflow)) { ready|=GFX_WAIT_GRAPHICS; }
-        int64_t ipc_state=0;
-        if(wait_ipc) {
-            ipc_state=ipc_wait_probe(p,ipc_handle);
-            if(ipc_state==-SEYRIX_ERR_BADF) { result=ipc_state; break; }
-            if(ipc_state>0) { ready|=GFX_WAIT_IPC; }
+        uint64_t ready=wait_graphics && (used || overflow) ? GFX_WAIT_GRAPHICS : 0;
+        int64_t ipc_error=0;
+        for(unsigned int i=0;i<ipc_count;++i) {
+            int64_t state=ipc_wait_probe(p,ipc_handles[i]);
+            if(state==-SEYRIX_ERR_BADF) { ipc_error=state; break; }
+            if(state>0 || (wait_ipc_set && state==-SEYRIX_ERR_PIPE)) { ready|=UINT64_C(1)<<(i+1); }
+            else if(state<0) { ipc_error=state; }
         }
-        /* A ready source is returned even if the peer has also closed. The
-         * next wait reports PIPE after that ready source has been consumed. */
+        if(ipc_error==-SEYRIX_ERR_BADF) { result=ipc_error; break; }
+        /* The set form reports a drained peer disconnect as readiness so one
+         * dead channel can be retired while the other remains active. */
         if(ready) { result=(int64_t)ready; break; }
-        if(ipc_state<0) { result=ipc_state; break; }
+        if(ipc_error) { result=ipc_error; break; }
 
-        bool graphics_registered=false;
+        bool graphics_registered=false, ipc_registered=false;
         if(wait_graphics) {
             if(waiter && waiter!=id) { result=-SEYRIX_ERR_BUSY; break; }
             waiter=id; graphics_registered=true;
         }
-        if(wait_ipc) {
-            int64_t registered=ipc_wait_register(p,ipc_handle,id);
+        for(unsigned int i=0;i<ipc_count;++i) {
+            int64_t registered=ipc_wait_register(p,ipc_handles[i],id);
             if(registered<0) {
-                if(graphics_registered && waiter==id) { waiter=0; }
-                result=registered; break;
+                if(wait_ipc_set && registered==-SEYRIX_ERR_PIPE) { ready|=UINT64_C(1)<<(i+1); }
+                else { ipc_error=registered; }
+                break;
             }
-            if(registered>0) {
-                if(graphics_registered && waiter==id) { waiter=0; }
-                continue;
-            }
+            if(registered>0) { ready|=UINT64_C(1)<<(i+1); break; }
+            ipc_registered=true;
+        }
+        if(ready || ipc_error) {
+            if(ipc_registered) { ipc_wait_unregister(id); }
+            if(graphics_registered && waiter==id) { waiter=0; }
+            result=ready ? (int64_t)ready : ipc_error;
+            break;
         }
 
         arch_syscall_block();
         if(graphics_registered && waiter==id) { waiter=0; }
-        if(wait_ipc) { ipc_wait_unregister(id); }
+        if(ipc_registered) { ipc_wait_unregister(id); }
         if(wake_timed) {
             graphics_latency_sample(GFX_STAGE_WAKE,latency_time_ns()-wake_at);
             wake_timed=false;

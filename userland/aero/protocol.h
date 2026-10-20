@@ -1,0 +1,51 @@
+#ifndef SEYRIX_AERO_PROTOCOL_H
+#define SEYRIX_AERO_PROTOCOL_H
+#include <stdint.h>
+#include <seyrix/ipc_abi.h>
+
+#define AERO_PROTOCOL_VERSION 1u
+#define AERO_APP_ONE 1u
+#define AERO_APP_TWO 2u
+#define AERO_MESSAGE_REGISTER 0xA901u
+#define AERO_MESSAGE_REGISTERED 0xA902u
+#define AERO_MESSAGE_CREATE 0xA903u
+#define AERO_MESSAGE_CREATED 0xA904u
+#define AERO_MESSAGE_PIXELS 0xA905u
+#define AERO_MESSAGE_READY 0xA906u
+#define AERO_MESSAGE_FOCUS 0xA907u
+#define AERO_MESSAGE_KEY 0xA908u
+#define AERO_MESSAGE_MOUSE 0xA909u
+#define AERO_MESSAGE_CLOSE_REQUEST 0xA90Au
+#define AERO_MESSAGE_CLOSED 0xA90Bu
+
+#define AERO_CLIENT_WIDTH_MAX 72u
+#define AERO_CLIENT_HEIGHT_MAX 36u
+#define AERO_PIXEL_HEADER_SIZE 16u
+#define AERO_PIXEL_CHUNK_MAX ((IPC_PAYLOAD-AERO_PIXEL_HEADER_SIZE)/sizeof(uint32_t))
+#define AERO_KEY_ESCAPE 41u
+#define AERO_KEY_TAB 43u
+#define AERO_KEY_F12 69u
+
+struct aero_register { uint16_t version, app_id; uint32_t reserved; };
+struct aero_registered { uint16_t version, reserved; uint32_t app_id; };
+struct aero_create { uint16_t version, width, height, reserved; };
+struct aero_created { uint16_t version, reserved; uint32_t window_id; };
+struct aero_pixel_update { uint16_t version, reserved; uint32_t window_id, offset; uint16_t count, reserved2; };
+struct aero_ready { uint16_t version, reserved; uint32_t window_id; };
+struct aero_focus { uint16_t version, focused; uint32_t window_id; };
+struct aero_key { uint16_t version, pressed; uint32_t window_id, usage; };
+struct aero_mouse { uint16_t version, type; uint32_t window_id; int16_t x, y; uint32_t buttons, code, value; };
+struct aero_close { uint16_t version, reserved; uint32_t window_id; };
+
+_Static_assert(sizeof(struct aero_register)==8, "Aero registration ABI");
+_Static_assert(sizeof(struct aero_registered)==8, "Aero registration response ABI");
+_Static_assert(sizeof(struct aero_create)==8, "Aero create ABI");
+_Static_assert(sizeof(struct aero_created)==8, "Aero create response ABI");
+_Static_assert(sizeof(struct aero_pixel_update)==AERO_PIXEL_HEADER_SIZE, "Aero pixel update ABI");
+_Static_assert(sizeof(struct aero_ready)==8, "Aero ready ABI");
+_Static_assert(sizeof(struct aero_focus)==8, "Aero focus ABI");
+_Static_assert(sizeof(struct aero_key)==12, "Aero keyboard ABI");
+_Static_assert(sizeof(struct aero_mouse)==24, "Aero mouse ABI");
+_Static_assert(sizeof(struct aero_close)==8, "Aero close ABI");
+
+#endif

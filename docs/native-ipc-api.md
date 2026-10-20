@@ -25,6 +25,8 @@ ipc_close(pair.side[0]);
 
 The child calls `ipc_inherited()` for its moved handle. Existing `spawn` and
 `spawn_args` inherit no IPC handles, even if a live handle value is in argv.
+`spawn_ipc` moves only the requested endpoint and grants the child no graphics
+capability; the child cannot acquire display ownership through that spawn.
 There is no operation that opens an endpoint by PID, public ID or token value.
 Handles are caller-owned, non-reused generation values; knowing one never grants
 access to another process's table. Spawn moves one side; it does not duplicate
@@ -43,9 +45,11 @@ it. A child may explicitly move its inherited side to its own child later.
 Graphics applications that need one blocking loop for both inputs can call
 `gfx_wait_any(graphics_token, ipc_handle, GFX_WAIT_SOURCES)` from
 `<seyrix/graphics.h>`. It returns the ready-source bitmask and leaves both
-queues untouched; use `GFX_EVENT` and `IPC_RECEIVE` to consume data. The
-combined wait behavior and errors are documented in
-[the native graphics API](native-graphics-api.md).
+queues untouched; use `GFX_EVENT` and `IPC_RECEIVE` to consume data. The legacy
+form supports one IPC handle. `gfx_wait_any_set` uses the same syscall to
+atomically wait on graphics and up to two IPC handles; set-mode readiness bits
+identify each handle, and a disconnected drained channel is reported ready for
+cleanup. Validation and errors are documented in [the native graphics API](native-graphics-api.md).
 
 Both send and receive block by default. `IPC_NONBLOCK` (1) returns -AGAIN (11)
 on full/empty queues; other flag bits return -INVAL (22). A send source is copied
@@ -70,7 +74,9 @@ peer drains any incoming messages already queued, then receive returns -PIPE.
 Messages destined for the closed side are discarded. Closing the final side
 reclaims the pair. Blocked operations whose own handle is closed or moved return
 -BADF if the owning thread survives. Process cancellation retires its blocked
-threads; peer waits wake and observe disconnection.
+threads; peer waits wake and observe disconnection. A wait set treats a
+disconnected, drained endpoint as ready so a service can drop that handle and
+keep waiting on remaining channels.
 
 Low-level syscall 23 arguments are `(operation, handle, record, flags, 0, 0)`.
 PAIR and STATS use the record pointer; INHERITED takes no arguments. CLOSE uses
@@ -91,4 +97,5 @@ Build and package the independent examples:
 The complete runner rebuilds apps, tests 64/128/256 MiB native sessions and
 isolated lifecycle fixtures, executes configured regressions, saves hashes and
 restores the ordinary image. `-SkipRegression` cannot establish full acceptance.
-No physical disk, SMP, shared-memory transport or GUI protocol is included.
+No physical disk, SMP or shared-memory transport is included. Phase 9A's bounded
+Aero application protocol is described in [Aero compositor](aero-compositor.md).

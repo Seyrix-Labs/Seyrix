@@ -1,4 +1,4 @@
-param([switch]$Phase8A, [switch]$Phase8E,[switch]$Phase8F,[switch]$Phase8G,[switch]$Hardening)
+param([switch]$Phase8A, [switch]$Phase8E,[switch]$Phase8F,[switch]$Phase8G,[switch]$Phase9A,[switch]$Hardening)
 . "$PSScriptRoot/Common.ps1"
 $entries = @(
     @{Path='/bin'; Type=1; Data=[byte[]]@()},
@@ -19,6 +19,11 @@ if ($Phase8F) {
 if ($Phase8G) {
     $entries += @{Path='/bin/ipcbad';Type=0;Data=[Text.Encoding]::ASCII.GetBytes('invalid ELF')}
     foreach ($app in @('ipcserver','ipcclient')) {
+        $entries += @{Path="/bin/$app";Type=0;Data=[IO.File]::ReadAllBytes("$script:Build/$app.elf")}
+    }
+}
+if ($Phase9A) {
+    foreach ($app in @('aerocomp','aero-one','aero-two')) {
         $entries += @{Path="/bin/$app";Type=0;Data=[IO.File]::ReadAllBytes("$script:Build/$app.elf")}
     }
 }

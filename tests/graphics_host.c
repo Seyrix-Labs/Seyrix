@@ -47,18 +47,28 @@ bool framebuffer_graphics_info(struct gfx_display *d)
 void framebuffer_graphics_mode(bool enabled) { mode=enabled; restores+=!enabled; }
 void framebuffer_graphics_present(const uint32_t *p,unsigned int w,unsigned int h,int32_t x,int32_t y)
 { (void)w;(void)h; ++presentations; first=p[0];dest_x=x;dest_y=y; }
-static struct process p={.pid=11,.stdio=true,.capabilities=PROCESS_CAP_GRAPHICS},other={.pid=12,.stdio=true,.capabilities=PROCESS_CAP_GRAPHICS};
+static struct process p={.pid=11,.stdio=true,.capabilities=PROCESS_CAP_GRAPHICS},other={.pid=12,.stdio=true,.capabilities=PROCESS_CAP_GRAPHICS},third={.pid=13,.stdio=true};
 static int64_t call(struct process *process,uint64_t op,uint64_t token,uint64_t argument)
 { struct syscall_frame f={.rdi=op,.rsi=token,.rdx=argument};return graphics_syscall(&f,process); }
 static int64_t ipc_call(struct process *process,uint64_t op,uint64_t handle,uint64_t argument,uint64_t flags)
 { struct syscall_frame f={.rdi=op,.rsi=handle,.rdx=argument,.r10=flags};return ipc_syscall(&f,process); }
 static int64_t wait_any_call(struct process *process,uint64_t graphics_token,uint64_t ipc_handle,uint64_t sources)
 { struct syscall_frame f={.rdi=GFX_WAIT_ANY,.rsi=graphics_token,.rdx=ipc_handle,.r10=sources};return graphics_syscall(&f,process); }
+static int64_t wait_any_set_call(struct process *process,uint64_t graphics_token,uint64_t set_address,uint64_t sources)
+{ struct syscall_frame f={.rdi=GFX_WAIT_ANY,.rsi=graphics_token,.rdx=set_address,.r10=sources};return graphics_syscall(&f,process); }
 enum { BLOCK_DEFAULT, BLOCK_GRAPHICS, BLOCK_IPC, BLOCK_BOTH, BLOCK_CLOSE_PEER, BLOCK_REVOKE_GRAPHICS,
-       BLOCK_DISCONNECT, BLOCK_TERMINATE, BLOCK_FAULT, BLOCK_CLOSE_SELF };
+       BLOCK_DISCONNECT, BLOCK_TERMINATE, BLOCK_FAULT, BLOCK_CLOSE_SELF, BLOCK_IPC_SET_FIRST,
+       BLOCK_IPC_SET_SECOND, BLOCK_IPC_SET_BOTH, BLOCK_CLOSE_SET_SECOND };
 static unsigned int block_action,block_calls;
 static uint64_t wait_owner_handle,wait_peer_handle;
+static uint64_t wait_set_owner_handles[2],wait_set_peer_handles[2];
 static struct ipc_message wait_message={.version=IPC_VERSION,.type=77,.length=1,.data={0x5a}};
+static void send_wait_message(uint64_t handle)
+{
+    (void)usercopy_to(0x400100,&wait_message,sizeof(wait_message));
+    struct process *sender=ipc_owned(&other,handle) ? &other : &third;
+    (void)ipc_call(sender,IPC_SEND,handle,0x400100,0);
+}
 static void host_block_action(void)
 {
     ++block_calls;
@@ -66,10 +76,15 @@ static void host_block_action(void)
     if(action==BLOCK_DEFAULT) { graphics_key(42,true,0); }
     if(action==BLOCK_GRAPHICS || action==BLOCK_BOTH) { graphics_key(43,true,0); }
     if(action==BLOCK_IPC || action==BLOCK_BOTH) {
-        (void)usercopy_to(0x400100,&wait_message,sizeof(wait_message));
-        (void)ipc_call(&other,IPC_SEND,wait_peer_handle,0x400100,0);
+        send_wait_message(wait_peer_handle);
+    }
+    if(action==BLOCK_IPC_SET_FIRST) { send_wait_message(wait_set_peer_handles[0]); }
+    if(action==BLOCK_IPC_SET_SECOND) { send_wait_message(wait_set_peer_handles[1]); }
+    if(action==BLOCK_IPC_SET_BOTH) {
+        send_wait_message(wait_set_peer_handles[0]); send_wait_message(wait_set_peer_handles[1]);
     }
     if(action==BLOCK_CLOSE_PEER) { (void)ipc_call(&other,IPC_CLOSE,wait_peer_handle,0,0); }
+    if(action==BLOCK_CLOSE_SET_SECOND) { (void)ipc_call(&third,IPC_CLOSE,wait_set_peer_handles[1],0,0); }
     if(action==BLOCK_REVOKE_GRAPHICS || action==BLOCK_TERMINATE || action==BLOCK_FAULT) {
         if(action==BLOCK_TERMINATE) { p.termination_pending=true; }
         if(action==BLOCK_FAULT) { p.terminated=true; }
@@ -288,6 +303,33 @@ static int setup_wait_ipc(void)
     CHECK(usercopy_to(0x400100,&wait_message,sizeof(wait_message)));
     return 0;
 }
+static int setup_wait_set(void)
+{
+    ipc_cleanup(&p); ipc_cleanup(&other); ipc_cleanup(&third);
+    p.terminated=p.termination_pending=other.terminated=other.termination_pending=false;
+    third.terminated=third.termination_pending=false;
+    struct gfx_ipc_wait_set set={.count=2};
+    for(unsigned int i=0;i<2;++i) {
+        CHECK(ipc_call(&p,IPC_PAIR,0,0x400400,0)==0);
+        struct ipc_pair pair;
+        CHECK(usercopy_from(&pair,0x400400,sizeof(pair)));
+        struct process *peer=i ? &third : &other;
+        CHECK(ipc_move(&p,peer,pair.side[1]));
+        wait_set_owner_handles[i]=pair.side[0]; wait_set_peer_handles[i]=pair.side[1];
+        set.handles[i]=pair.side[0];
+    }
+    CHECK(usercopy_to(0x400700,&set,sizeof(set)));
+    return 0;
+}
+static int receive_wait_set_message(unsigned int index)
+{
+    CHECK(index<2);
+    CHECK(ipc_call(&p,IPC_RECEIVE,wait_set_owner_handles[index],0x400500,IPC_NONBLOCK)==0);
+    struct ipc_message message;
+    CHECK(usercopy_from(&message,0x400500,sizeof(message)));
+    CHECK(message.version==IPC_VERSION && message.type==wait_message.type && message.length==1 && message.data[0]==0x5a);
+    return 0;
+}
 static int receive_wait_message(void)
 {
     CHECK(ipc_call(&p,IPC_RECEIVE,wait_owner_handle,0x400500,IPC_NONBLOCK)==0);
@@ -402,6 +444,67 @@ __declspec(dllexport) int graphics_wait_any_test(void)
     }
     CHECK(block_calls==blocks+32);
     ipc_cleanup(&p); ipc_cleanup(&other);
+    CHECK(call(&p,GFX_RELEASE,lease,0)==0);
+    return 0;
+}
+
+__declspec(dllexport) int graphics_wait_any_set_test(void)
+{
+    int64_t acquired=call(&p,GFX_ACQUIRE,0,0);CHECK(acquired>0);
+    uint64_t lease=(uint64_t)acquired;
+    CHECK(call(&p,GFX_EVENT,lease,0x400100)==1);
+    int setup=setup_wait_set();if(setup) {return setup;}
+    struct gfx_ipc_wait_set set={.count=2,.handles={wait_set_owner_handles[0],wait_set_owner_handles[1]}};
+    CHECK(usercopy_to(0x400700,&set,sizeof(set)));
+    CHECK(wait_any_set_call(&p,lease,1,GFX_WAIT_GRAPHICS|GFX_WAIT_IPC_SET)==-SEYRIX_ERR_FAULT);
+    set.count=0;PUT(0x400700,set);
+    CHECK(wait_any_set_call(&p,lease,0x400700,GFX_WAIT_GRAPHICS|GFX_WAIT_IPC_SET)==-SEYRIX_ERR_INVAL);
+    set=(struct gfx_ipc_wait_set){.count=3};PUT(0x400700,set);
+    CHECK(wait_any_set_call(&p,lease,0x400700,GFX_WAIT_GRAPHICS|GFX_WAIT_IPC_SET)==-SEYRIX_ERR_INVAL);
+    set=(struct gfx_ipc_wait_set){.count=1,.handles={wait_set_owner_handles[0],wait_set_owner_handles[1]}};PUT(0x400700,set);
+    CHECK(wait_any_set_call(&p,lease,0x400700,GFX_WAIT_GRAPHICS|GFX_WAIT_IPC_SET)==-SEYRIX_ERR_INVAL);
+    set=(struct gfx_ipc_wait_set){.count=2,.handles={wait_set_owner_handles[0],wait_set_owner_handles[0]}};PUT(0x400700,set);
+    CHECK(wait_any_set_call(&p,lease,0x400700,GFX_WAIT_GRAPHICS|GFX_WAIT_IPC_SET)==-SEYRIX_ERR_INVAL);
+    set=(struct gfx_ipc_wait_set){.count=2,.handles={wait_set_owner_handles[0],UINT64_MAX}};PUT(0x400700,set);
+    CHECK(wait_any_set_call(&p,lease,0x400700,GFX_WAIT_GRAPHICS|GFX_WAIT_IPC_SET)==-SEYRIX_ERR_BADF);
+    set=(struct gfx_ipc_wait_set){.count=2,.handles={wait_set_owner_handles[0],wait_set_owner_handles[1]}};PUT(0x400700,set);
+    struct gfx_ipc_wait_set verified;
+    CHECK(usercopy_from(&verified,0x400700,sizeof(verified)) && verified.count==2 && !verified.reserved &&
+          verified.handles[0]==wait_set_owner_handles[0] && verified.handles[1]==wait_set_owner_handles[1]);
+    CHECK(ipc_owned(&p,verified.handles[0]) && ipc_owned(&p,verified.handles[1]));
+    CHECK(ipc_wait_probe(&p,verified.handles[0])==0 && ipc_wait_probe(&p,verified.handles[1])==0);
+
+    send_wait_message(wait_set_peer_handles[1]);
+    CHECK(wait_any_set_call(&p,lease,0x400700,GFX_WAIT_GRAPHICS|GFX_WAIT_IPC_SET)==4);
+    CHECK(receive_wait_set_message(1)==0);
+    unsigned int blocks=block_calls;block_action=BLOCK_IPC_SET_FIRST;
+    int64_t first_ready=wait_any_set_call(&p,lease,0x400700,GFX_WAIT_GRAPHICS|GFX_WAIT_IPC_SET);
+    CHECK(first_ready==2);
+    CHECK(block_calls==blocks+1 && receive_wait_set_message(0)==0);
+    blocks=block_calls;block_action=BLOCK_IPC_SET_SECOND;
+    CHECK(wait_any_set_call(&p,lease,0x400700,GFX_WAIT_GRAPHICS|GFX_WAIT_IPC_SET)==4);
+    CHECK(block_calls==blocks+1 && receive_wait_set_message(1)==0);
+    blocks=block_calls;block_action=BLOCK_IPC_SET_BOTH;
+    CHECK(wait_any_set_call(&p,lease,0x400700,GFX_WAIT_GRAPHICS|GFX_WAIT_IPC_SET)==6);
+    CHECK(block_calls==blocks+1);
+    CHECK(receive_wait_set_message(0)==0 && receive_wait_set_message(1)==0);
+    graphics_key(54,true,0);send_wait_message(wait_set_peer_handles[0]);send_wait_message(wait_set_peer_handles[1]);
+    CHECK(wait_any_set_call(&p,lease,0x400700,GFX_WAIT_GRAPHICS|GFX_WAIT_IPC_SET)==7);
+    struct gfx_event event;
+    CHECK(call(&p,GFX_EVENT,lease,0x400100)==1 && usercopy_from(&event,0x400100,sizeof(event)) && event.code==54);
+    CHECK(receive_wait_set_message(0)==0 && receive_wait_set_message(1)==0);
+
+    struct ipc_stats stats;
+    CHECK(ipc_call(&third,IPC_CLOSE,wait_set_peer_handles[1],0,0)==0);
+    CHECK(wait_any_set_call(&p,lease,0x400700,GFX_WAIT_GRAPHICS|GFX_WAIT_IPC_SET)==4);
+    CHECK(ipc_call(&p,IPC_RECEIVE,wait_set_owner_handles[1],0x400500,IPC_NONBLOCK)==-SEYRIX_ERR_PIPE);
+    CHECK(setup_wait_set()==0);
+    set=(struct gfx_ipc_wait_set){.count=2,.handles={wait_set_owner_handles[0],wait_set_owner_handles[1]}};PUT(0x400700,set);
+    blocks=block_calls;block_action=BLOCK_CLOSE_SET_SECOND;
+    CHECK(wait_any_set_call(&p,lease,0x400700,GFX_WAIT_GRAPHICS|GFX_WAIT_IPC_SET)==4);
+    CHECK(block_calls==blocks+1);
+    ipc_snapshot(&stats);CHECK(stats.waiters==0);
+    ipc_cleanup(&p);ipc_cleanup(&other);ipc_cleanup(&third);
     CHECK(call(&p,GFX_RELEASE,lease,0)==0);
     return 0;
 }

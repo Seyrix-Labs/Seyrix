@@ -22,6 +22,10 @@ static inline int64_t gfx_event(uint64_t token,struct gfx_event *event)
  * neither source. Pass zero for an unused lease or IPC handle. */
 static inline int64_t gfx_wait_any(uint64_t graphics_token,uint64_t ipc_handle,unsigned int sources)
 { return seyrix_syscall6(SEYRIX_SYS_GRAPHICS,GFX_WAIT_ANY,graphics_token,ipc_handle,sources,0,0); }
+/* Same atomic graphics wait with up to GFX_WAIT_IPC_SET_MAX owned IPC
+ * receive handles. IPC result bits 1..count identify the ready set entry. */
+static inline int64_t gfx_wait_any_set(uint64_t graphics_token,const struct gfx_ipc_wait_set *set,unsigned int sources)
+{ return seyrix_syscall6(SEYRIX_SYS_GRAPHICS,GFX_WAIT_ANY,graphics_token,(uint64_t)set,sources,0,0); }
 /* Rendering helpers use bounded tightly packed surfaces, in private RAM. */
 static inline void gfx_pixel(uint32_t *buffer,unsigned int width,unsigned int height,int32_t x,int32_t y,uint32_t color)
 {
