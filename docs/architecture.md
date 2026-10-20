@@ -3,9 +3,9 @@
 Status: Phases 0–5C boot, CPU/memory, scheduling, isolated processes, the native
 syscall entry path, safe user-copy foundations, and a minimal ELF loader are
 implemented alongside read-only VFS/initramfs and process-local descriptors.
-See `phase5c-report.md` for current executed results.
+See [verification procedures](verification.md) for available checks.
 Phase6A adds PCI/xHCI/HID keyboard support; physical acceptance is tracked
-separately in [phase6a-report.md](phase6a-report.md).
+separately; see [HID keyboard](hid-keyboard.md) and [hardware compatibility](hardware-compatibility.md).
 
 Seyrix owns its kernel implementation. Limine supplies only the initial loader
 and boot handoff; no existing kernel, hosted runtime, Windows API, Linux, Cosmos,
@@ -102,7 +102,7 @@ Firmware table views are temporary read-only mappings; parsed state has kernel
 lifetime. MSI and IOAPIC routes share the IRQ subsystem's dynamic vector pool.
 Normal PIC/PIT/PS2 behavior remains; controlled IOAPIC proof uses a focused image.
 No PCI INTx/ECAM, USB hub or xHCI/HID expansion is included. See [ACPI](acpi.md),
-[APIC](apic.md), [IOAPIC](ioapic.md) and the [Phase6B.1 report](phase6b1-report.md).
+[APIC](apic.md), [IOAPIC](ioapic.md) and the [firmware specifications](acpi.md) and [APIC specifications](apic.md).
 
 Phase6B.2 introduces segment-aware PCI config access (validated MCFG ECAM with
 segment-zero mechanism-1 fallback), bounded bridge/multifunction enumeration,
@@ -121,7 +121,7 @@ through ACPI and bridge ancestry to IOAPIC. Drivers use the same generic handle.
 Shared level GSIs have bounded claimed dispatch, one LAPIC EOI per sequence,
 owner-specific gating and safe last-owner quarantine. PIC/PIT/PS2 remain intact.
 See [AML subset](acpi-aml.md), [PCI routing](pci-routing.md) and
-[Phase 6B.3 evidence](phase6b3-report.md). No full AML interpreter, ACPI power
+[PCI routing](pci-routing.md). No full AML interpreter, ACPI power
 management, SMP, IOMMU, interrupt remapping or unrelated device subsystem is added.
 
 ## Phase 6B.4 USB topology

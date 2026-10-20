@@ -3,7 +3,7 @@
 Date: 2026-10-11. Scope: freestanding native applications on the existing
 single-vCPU x86-64 kernel. The prior loader, VFS, process table, scheduler,
 syscall gateway, guarded stacks and owned-frame cleanup remain authoritative.
-See the [preimplementation audit](phase8e-executable-audit.md).
+See the [native application development guide](native-application-development.md).
 
 ## ELF contract
 

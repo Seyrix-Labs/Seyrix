@@ -2,7 +2,7 @@
 
 This inventory examines existing runners and assertions. It is not a substitute
 security scan. A listed case means a test exists; execution results belong to
-the preparation evidence and [stress report](phase8h-stress-report.md).
+the preparation evidence summarized in [the current engineering report](latest-2026-10-20-phase8b5.md).
 Items marked missing below are missing from this selected baseline or require
 additional case mapping; they are not confirmed kernel defects.
 

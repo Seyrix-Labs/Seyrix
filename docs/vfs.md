@@ -5,7 +5,7 @@ unmount, a retained `/initramfs` namespace, per-handle FAT32 metadata, and
 normalization of repeated separators, trailing separators, `.` and `..`.
 The permanent-root and strict caller-path rules below describe Phase5B;
 archive validation retains those strict rules. See the current
-[Phase7B report](phase7b-report.md) for path and mount lifecycle semantics.
+[storage overview](storage.md) for path and mount lifecycle semantics.
 
 `kernel/fs/vfs.c` has no Limine or archive dependency. A filesystem supplies
 lookup and read-at operations through `struct filesystem`. A vnode describes
@@ -51,7 +51,7 @@ validation leaves bytes and offset unchanged. A zero-length read validates its
 descriptor but does not inspect its buffer. EOF returns zero for valid buffers.
 
 See [initramfs format](initramfs.md), [ABI](syscalls.md) and
-[measured acceptance](phase5b-report.md).
+[verification procedures](verification.md).
 
 ## Phase 5C directory handles
 

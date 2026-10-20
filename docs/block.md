@@ -21,7 +21,7 @@ fail without driver submission. Write success means accepted data; only a real
 supported flush supplies the device durability guarantee. Submitted write/flush
 failures may return `BLOCK_WRITE_UNKNOWN`; callers must never replay them
 automatically. Retained offline devices return `BLOCK_OFFLINE`. FAT32 remains
-read-only. See [Phase 7D](phase7d-writable-block-report.md) for backend semantics
+read-only. See [storage safety and status](storage.md) for backend semantics
 and the isolated disposable/physical test policies.
 
 Partition devices share their parent's geometry, carry a first LBA and translate

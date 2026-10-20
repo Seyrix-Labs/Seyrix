@@ -50,6 +50,6 @@ subsystems remain unsupported. USB mouse remains deferred until desktop/windowin
 Phase7C.2 introduced BOT/SCSI storage on USB2 and direct SuperSpeed roots.
 Phase8A removes its writable/flushable SCSI path and adds read-only MBR fallback.
 The current implementation and safety boundaries are in the
-[Phase 8A read-only report](phase8a-usb-mass-storage-readonly.md); the earlier
-[Phase 7C.2 report](phase7c2-usb-storage-report.md) records the original
+[storage overview](storage.md); the earlier
+[storage overview](storage.md) records the original
 implementation and QEMU matrix.

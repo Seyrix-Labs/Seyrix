@@ -36,7 +36,7 @@ of `interrupts.md`, `scheduler.md`, and `vfs.md` predate current capabilities.
 - [Processes](processes.md), [syscalls](syscalls.md), [scheduler](scheduler.md),
   [memory design](phase8d-design.md), [native ELF design](phase8e-design.md).
 - [IPC design](phase8g-design.md), [graphics design](phase8f-design.md),
-  [event wake and timing](phase8f-latency-optimization.md).
+  [graphics design](phase8f-design.md).
 - [VFS](vfs.md), [block contract](block.md), [SXFS v3](phase8c-filesystem-design.md),
   [USB interrupt delivery](usb-interrupts.md).
 

@@ -1,7 +1,7 @@
 # Native IPC API
 
 Phase 8G is COMPLETE within the verified single-vCPU QEMU scope. Acceptance is recorded in
-[Phase 8G acceptance](phase8g-final-acceptance.md).
+[IPC design](phase8g-design.md).
 
 Include `<seyrix/ipc.h>` from `userland/libc/include`. Wrappers return signed
 64-bit results directly; no errno global exists. ABI version 1 uses syscall 23

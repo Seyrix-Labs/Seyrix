@@ -30,7 +30,7 @@ Phase7B adds an explicit native read-only mount/unmount API and a FAT32 driver
 using this block stack. The shell can mount a registered whole device or GPT
 partition at `/`; initramfs remains accessible through `/initramfs`.
 There are still no userspace raw block writes, filesystem writes or automatic
-disk mounts. See [Phase7B engineering report](phase7b-report.md).
+disk mounts. See [VFS](vfs.md).
 
 Phase7C.1 adds standard PCI AHCI controllers (01:06:01) and directly attached
 LBA48 SATA disks, named `sata0`, `sata1`, etc. Each supported port owns a command
@@ -40,17 +40,17 @@ READ DMA EXT and sleep for a generic PCI interrupt. Timer deadlines fail stalled
 ports; uncertain ownership quarantines every associated DMA region. GPT, VFS
 and FAT32 keep the same APIs and implementation. `storage` reports both backend
 inventories, and `storage readtest` tests every root block device through
-`block_read`. See [Phase7C.1 report](phase7c1-ahci-report.md).
+`block_read`. See [AHCI hardware path](hardware-compatibility.md).
 
 `storage ahci` prints cached AHCI initialization diagnostics for every implemented
 port, including absent/rejected ports, link/reset/signature/IDENTIFY evidence and
 publication reasons. It performs no MMIO access, rescans, resets or disk commands.
-See [the AHCI report](phase7c1-ahci-report.md#physical-port-diagnostics-follow-up).
+See [hardware compatibility](hardware-compatibility.md).
 
 Phase7C.2 introduced USB Mass Storage BOT/SCSI through existing xHCI. Phase8A
 locks it to read-only SCSI/block operations and adds bounded primary MBR
 discovery alongside GPT. `usb0`, `usb1`, and their partition children use the
 same block/VFS/FAT32 path and shared `storage readtest`. USB disconnect retires
 unreferenced trees; mounted trees remain offline until unmount. LUN zero only;
-no UAS or media writes. See the [Phase 8A read-only report](phase8a-usb-mass-storage-readonly.md)
-and [Phase 7C.2 history](phase7c2-usb-storage-report.md).
+no UAS or media writes. See the [USB storage path](usb.md)
+and [USB documentation](usb.md).

@@ -105,7 +105,7 @@ maximum. Histograms use powers-of-two microsecond buckets, not exact quantiles.
 Nonempty PIT quantiles use UINT64_MAX for unresolved; empty stages have count 0.
 EVENT_RECEIVED and CURSOR_DONE associate marks with the most recently delivered
 mouse/button event. All three operations require the existing PID/token checks.
-See [the latency optimization report](phase8f-latency-optimization.md) for stage
+See [the native graphics API](native-graphics-api.md) for stage
 boundaries, calibration assumptions and physical retest instructions.
 
 Release, process exit, user fault and completed forced termination revoke all

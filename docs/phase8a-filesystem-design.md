@@ -2,7 +2,7 @@
 
 Date: 2026-10-11. The fixture foundation now has isolated kernel/VFS integration
 and executed separate-QEMU persistence. Final acceptance and regression scope are
-recorded in [phase8a-final-acceptance.md](phase8a-final-acceptance.md).
+recorded in [storage overview](storage.md).
 
 ## Architecture review and decision
 

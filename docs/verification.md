@@ -1,6 +1,6 @@
 # Seyrix verification
 
-## Phase 2 — executed 2026-10-02
+## Phase 2 â€” executed 2026-10-02
 
 The full command below exited **0** under Windows PowerShell **5.1.19041.7725**,
 without WSL. Clang/LLD **22.1.3**, xorriso **1.5.8.pl01**, QEMU **11.0.50**,
@@ -112,7 +112,7 @@ The Phase 1 and Phase 0 sections below are historical records. Their original
 normal-boot IF-clear behavior has been superseded by Phase 2 idle; their fatal-path
 and memory/protection regression assertions were rerun above.
 
-## Phase 1 — executed 2026-10-02
+## Phase 1 â€” executed 2026-10-02
 
 Final full-suite command exited **0** under Windows PowerShell
 **5.1.19041.7725**, on Windows without WSL. Clang/LLD **22.1.3**, Windows xorriso
@@ -270,7 +270,7 @@ The following is the historical Phase 0 record. Its old generated logs have been
 superseded by the Phase 1 suite; the original panic, ELF, halt, tool-error and
 negative-control contracts were executed again above.
 
-# Phase 0 verification — 2026-10-02
+# Phase 0 verification â€” 2026-10-02
 
 Executed on Windows, using PowerShell 7 and Windows PowerShell 5.1. No WSL.
 
@@ -344,14 +344,14 @@ on QMP or the test monitor.
 
 ## Phase 3 (2026-10-04)
 
-Scheduler/kernel-thread implementation and complete Phase 0–2 regressions passed.
-See [Phase 3 engineering report](phase3-report.md) for executed commands, exact
+Scheduler/kernel-thread implementation and complete Phase 0â€“2 regressions passed.
+See [scheduler documentation](scheduler.md) for executed commands, exact
 statistics, preserved evidence, verification limits and deferred hardening.
 
-## Phase 4 — executed 2026-10-04
+## Phase 4 â€” executed 2026-10-04
 
 `./tests/Phase4.ps1 -SkipClean` was actually invoked and returned successfully,
-including the complete Phase0–3 regression suite. All kernel sources were rebuilt
+including the complete Phase0â€“3 regression suite. All kernel sources were rebuilt
 under the original C17 warning/error and ELF protection flags. The final normal
 ELF/ISO was restored and verified at 64/128/256 MiB under BIOS/q35/TCG, one CPU.
 
@@ -367,15 +367,15 @@ switches (including Phase3), 346 user switches, 584 scheduler CR3 changes,
 invariant failures. Mixed stress recreated 20 processes while user/kernel CPU
 workers remained live; 100 further healthy lifecycle cycles followed the faults.
 
-See [Phase4 engineering report](phase4-report.md) and [process contracts](processes.md).
+See [process contracts](processes.md) and [process contracts](processes.md).
 Evidence: build/verification/phase1-suite.log, phase2-suite.log and
 Phase2-Normal-{64,128,256}-{serial,registers,pic,qemu}.log. The gateway remains a
 Phase4 test mechanism; the native syscall and ELF path is covered below.
 
-## Phase 5A — executed 2026-10-05
+## Phase 5A â€” executed 2026-10-05
 
 `tests/Phase5A.ps1` completed from a clean workspace build. It ran the complete
-Phase 0–4 regression suite, then the native ELF/syscall acceptance at 64, 128,
+Phase 0â€“4 regression suite, then the native ELF/syscall acceptance at 64, 128,
 and 256 MiB, and rebuilt/restored the normal ISO. `tests/Inspect-Elf.ps1`
 validated the kernel and standalone hello program: four and two non-W+X LOAD
 segments respectively; the app entry is `0x400000`.
@@ -393,10 +393,10 @@ Full-suite evidence: `build/verification/phase5a-suite.log` and
 under Windows PowerShell 5.1.19041.7725 and PowerShell 7.6.5. Only BIOS/QEMU was
 run; UEFI and physical hardware remain unverified. Phase 5B was not started.
 
-## Phase 5B — executed 2026-10-05
+## Phase 5B â€” executed 2026-10-05
 
 `tests/Phase5B.ps1` passed from a clean build under Windows PowerShell
-5.1.19041.7725, including the complete unchanged Phase 0–5A regression chain,
+5.1.19041.7725, including the complete unchanged Phase 0â€“5A regression chain,
 all fault/panic/negative controls, PMM exhaustion, extended timer tests and
 64/128/256 MiB matrices. It validated the seven-record, 23,097-byte SXR1 image,
 compared both packaged ELF executables byte-for-byte with fresh outputs, and
@@ -416,7 +416,7 @@ archive fixtures. Prior hello retains 20 runs and exactly 240 calls; invariant
 failures remain zero. Evidence: `build/verification/phase5b-suite.log` and
 `Phase5B-{64,128,256}-{serial,registers,qemu}.log`, plus the prior wrapper logs.
 The framebuffer layout suite also passed 66 cases and glyph coverage.
-See [Phase 5B report](phase5b-report.md) for file inventory, exact ownership,
+See [VFS documentation](vfs.md) for file inventory, exact ownership,
 negative cases and limits. Phase 5C was not started.
 
 Supplementary `tests/Framebuffer.ps1` passed framebuffer drawing and no-VGA
@@ -428,7 +428,7 @@ restoration was retained; artifact hashes are in
 ## Phase 5C verification
 
 Run tests/Phase5C.ps1 under Windows PowerShell 5.1. It invokes Phase5B's complete
-Phase0–5A chain with the explicit regression boot mode, retains every assertion,
+Phase0â€“5A chain with the explicit regression boot mode, retains every assertion,
 then strictly rebuilds/inspects/packages the normal image and runs the interactive
 64/128/256 MiB matrix. Its finally block restores the normal interactive image.
 
@@ -442,7 +442,7 @@ negative tests are source-line assertions, not unconditional pass markers.
 
 ## Phase 6A verification
 
-`tests/Phase6A.ps1` runs the unchanged Phase0–5C chain before the USB tests,
+`tests/Phase6A.ps1` runs the unchanged Phase0â€“5C chain before the USB tests,
 including all previous warning, ELF permission, CPU fault, PMM/VMM, scheduler,
 process, syscall/VFS and PS/2 interactive assertions. It restores a normal
 interactive image in its finally block.
@@ -488,10 +488,10 @@ BIOS covers 64/128/256 MiB; UEFI covers 128/256 MiB and records pinned Limine's
 No-COM1 reads completion directly from guest virtual memory and captures display
 evidence; it cannot pass using a stale serial message or snapshot.
 
-`tests/Phase6B.ps1` runs the full unchanged Phase0–6A wrapper, followed by focused
+`tests/Phase6B.ps1` runs the full unchanged Phase0â€“6A wrapper, followed by focused
 tests and BIOS 128 MiB no-COM1/no-VGA cases. It restores normal ISO/raw USB images
 in finally. PCI INTx firmware routing and USB hubs remain deferred. ECAM is covered by the separate Phase6B.2 suite below.
-See [Phase6B.1 evidence and limitations](phase6b1-report.md).
+See [ACPI](acpi.md) and [APIC](apic.md).
 
 Phase6B.2: `tests/Phase6B2.ps1` first runs Phase6B.ps1 (the complete Phase0-6B.1
 chain), then ECAM and forced-legacy PCI runtime fixtures across BIOS/UEFI and
@@ -530,7 +530,7 @@ firmware forms and any earlier regression limitations separately from passes.
 
 ## Phase 6B.4
 
-Run `tests/Phase6B4.ps1` for the complete Phase 0�6B.3 chain followed by the USB
+Run `tests/Phase6B4.ps1` for the complete Phase 0–6B.3 chain followed by the USB
 topology matrix; `-RuntimeOnly` explicitly selects focused coverage. Each USB VM
 uses `q35,i8042=off`. BIOS/UEFI runs cover direct, one/two hubs, low-bandwidth
 full-speed keyboard through hubs, two independent keyboards, root/hub-child
