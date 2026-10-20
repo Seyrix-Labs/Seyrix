@@ -92,11 +92,14 @@ void process_terminate(struct process *p)
     /* A disk worker may still use this process's blocked syscall stack and
      * copied request. Defer teardown until the syscall has unwound its guards. */
     ipc_cleanup(p);
+    /* Revoke graphics ownership at cancellation request time so a blocked
+     * event wait cannot outlive a deferred process teardown. */
+    graphics_cleanup(p->pid);
     if(p->io_references) { p->termination_pending=true; arch_irq_restore(flags); return; }
     p->termination_pending=false;
     if (!p->terminated) {
         p->terminated = true; ++terminated; (void)thread_wake(p->waiter);
-        graphics_cleanup(p->pid); tty_cancel(p->pid);
+        tty_cancel(p->pid);
         for (unsigned int i = 0; i < LIMIT; ++i) {
             if (processes[i].parent_pid == p->pid) { processes[i].parent_pid = 0; processes[i].waiter = 0; }
         }

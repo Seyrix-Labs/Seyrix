@@ -17,6 +17,11 @@ static inline int64_t gfx_present(uint64_t token,uint64_t handle,int32_t x,int32
 { struct gfx_present p={handle,x,y}; return gfx_call(GFX_PRESENT,token,(uint64_t)&p); }
 static inline int64_t gfx_event(uint64_t token,struct gfx_event *event)
 { return gfx_call(GFX_EVENT,token,(uint64_t)event); }
+/* Return GFX_WAIT_GRAPHICS, GFX_WAIT_IPC, or both; negative Seyrix error on
+ * revocation, endpoint closure, or invalid arguments. The call consumes
+ * neither source. Pass zero for an unused lease or IPC handle. */
+static inline int64_t gfx_wait_any(uint64_t graphics_token,uint64_t ipc_handle,unsigned int sources)
+{ return seyrix_syscall6(SEYRIX_SYS_GRAPHICS,GFX_WAIT_ANY,graphics_token,ipc_handle,sources,0,0); }
 /* Rendering helpers use bounded tightly packed surfaces, in private RAM. */
 static inline void gfx_pixel(uint32_t *buffer,unsigned int width,unsigned int height,int32_t x,int32_t y,uint32_t color)
 {

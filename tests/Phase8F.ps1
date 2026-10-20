@@ -16,9 +16,10 @@ if (!$SkipRegression -and !(Test-Path $prior)) {
     } else {
         $inventory = foreach ($item in @($items) + @($rootLogs)) {
             $files = if ($item.PSIsContainer) { @(Get-ChildItem -LiteralPath $item.FullName -File -Force -Recurse) } else { @($item) }
+            $fileCount = @($files).Count
             [pscustomobject]@{
                 path = $item.FullName.Substring($script:Root.Length + 1)
-                files = $files.Count
+                files = $fileCount
                 bytes = [int64](($files | Measure-Object -Property Length -Sum).Sum)
                 lastWriteUtc = $item.LastWriteTimeUtc.ToString('o')
             }
@@ -34,15 +35,16 @@ try {
     & "$PSScriptRoot/Phase8FHost.ps1" -EvidenceName $EvidenceName
     & "$script:Root/scripts/Build.ps1" -GraphicsTest
     & "$script:Root/scripts/Build-App.ps1" -Source "$script:Root/userland/apps/graphicsdemo/main.c" -Output "$script:Build/graphicsdemo.elf"
+    & "$script:Root/scripts/Build-App.ps1" -Source "$script:Root/userland/apps/ipcclient/main.c" -Output "$script:Build/ipcclient.elf"
     & "$script:Root/scripts/New-Image.ps1" -Phase8F
-    foreach ($name in @('seyrix-kernel.elf','seyrix.iso','initramfs.sxr','graphicsdemo.elf','kernel.map','graphics_host.dll','usb_host.dll','console_host.dll')) {
+    foreach ($name in @('seyrix-kernel.elf','seyrix.iso','initramfs.sxr','graphicsdemo.elf','ipcclient.elf','kernel.map','graphics_host.dll','usb_host.dll','console_host.dll')) {
         Copy-Item -LiteralPath "$script:Build/$name" -Destination "$directory/$name" -Force
     }
     Get-ChildItem "$script:Root/kernel","$script:Root/userland","$script:Root/scripts","$script:Root/tests" -Recurse -File |
         Where-Object { $_.Extension -in @('.c','.h','.S','.ld','.ps1','.py') } |
         ForEach-Object { @{path=$_.FullName.Substring($script:Root.Length+1);sha256=(Get-FileHash $_.FullName).Hash} } |
         ConvertTo-Json -Depth 4 | Set-Content "$directory/source-sha256.json"
-    @('seyrix-kernel.elf','seyrix.iso','initramfs.sxr','graphicsdemo.elf','graphics_host.dll','usb_host.dll','console_host.dll') | ForEach-Object {
+    @('seyrix-kernel.elf','seyrix.iso','initramfs.sxr','graphicsdemo.elf','ipcclient.elf','graphics_host.dll','usb_host.dll','console_host.dll') | ForEach-Object {
         @{path=$_;sha256=(Get-FileHash "$directory/$_").Hash}
     } | ConvertTo-Json | Set-Content "$directory/artifact-sha256.json"
     foreach ($ram in @(64,128,256)) { Invoke-Tool $python @("$PSScriptRoot/phase8f_qemu.py",(Get-Qemu),[string]$ram,$EvidenceName) }

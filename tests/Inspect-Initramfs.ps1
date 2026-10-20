@@ -3,7 +3,7 @@ param([switch]$Phase8F)
 $bytes = [IO.File]::ReadAllBytes("$script:Build/initramfs.sxr")
 if ($bytes.Length -lt 8 -or [BitConverter]::ToUInt32($bytes,0) -ne 0x31525853) { throw 'Invalid SXR1 header.' }
 $count = [BitConverter]::ToUInt32($bytes,4)
-if ($count -ne (13 + [int]$Phase8F.IsPresent) -or $bytes.Length -lt 8 + 152 * $count) { throw 'Invalid archive record count/range.' }
+if ($count -ne (13 + 2 * [int]$Phase8F.IsPresent) -or $bytes.Length -lt 8 + 152 * $count) { throw 'Invalid archive record count/range.' }
 $next = [uint64](8 + 152 * $count)
 $seen = @{}
 for ($i = 0; $i -lt $count; ++$i) {
@@ -25,7 +25,7 @@ for ($i = 0; $i -lt $count; ++$i) {
 }
 if ($next -ne $bytes.Length) { throw 'Unexpected trailing archive bytes.' }
 $apps = @('hello','filetest','fatfiletest','sh','abihello','ttytest','ttyfault','ttyprogress')
-if ($Phase8F) { $apps += 'graphicsdemo' }
+if ($Phase8F) { $apps += @('graphicsdemo','ipcclient') }
 foreach ($app in $apps) {
     $record = $seen["/bin/$app"]
     $elf = [IO.File]::ReadAllBytes("$script:Build/$app.elf")

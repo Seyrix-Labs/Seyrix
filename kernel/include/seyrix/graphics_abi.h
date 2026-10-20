@@ -10,6 +10,10 @@
 #define GFX_PRESENT 5u
 #define GFX_EVENT 6u
 #define GFX_WAIT 8u
+#define GFX_WAIT_ANY 17u
+#define GFX_WAIT_GRAPHICS 1u
+#define GFX_WAIT_IPC 2u
+#define GFX_WAIT_SOURCES (GFX_WAIT_GRAPHICS | GFX_WAIT_IPC)
 #define GFX_CLOCK 9u
 #define GFX_RENDER_TIME 10u
 #define GFX_DIAGNOSTICS 11u

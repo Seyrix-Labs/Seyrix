@@ -45,9 +45,28 @@ static void remove_waiter(uint64_t id)
 static bool register_waiter(uint64_t ids[PROCESS_THREADS],uint64_t id)
 {
     if(!id) { return false; }
+    for(unsigned int i=0;i<PROCESS_THREADS;++i) { if(ids[i]==id) { return true; } }
     for(unsigned int i=0;i<PROCESS_THREADS;++i) { if(!ids[i]) { ids[i]=id; return true; } }
     return false;
 }
+int64_t ipc_wait_probe(struct process *p,uint64_t token)
+{
+    struct ipc_handle *h=lookup(p,token);
+    if(!h) { return -SEYRIX_ERR_BADF; }
+    struct endpoint *e=&endpoints[h->endpoint]; unsigned int side=h->side,peer=side^1;
+    if(e->incoming[side].count) { return 1; }
+    return e->owner[peer] ? 0 : -SEYRIX_ERR_PIPE;
+}
+int64_t ipc_wait_register(struct process *p,uint64_t token,uint64_t id)
+{
+    struct ipc_handle *h=lookup(p,token);
+    if(!h) { return -SEYRIX_ERR_BADF; }
+    struct endpoint *e=&endpoints[h->endpoint]; unsigned int side=h->side,peer=side^1;
+    if(e->incoming[side].count) { return 1; }
+    if(!e->owner[peer]) { return -SEYRIX_ERR_PIPE; }
+    return register_waiter(e->receive_wait[side],id) ? 0 : -SEYRIX_ERR_BUSY;
+}
+void ipc_wait_unregister(uint64_t id) { remove_waiter(id); }
 static void close_handle(struct process *p,struct ipc_handle *h)
 {
     struct endpoint *e=&endpoints[h->endpoint]; unsigned int side=h->side;

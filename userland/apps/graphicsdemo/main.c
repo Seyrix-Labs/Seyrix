@@ -1,5 +1,6 @@
 #include <seyrix/libc.h>
 #include <seyrix/graphics.h>
+#include <seyrix/ipc.h>
 static uint32_t tile[GFX_WIDTH_MAX*GFX_HEIGHT_MAX];
 static struct gfx_display display;
 static uint64_t lease, surface, cursor_surface;
@@ -73,6 +74,47 @@ static int draw(int32_t x,int32_t y,bool cursor)
 }
 static void metric(const char *label,uint64_t value)
 { char text[24]; decimal(text,value); print(label); puts(text); }
+static int combined_wait_test(uint64_t *last,bool *saw_move)
+{
+    struct ipc_pair pair;
+    if(ipc_pair_create(&pair)<0) { return 19; }
+    const char *args[]={"ipcclient","waitany"};
+    int64_t child=spawn_ipc("/bin/ipcclient",2,args,pair.side[1]);
+    if(child<0) { (void)ipc_close(pair.side[0]);(void)ipc_close(pair.side[1]);return 20; }
+
+    /* The Phase8F QEMU fixture waits for the child's registration marker,
+     * then injects a mouse event while this call is genuinely blocked. */
+    struct gfx_event event;
+    int64_t ready;
+    for(;;) {
+        ready=gfx_wait_any(lease,pair.side[0],GFX_WAIT_SOURCES);
+        if(ready<0 || !(ready&GFX_WAIT_GRAPHICS)) { return 21; }
+        bool moved=false;
+        while(gfx_event(lease,&event)==1) {
+            if(event.sequence<=*last) { return 22; }
+            *last=event.sequence;
+            if(event.type!=GFX_MOVE) { continue; }
+            (void)gfx_call(GFX_EVENT_RECEIVED,lease,0);
+            if(draw_cursor(cursor_x,cursor_y,false)<0) { return 23; }
+            cursor_x=event.x;cursor_y=event.y;buttons=event.buttons;
+            if(draw_cursor(cursor_x,cursor_y,true)<0) { return 24; }
+            *saw_move=true;moved=true;break;
+        }
+        if(moved) { break; }
+    }
+    debug("Phase8F demo consumed first mouse movement");
+    debug("Phase8F combined graphics wake PASS");
+
+    struct ipc_message message={.version=IPC_VERSION,.type=0x81};
+    if(ipc_send(pair.side[0],&message,0)<0) { return 25; }
+    ready=gfx_wait_any(lease,pair.side[0],GFX_WAIT_SOURCES);
+    if(ready!=GFX_WAIT_IPC) { return 26; }
+    if(gfx_event(lease,&event)!=0) { return 27; }
+    if(ipc_receive(pair.side[0],&message,0)<0 || message.version!=IPC_VERSION || message.type!=0x82) { return 28; }
+    if(wait((uint64_t)child)!=0 || ipc_close(pair.side[0])<0) { return 29; }
+    debug("Phase8F combined IPC wake PASS");
+    return 0;
+}
 int main(int argc,char **argv)
 {
     if (argc==4 && strcmp(argv[1],"foreign")==0) {
@@ -102,13 +144,16 @@ int main(int argc,char **argv)
     const char ready[]="Phase8F graphics ready";
     (void)seyrix_syscall6(SEYRIX_SYS_WRITE_DEBUG,(uint64_t)ready,sizeof(ready)-1,0,0,0,0);
     if (argc>1 && strcmp(argv[1],"fault")==0) { __asm__ volatile("ud2"); }
-    if (argc>1 && strcmp(argv[1],"latencyload")==0 && gfx_call(16,lease,0)<0) { return 18; }
+    bool latency_load=false;
+    for(int i=1;i<argc;++i) { if(strcmp(argv[i],"latencyload")==0) { latency_load=true; } }
+    if (latency_load && gfx_call(16,lease,0)<0) { return 18; }
     if (argc>1 && strcmp(argv[1],"force")==0) {
         if (gfx_call(7,lease,0)<0) { return 12; }
         for (;;) { (void)gfx_event(lease,&e); }
     }
     uint64_t last=e.sequence;
     bool saw_move=false,saw_button=false,saw_disconnect=false;
+    if(argc>1 && strcmp(argv[1],"waitany")==0 && combined_wait_test(&last,&saw_move)) { return 19; }
     for (;;) {
         int64_t result=gfx_event(lease,&e); if (result<0) { return 7; } if (!result) { if(gfx_call(GFX_WAIT,lease,0)<0) {return 7;} continue; }
         (void)gfx_call(GFX_EVENT_RECEIVED,lease,0);

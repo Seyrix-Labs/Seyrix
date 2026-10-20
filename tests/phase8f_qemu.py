@@ -80,14 +80,20 @@ try:
  wait('$ '); wait('HID boot mouse configured'); wait('HID boot keyboard configured')
  prompts=text().count('$ '); ready=0; releases=0
  for session in range(3):
-  invocation='graphicsdemo latencyload' if latency_load and session==0 else 'graphicsdemo latencybaseline' if latency_compare and session==1 else 'graphicsdemo latency' if latency_compare and session==2 else 'graphicsdemo'
+  invocation='graphicsdemo waitany latencyload' if session==0 and latency_load else 'graphicsdemo waitany' if session==0 else 'graphicsdemo latencybaseline' if latency_compare and session==1 else 'graphicsdemo latency' if latency_compare and session==2 else 'graphicsdemo'
   type_line(invocation); ready+=1; wait('USER: Phase8F graphics ready',ready)
   w,h,pixel,path=screen(f'session-{session}-initial')
   cx,cy=w//2,h//2
   check(f'session-{session}-drawing',[(10,10,(24,48,72)),(40,40,(255,64,64)),(230,60,(64,255,64)),(70,180,(64,128,255)),(cx+1,cy+1,(255,255,255))])
+  if session==0:
+   wait('Phase8F combined wait registered')
   cmd('input-send-event',{'events':[{'type':'rel','data':{'axis':'x','value':40}},{'type':'rel','data':{'axis':'y','value':20}}]})
   check(f'session-{session}-moved',[(cx+41,cy+21,(255,255,255)),(cx+1,cy+1,(24,48,72))])
   wait('USER: Phase8F demo consumed first mouse movement',session+1)
+  if session==0:
+   wait('Phase8F combined graphics wake PASS')
+   wait('Phase8F combined IPC wait registered')
+   wait('Phase8F combined IPC wake PASS')
   for button in ['left','right','middle']:
    cmd('input-send-event',{'events':[{'type':'btn','data':{'button':button,'down':True}}]})
    check(f'session-{session}-{button}-down',[(cx+41,cy+21,(255,255,0))])
@@ -119,8 +125,8 @@ try:
  assert counts['PMM baseline']==counts['PMM final'],counts
  for name in ['open handles final','shell status','process slots final','invariant failures']: assert counts[name]==0,counts
  assert counts['thread slots final']==4,counts # terminal, keyboard, USB topology, idle-session accounting
- assert counts['processes created']==counts['processes terminated']==counts['processes reaped']==13,counts
- assert counts['completed waits']==12 and counts['user faults']==1,counts
+ assert counts['processes created']==counts['processes terminated']==counts['processes reaped']==14,counts
+ assert counts['completed waits']==13 and counts['user faults']==1,counts
  if latency_load:
   load=re.search(r'Phase8F latency CPU load progress: 0x([0-9a-f]+)',text())
   assert load and int(load[1],16)>0, 'CPU worker did not progress'

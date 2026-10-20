@@ -6,11 +6,14 @@
 #include <seyrix/usercopy.h>
 #include <seyrix/framebuffer.h>
 #include <seyrix/fb_layout.h>
+#include <seyrix/ipc.h>
 int64_t seyrix_syscall6(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t);
 #include "../userland/libc/include/seyrix/graphics.h"
 static uint64_t now;
 void *memset(void *pointer,int value,size_t length)
 { uint8_t *p=pointer; for(size_t i=0;i<length;++i) {p[i]=(uint8_t)value;} return pointer; }
+void *memcpy(void *out,const void *in,size_t length)
+{ uint8_t *d=out;const uint8_t *s=in;for(size_t i=0;i<length;++i) {d[i]=s[i];}return out; }
 uint64_t kernel_time_ns(void) { return now; }
 uint64_t latency_time_ns(void) { return now; }
 uint64_t latency_clock_tsc_hz(void) { return 0; }
@@ -19,7 +22,8 @@ uint64_t timer_period_ns(void) { return 10000000; }
 uint64_t thread_current_id(void) { return 1; }
 bool thread_wake_event(uint64_t id) { (void)id; return true; }
 bool thread_wake(uint64_t id) { (void)id; return true; }
-void arch_syscall_block(void) { graphics_key(42,true,0); }
+static void host_block_action(void);
+void arch_syscall_block(void) { host_block_action(); }
 static uint8_t ram[65536];
 static bool mode,available=true,fail_copy;
 static unsigned int presentations,restores;
@@ -46,6 +50,35 @@ void framebuffer_graphics_present(const uint32_t *p,unsigned int w,unsigned int 
 static struct process p={.pid=11,.stdio=true,.capabilities=PROCESS_CAP_GRAPHICS},other={.pid=12,.stdio=true,.capabilities=PROCESS_CAP_GRAPHICS};
 static int64_t call(struct process *process,uint64_t op,uint64_t token,uint64_t argument)
 { struct syscall_frame f={.rdi=op,.rsi=token,.rdx=argument};return graphics_syscall(&f,process); }
+static int64_t ipc_call(struct process *process,uint64_t op,uint64_t handle,uint64_t argument,uint64_t flags)
+{ struct syscall_frame f={.rdi=op,.rsi=handle,.rdx=argument,.r10=flags};return ipc_syscall(&f,process); }
+static int64_t wait_any_call(struct process *process,uint64_t graphics_token,uint64_t ipc_handle,uint64_t sources)
+{ struct syscall_frame f={.rdi=GFX_WAIT_ANY,.rsi=graphics_token,.rdx=ipc_handle,.r10=sources};return graphics_syscall(&f,process); }
+enum { BLOCK_DEFAULT, BLOCK_GRAPHICS, BLOCK_IPC, BLOCK_BOTH, BLOCK_CLOSE_PEER, BLOCK_REVOKE_GRAPHICS,
+       BLOCK_DISCONNECT, BLOCK_TERMINATE, BLOCK_FAULT, BLOCK_CLOSE_SELF };
+static unsigned int block_action,block_calls;
+static uint64_t wait_owner_handle,wait_peer_handle;
+static struct ipc_message wait_message={.version=IPC_VERSION,.type=77,.length=1,.data={0x5a}};
+static void host_block_action(void)
+{
+    ++block_calls;
+    unsigned int action=block_action; block_action=BLOCK_DEFAULT;
+    if(action==BLOCK_DEFAULT) { graphics_key(42,true,0); }
+    if(action==BLOCK_GRAPHICS || action==BLOCK_BOTH) { graphics_key(43,true,0); }
+    if(action==BLOCK_IPC || action==BLOCK_BOTH) {
+        (void)usercopy_to(0x400100,&wait_message,sizeof(wait_message));
+        (void)ipc_call(&other,IPC_SEND,wait_peer_handle,0x400100,0);
+    }
+    if(action==BLOCK_CLOSE_PEER) { (void)ipc_call(&other,IPC_CLOSE,wait_peer_handle,0,0); }
+    if(action==BLOCK_REVOKE_GRAPHICS || action==BLOCK_TERMINATE || action==BLOCK_FAULT) {
+        if(action==BLOCK_TERMINATE) { p.termination_pending=true; }
+        if(action==BLOCK_FAULT) { p.terminated=true; }
+        graphics_cleanup(p.pid);
+        if(action==BLOCK_TERMINATE || action==BLOCK_FAULT) { ipc_cleanup(&p); }
+    }
+    if(action==BLOCK_DISCONNECT) { graphics_disconnect(GFX_MOUSE); }
+    if(action==BLOCK_CLOSE_SELF) { (void)ipc_call(&p,IPC_CLOSE,wait_owner_handle,0,0); }
+}
 /* Same deterministic producer/consumer workload for retained original and
  * current production queue implementations. Return observed dequeues. */
 static uint64_t burst_drops;
@@ -240,5 +273,135 @@ __declspec(dllexport) int graphics_pixels_test(void)
     CHECK(fb_pack(&f,255,0,0)==0xf800 && fb_pack(&f,0,255,0)==0x7e0 && fb_pack(&f,0,0,255)==31 && fb_pack(&f,255,255,255)==65535);
     f.red_mask_size=f.green_mask_size=f.blue_mask_size=8;f.red_mask_shift=0;f.green_mask_shift=8;f.blue_mask_shift=16;
     CHECK(fb_pack(&f,0x12,0x34,0x56)==0x563412);
+    return 0;
+}
+
+static int setup_wait_ipc(void)
+{
+    ipc_cleanup(&p); ipc_cleanup(&other);
+    p.terminated=p.termination_pending=other.terminated=other.termination_pending=false;
+    CHECK(ipc_call(&p,IPC_PAIR,0,0x400400,0)==0);
+    struct ipc_pair pair;
+    CHECK(usercopy_from(&pair,0x400400,sizeof(pair)));
+    CHECK(ipc_move(&p,&other,pair.side[1]));
+    wait_owner_handle=pair.side[0]; wait_peer_handle=pair.side[1];
+    CHECK(usercopy_to(0x400100,&wait_message,sizeof(wait_message)));
+    return 0;
+}
+static int receive_wait_message(void)
+{
+    CHECK(ipc_call(&p,IPC_RECEIVE,wait_owner_handle,0x400500,IPC_NONBLOCK)==0);
+    struct ipc_message message;
+    CHECK(usercopy_from(&message,0x400500,sizeof(message)));
+    CHECK(message.version==IPC_VERSION && message.type==wait_message.type && message.length==1 && message.data[0]==0x5a);
+    return 0;
+}
+__declspec(dllexport) int graphics_wait_any_test(void)
+{
+    int64_t acquired=call(&p,GFX_ACQUIRE,0,0); CHECK(acquired>0);
+    uint64_t lease=(uint64_t)acquired;
+    struct gfx_event event;
+    CHECK(call(&p,GFX_EVENT,lease,0x400100)==1);
+    CHECK(call(&p,GFX_EVENT,lease,0x400100)==0);
+    CHECK(wait_any_call(&p,lease,0,0)==-SEYRIX_ERR_INVAL);
+    CHECK(wait_any_call(&p,lease,0,UINT64_C(1)<<32)==-SEYRIX_ERR_INVAL);
+    CHECK(wait_any_call(&p,lease,0,GFX_WAIT_IPC)==-SEYRIX_ERR_INVAL);
+    CHECK(wait_any_call(&p,lease+1,0,GFX_WAIT_GRAPHICS)==-SEYRIX_ERR_ACCESS);
+
+    /* Readiness before entry is reported without consuming the graphics event. */
+    graphics_key(50,true,0);
+    CHECK(wait_any_call(&p,lease,0,GFX_WAIT_GRAPHICS)==GFX_WAIT_GRAPHICS);
+    CHECK(call(&p,GFX_EVENT,lease,0x400100)==1);
+    CHECK(usercopy_from(&event,0x400100,sizeof(event)) && event.type==GFX_KEY && event.code==50);
+
+    CHECK(setup_wait_ipc()==0);
+    CHECK(ipc_call(&other,IPC_SEND,wait_peer_handle,0x400100,0)==0);
+    CHECK(wait_any_call(&p,0,wait_owner_handle,GFX_WAIT_IPC)==GFX_WAIT_IPC);
+    CHECK(receive_wait_message()==0);
+
+    /* Both queues may be ready together; the syscall only reports their bits. */
+    graphics_key(51,true,0);
+    CHECK(ipc_call(&other,IPC_SEND,wait_peer_handle,0x400100,0)==0);
+    CHECK(wait_any_call(&p,lease,wait_owner_handle,GFX_WAIT_SOURCES)==GFX_WAIT_SOURCES);
+    CHECK(call(&p,GFX_EVENT,lease,0x400100)==1);
+    CHECK(usercopy_from(&event,0x400100,sizeof(event)) && event.code==51);
+    CHECK(receive_wait_message()==0);
+
+    unsigned int blocks=block_calls;
+    block_action=BLOCK_GRAPHICS;
+    CHECK(wait_any_call(&p,lease,wait_owner_handle,GFX_WAIT_SOURCES)==GFX_WAIT_GRAPHICS);
+    CHECK(block_calls==blocks+1);
+    CHECK(call(&p,GFX_EVENT,lease,0x400100)==1);
+    CHECK(usercopy_from(&event,0x400100,sizeof(event)) && event.code==43);
+
+    blocks=block_calls; block_action=BLOCK_IPC;
+    CHECK(wait_any_call(&p,lease,wait_owner_handle,GFX_WAIT_SOURCES)==GFX_WAIT_IPC);
+    CHECK(block_calls==blocks+1);
+    CHECK(receive_wait_message()==0);
+
+    /* A deterministic handoff hook injects both producers after registration
+     * and at the block boundary; neither source is consumed by the wait. */
+    blocks=block_calls; block_action=BLOCK_BOTH;
+    CHECK(wait_any_call(&p,lease,wait_owner_handle,GFX_WAIT_SOURCES)==GFX_WAIT_SOURCES);
+    CHECK(block_calls==blocks+1);
+    CHECK(call(&p,GFX_EVENT,lease,0x400100)==1);
+    CHECK(usercopy_from(&event,0x400100,sizeof(event)) && event.code==43);
+    CHECK(receive_wait_message()==0);
+
+    /* Peer closure wakes an IPC registration and resolves to PIPE. */
+    CHECK(setup_wait_ipc()==0);
+    block_action=BLOCK_CLOSE_PEER;
+    CHECK(wait_any_call(&p,lease,wait_owner_handle,GFX_WAIT_SOURCES)==-SEYRIX_ERR_PIPE);
+    struct ipc_stats stats; ipc_snapshot(&stats); CHECK(stats.waiters==0);
+
+    /* Graphics revocation wakes the same combined registration and removes
+     * its IPC-side waiter before returning. */
+    CHECK(setup_wait_ipc()==0);
+    block_action=BLOCK_REVOKE_GRAPHICS;
+    CHECK(wait_any_call(&p,lease,wait_owner_handle,GFX_WAIT_SOURCES)==-SEYRIX_ERR_ACCESS);
+    ipc_snapshot(&stats); CHECK(stats.waiters==0 && !graphics_active());
+
+    acquired=call(&p,GFX_ACQUIRE,0,0); CHECK(acquired>0); lease=(uint64_t)acquired;
+    CHECK(call(&p,GFX_EVENT,lease,0x400100)==1);
+    CHECK(setup_wait_ipc()==0);
+    block_action=BLOCK_DISCONNECT;
+    CHECK(wait_any_call(&p,lease,wait_owner_handle,GFX_WAIT_SOURCES)==GFX_WAIT_GRAPHICS);
+    CHECK(call(&p,GFX_EVENT,lease,0x400100)==1);
+    CHECK(usercopy_from(&event,0x400100,sizeof(event)) && event.type==GFX_DISCONNECT);
+
+    /* Closing the waiting side invalidates its handle; a stale handle never
+     * leaves a registration behind. */
+    CHECK(setup_wait_ipc()==0);
+    block_action=BLOCK_CLOSE_SELF;
+    CHECK(wait_any_call(&p,0,wait_owner_handle,GFX_WAIT_IPC)==-SEYRIX_ERR_BADF);
+    ipc_snapshot(&stats); CHECK(stats.waiters==0);
+
+    /* Pending termination and a completed fault both wake and clean waits. */
+    CHECK(setup_wait_ipc()==0);
+    block_action=BLOCK_TERMINATE;
+    CHECK(wait_any_call(&p,lease,wait_owner_handle,GFX_WAIT_SOURCES)==-SEYRIX_ERR_ACCESS);
+    ipc_snapshot(&stats); CHECK(stats.waiters==0 && !graphics_active());
+    p.termination_pending=false; p.terminated=false; other.termination_pending=other.terminated=false;
+    acquired=call(&p,GFX_ACQUIRE,0,0); CHECK(acquired>0); lease=(uint64_t)acquired;
+    CHECK(call(&p,GFX_EVENT,lease,0x400100)==1);
+    CHECK(setup_wait_ipc()==0);
+    block_action=BLOCK_FAULT;
+    CHECK(wait_any_call(&p,lease,wait_owner_handle,GFX_WAIT_SOURCES)==-SEYRIX_ERR_ACCESS);
+    ipc_snapshot(&stats); CHECK(stats.waiters==0 && !graphics_active());
+    p.termination_pending=p.terminated=false; other.termination_pending=other.terminated=false;
+
+    acquired=call(&p,GFX_ACQUIRE,0,0); CHECK(acquired>0); lease=(uint64_t)acquired;
+    CHECK(call(&p,GFX_EVENT,lease,0x400100)==1);
+    CHECK(setup_wait_ipc()==0);
+    blocks=block_calls;
+    for(unsigned int i=0;i<32;++i) {
+        block_action=BLOCK_IPC;
+        CHECK(wait_any_call(&p,lease,wait_owner_handle,GFX_WAIT_SOURCES)==GFX_WAIT_IPC);
+        CHECK(receive_wait_message()==0);
+        ipc_snapshot(&stats); CHECK(stats.waiters==0);
+    }
+    CHECK(block_calls==blocks+32);
+    ipc_cleanup(&p); ipc_cleanup(&other);
+    CHECK(call(&p,GFX_RELEASE,lease,0)==0);
     return 0;
 }

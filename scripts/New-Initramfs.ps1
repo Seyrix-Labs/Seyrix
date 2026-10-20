@@ -12,7 +12,10 @@ foreach ($app in @('hello','filetest','fatfiletest','sh','abihello','ttytest','t
 }
 if ($Hardening) { $entries+=@{Path='/bin/hardening';Type=0;Data=[IO.File]::ReadAllBytes("$script:Build/hardening.elf")} }
 if ($Phase8A) { $entries+=@{Path='/bin/sxfstest';Type=0;Data=[IO.File]::ReadAllBytes("$script:Build/sxfstest.elf")} }
-if ($Phase8F) { $entries += @{Path='/bin/graphicsdemo';Type=0;Data=[IO.File]::ReadAllBytes("$script:Build/graphicsdemo.elf")} }
+if ($Phase8F) {
+    $entries += @{Path='/bin/graphicsdemo';Type=0;Data=[IO.File]::ReadAllBytes("$script:Build/graphicsdemo.elf")}
+    if (!$Phase8G) { $entries += @{Path='/bin/ipcclient';Type=0;Data=[IO.File]::ReadAllBytes("$script:Build/ipcclient.elf")} }
+}
 if ($Phase8G) {
     $entries += @{Path='/bin/ipcbad';Type=0;Data=[Text.Encoding]::ASCII.GetBytes('invalid ELF')}
     foreach ($app in @('ipcserver','ipcclient')) {

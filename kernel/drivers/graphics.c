@@ -9,6 +9,7 @@
 #include <seyrix/time.h>
 #include <seyrix/latency.h>
 #include <seyrix/scheduler.h>
+#include <seyrix/ipc.h>
 #ifdef SEYRIX_GRAPHICS_TEST
 #include <seyrix/scheduler.h>
 static void force_owner(void *argument)
@@ -56,6 +57,74 @@ static int32_t pointer_x, pointer_y;
 static uint32_t pointer_buttons;
 static uint32_t mouse_reports, mouse_events, mouse_consumed;
 static void count_mouse(uint32_t *value) { if (*value!=UINT32_MAX) { ++*value; } }
+static void wake_waiter(uint64_t now)
+{
+    if(waiter && thread_wake_event(waiter)) { wake_at=now; wake_timed=true; }
+}
+static int64_t wait_any(struct syscall_frame *f,struct process *p)
+{
+    uint64_t sources=f->r10, graphics_token=f->rsi, ipc_handle=f->rdx;
+    bool wait_graphics=(sources&GFX_WAIT_GRAPHICS)!=0;
+    bool wait_ipc=(sources&GFX_WAIT_IPC)!=0;
+    if(!sources || (sources&~(uint64_t)GFX_WAIT_SOURCES) ||
+       wait_graphics!=(graphics_token!=0) || wait_ipc!=(ipc_handle!=0)) {
+        return -SEYRIX_ERR_INVAL;
+    }
+
+    /* One IF-clear critical section covers both readiness predicates, waiter
+     * registration, and the scheduler's BLOCKED transition. IRQ producers
+     * cannot pass the check/register boundary on this uniprocessor kernel. */
+    irq_state flags=arch_irq_save();
+    uint64_t id=thread_current_id();
+    int64_t result=-SEYRIX_ERR_BUSY;
+    if(!id) { arch_irq_restore(flags); return result; }
+    for(;;) {
+        if(p->terminated || p->termination_pending) { result=-SEYRIX_ERR_ACCESS; break; }
+        if(wait_graphics && (owner!=p->pid || token!=graphics_token)) { result=-SEYRIX_ERR_ACCESS; break; }
+
+        uint64_t ready=0;
+        if(wait_graphics && (used || overflow)) { ready|=GFX_WAIT_GRAPHICS; }
+        int64_t ipc_state=0;
+        if(wait_ipc) {
+            ipc_state=ipc_wait_probe(p,ipc_handle);
+            if(ipc_state==-SEYRIX_ERR_BADF) { result=ipc_state; break; }
+            if(ipc_state>0) { ready|=GFX_WAIT_IPC; }
+        }
+        /* A ready source is returned even if the peer has also closed. The
+         * next wait reports PIPE after that ready source has been consumed. */
+        if(ready) { result=(int64_t)ready; break; }
+        if(ipc_state<0) { result=ipc_state; break; }
+
+        bool graphics_registered=false;
+        if(wait_graphics) {
+            if(waiter && waiter!=id) { result=-SEYRIX_ERR_BUSY; break; }
+            waiter=id; graphics_registered=true;
+        }
+        if(wait_ipc) {
+            int64_t registered=ipc_wait_register(p,ipc_handle,id);
+            if(registered<0) {
+                if(graphics_registered && waiter==id) { waiter=0; }
+                result=registered; break;
+            }
+            if(registered>0) {
+                if(graphics_registered && waiter==id) { waiter=0; }
+                continue;
+            }
+        }
+
+        arch_syscall_block();
+        if(graphics_registered && waiter==id) { waiter=0; }
+        if(wait_ipc) { ipc_wait_unregister(id); }
+        if(wake_timed) {
+            graphics_latency_sample(GFX_STAGE_WAKE,latency_time_ns()-wake_at);
+            wake_timed=false;
+        }
+        /* Recheck after every wake. This handles simultaneous producers,
+         * spurious cancellation wakes, and another receiver draining IPC. */
+    }
+    arch_irq_restore(flags);
+    return result;
+}
 bool graphics_active(void) { return owner!=0; }
 static uint64_t next_id(void)
 { return generation<INT64_MAX ? ++generation : 0; }
@@ -74,11 +143,13 @@ static void push(uint32_t type, uint32_t code, uint32_t value)
             queue[tail]=event; queued_at[tail]=now; ++coalesced; return;
         }
     }
-    if (used==GFX_QUEUE) { if (dropped<UINT64_MAX) { ++dropped; } overflow=true; return; }
+    if (used==GFX_QUEUE) {
+        if (dropped<UINT64_MAX) { ++dropped; } overflow=true; wake_waiter(now); return;
+    }
     queued_at[(head+used)%GFX_QUEUE]=now;
     queue[(head+used)%GFX_QUEUE]=event; ++used;
     maximum(&depth_max,used);
-    if(waiter && thread_wake_event(waiter)) { wake_at=now; wake_timed=true; }
+    wake_waiter(now);
     if (type==GFX_MOVE || type==GFX_BUTTON) { count_mouse(&mouse_events); }
 }
 void graphics_key(uint8_t key, bool pressed, void *context)
@@ -169,6 +240,7 @@ int64_t graphics_syscall(struct syscall_frame *f, struct process *p)
         pointer_x=(int32_t)display.width/2; pointer_y=(int32_t)display.height/2; pointer_buttons=0;
         framebuffer_graphics_mode(true); push(GFX_RESYNC,0,0); return (int64_t)token;
     }
+    if (f->rdi==GFX_WAIT_ANY) { return wait_any(f,p); }
     if (owner!=p->pid || !token || token!=f->rsi) { return -SEYRIX_ERR_ACCESS; }
 #ifdef SEYRIX_GRAPHICS_TEST
     if (f->rdi==16) { return thread_create(graphics_cpu_load,0) ? 0 : -SEYRIX_ERR_NOMEM; }
@@ -221,11 +293,11 @@ int64_t graphics_syscall(struct syscall_frame *f, struct process *p)
         if(waiter && waiter!=thread_current_id()) { return -SEYRIX_ERR_BUSY; }
         /* Syscalls enter with IF clear: registering and blocking is atomic
          * against report delivery. Cancellation revokes/wakes the lease. */
-        while(!used && !overflow && owner==p->pid && token==f->rsi) {
+        while(!used && !overflow && owner==p->pid && token==f->rsi && !p->terminated && !p->termination_pending) {
             waiter=thread_current_id(); arch_syscall_block(); waiter=0;
             if(wake_timed) { graphics_latency_sample(GFX_STAGE_WAKE,latency_time_ns()-wake_at); wake_timed=false; }
         }
-        return owner==p->pid && token==f->rsi ? 0 : -SEYRIX_ERR_ACCESS;
+        return owner==p->pid && token==f->rsi && !p->terminated && !p->termination_pending ? 0 : -SEYRIX_ERR_ACCESS;
     }
     if (f->rdi==GFX_EVENT) {
         struct gfx_event event;

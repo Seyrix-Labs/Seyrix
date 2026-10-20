@@ -40,6 +40,13 @@ it. A child may explicitly move its inherited side to its own child later.
 | `ipc_close(handle)` | 0; side revoked and waiters woken |
 | `ipc_get_stats(struct ipc_stats *)` | 0; bounded global resource/traffic counters |
 
+Graphics applications that need one blocking loop for both inputs can call
+`gfx_wait_any(graphics_token, ipc_handle, GFX_WAIT_SOURCES)` from
+`<seyrix/graphics.h>`. It returns the ready-source bitmask and leaves both
+queues untouched; use `GFX_EVENT` and `IPC_RECEIVE` to consume data. The
+combined wait behavior and errors are documented in
+[the native graphics API](native-graphics-api.md).
+
 Both send and receive block by default. `IPC_NONBLOCK` (1) returns -AGAIN (11)
 on full/empty queues; other flag bits return -INVAL (22). A send source is copied
 before sleeping. A receive destination is revalidated when a message is ready.

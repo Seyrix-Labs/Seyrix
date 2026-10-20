@@ -89,6 +89,27 @@ under syscall IRQ exclusion and sleeps until delivery or lease revocation; a
 second distinct waiter returns BUSY. Cleanup wakes and clears the waiter.
 Sequence saturation refuses new events rather than wrapping.
 
+`GFX_WAIT_ANY` (operation 17 on syscall 22) waits on the graphics event queue,
+an owned IPC receive handle, or both. Pass `(GFX_WAIT_ANY, graphics_token,
+ipc_handle, sources, 0, 0)`. `GFX_WAIT_GRAPHICS` is bit 0 and
+`GFX_WAIT_IPC` is bit 1; `GFX_WAIT_SOURCES` selects both. A source not selected
+must have a zero handle/token. The nonzero supported mask is bounded and
+validated. The call returns the ready bitmask, including both bits when both
+queues are ready. It does not dequeue a graphics event or IPC message; consume
+each through its existing `GFX_EVENT` or `IPC_RECEIVE` operation.
+
+The readiness check, graphics waiter slot and existing IPC receiver waiter slot
+are coordinated with IF clear through `thread_block_locked()`. Event producers
+enqueue before waking the registered thread. After any wake, the syscall removes
+its registrations and checks both predicates again. Graphics overflow/resync
+and device-disconnect events count as graphics readiness. A revoked graphics
+lease returns ACCESS; a closed/moved IPC handle returns BADF; a disconnected IPC
+peer returns PIPE after queued messages drain. If graphics is ready at the same
+time the peer has disconnected with no queued message, graphics readiness is
+returned first and PIPE is reported by the next wait. A competing graphics
+waiter or exhausted bounded IPC waiter slots returns BUSY. No event is consumed
+by readiness inspection.
+
 DIAGNOSTICS snapshots queue high water, latest-sample age maximum, coalescing,
 drops, delivered report interval extrema/count, presentation count/submitted
 pixels, and presentation/render/frame duration maxima plus clock resolution.

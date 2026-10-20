@@ -8,6 +8,7 @@ try {
     & "$PSScriptRoot/Phase8FOptimizationHost.ps1"
     & "$script:Root/scripts/Build.ps1" -GraphicsTest
     & "$script:Root/scripts/Build-App.ps1" -Source "$script:Root/userland/apps/graphicsdemo/main.c" -Output "$script:Build/graphicsdemo.elf"
+    & "$script:Root/scripts/Build-App.ps1" -Source "$script:Root/userland/apps/ipcclient/main.c" -Output "$script:Build/ipcclient.elf"
     & "$script:Root/scripts/New-Image.ps1" -Phase8F
     Invoke-Tool $python @("$PSScriptRoot/phase8f_qemu.py",(Get-Qemu),'128','phase8f-optimization-loaded','fixture','load')
     & "$script:Root/scripts/Build.ps1" -Regression
