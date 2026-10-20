@@ -1,8 +1,9 @@
 # Aero native desktop
 
-Phase 9B extends Aero's Phase 9A Ring 3 compositor into Seyrix's interactive
-window manager. Aero is Seyrix's only desktop environment. Chroma is
-permanently discontinued.
+Aero is Seyrix's only desktop environment. Chroma is permanently discontinued.
+Phase 9C adds a Ring 3 desktop shell to the Phase 9B compositor: persistent
+menu bar and Dock, a native application launcher, and compositor-owned
+application lifecycle state.
 
 The compositor and clients are freestanding C programs built as static ELF64
 ET_EXEC files. The compositor owns the existing graphics lease and IPC
@@ -23,12 +24,50 @@ no app can read another app's pixels, set global focus, or change stacking
 order. The compositor assigns each window ID, position, stack order, focus,
 and state.
 
-The demo starts two overlapping 320×180 client windows. The compositor accepts
-client buffers up to 640×360 and displays at most two windows. Each window owns
-a bounded client pixel array. The compositor uses a single 32 KiB composition
-tile, not a framebuffer-sized buffer. The tile renderer supports displays up
-to 4096×2160 while keeping the kernel surface limit at 128×64 and four surface
-slots.
+The bounded application registry contains `/bin/aero-one` and `/bin/aero-two`.
+The compositor can run either or both clients, launch them on demand, focus or
+restore a running client's window, close it cooperatively, reap it, and launch
+it again. Duplicate launch requests focus or restore the existing instance.
+The launcher is a shell-owned popup; apps cannot add or impersonate registry
+entries. Each window owns a bounded client pixel array. The compositor uses a
+single 32 KiB composition tile, not a framebuffer-sized buffer. The tile
+renderer supports displays up to 4096×2160 while keeping the kernel surface
+limit at 128×64 and four surface slots.
+
+## Desktop shell
+
+The shell is statically linked into the Ring 3 compositor. It renders a
+full-width top bar, centered bottom Dock, pop-up menus, launcher, and simple
+native-drawn icons in the existing tiled software renderer. It allocates no
+framebuffer-sized surface and uses no external icon assets. Shell hit testing
+runs ahead of window hit testing, and shell chrome is composed after windows,
+so windows cannot cover or receive clicks intended for these controls. The
+window work area reserves space below the menu bar and above the Dock. Dragging
+and fullscreen bounds respect that work area; fullscreen geometry is saved and
+restored as before.
+
+The Dock has launcher, Aero One, and Aero Two entries. It highlights the entry
+under the pointer and shows an indicator while that application is running.
+Clicking a running app focuses its visible window or restores its minimized
+window. Closing or crashing an app clears its indicator after the process is
+reaped. The launcher lists the two registered applications and supports mouse,
+up/down selection, Enter, Escape, and outside-click cancellation. A failed
+launch leaves the launcher open and shows a failure message.
+
+The menu bar contains the Seyrix system menu, active app name, App and Window
+menus, and a live count of running apps. System actions open the launcher,
+focus the desktop, or request Aero shutdown. App actions focus or launch a
+registered app, or request closing the active app. Window actions minimize,
+restore the most recently minimized window, and cycle focus. Menus dismiss on
+Escape or an outside click. Status deliberately contains no fabricated clock,
+network, battery, or audio state; no live API for those values is present in
+the current ABI.
+
+Super+L opens the launcher. This uses the verified HID usage values for the
+left/right Super key and `L`; Tab remains window focus cycling and F9 restores
+the most recently minimized window. Escape dismisses an open launcher or menu
+and does not exit fullscreen. The shell consumes its own shortcut and popup
+input before it can reach an application.
 
 ## Coordinates, rendering, and damage
 
@@ -66,7 +105,8 @@ negotiate resize support receive the final dimensions after button release.
 Clicking a window raises it above covered windows. Only the focused visible
 window receives keyboard presses. Tab cycles visible windows. Minimized
 windows do not receive ordinary focus or input. Mouse events go only to the
-topmost window under the pointer and use client-relative coordinates.
+topmost window under the pointer and use client-relative coordinates. Shell
+popups and chrome have first claim on both pointer and keyboard input.
 
 ## Window controls
 
@@ -77,8 +117,8 @@ The title bar has red close, yellow minimize, and green fullscreen controls.
   the window and reclaims the app's resources. The compositor does not kill a
   process through a privileged mechanism.
 - **Yellow:** The compositor hides the live window and transfers focus. Press
-  F9 to restore the most recently minimized window and focus it. A future Dock
-  will provide the normal restore interface.
+  F9 to restore the most recently minimized window and focus it. The Dock also
+  restores that app when its entry is clicked.
 - **Green:** The window fills the desktop display. The renderer scales the
   existing client buffer to the full content region and preserves the prior
   geometry. The title bar remains visible so green can restore that geometry.
@@ -127,7 +167,9 @@ The event loop uses `gfx_wait_any_set()` to atomically wait for graphics input
 or either private app endpoint. It blocks while idle rather than polling.
 Client sends are nonblocking so a stopped or full client queue cannot stall
 input. A disconnected channel is retired after queued messages drain. The
-compositor reaps terminated children with `wait_nonblock()`.
+compositor reaps terminated children with `wait_nonblock()`. The two private
+channels are the deliberate bounded wait set; no kernel wait-set or IPC ABI
+change was required for the registered applications.
 
 After both clients exit, the compositor releases and reacquires the graphics
 lease, verifies all four surface slots and the `-NOSPC` limit, and checks that
@@ -135,11 +177,11 @@ IPC endpoints, handles, queued messages, and waiters are reclaimed.
 
 ## Build and verification
 
-Build the Aero demo image at the canonical ISO path and run Phase 9B acceptance:
+Build the Aero image at the canonical ISO path and run Phase 9C acceptance:
 
 ```powershell
 ./scripts/Build-Phase9A.ps1
-./tests/Phase9B.ps1
+./tests/Phase9C.ps1
 ```
 
 To launch Aero interactively in a visible QEMU SDL window, use the existing
@@ -154,15 +196,19 @@ xHCI controller, USB keyboard, and USB mouse used by the automated tests. At the
 Seyrix shell, enter `aerocomp` to start the desktop. If the ISO is missing, run
 `./scripts/Build-Phase9A.ps1` first.
 
-The acceptance runner executes deterministic host tests, the Phase 8F graphics
-and wait regressions, the Phase 8G IPC regressions, and the actual compositor
-in BIOS QEMU at 64, 128, and 256 MiB plus UEFI at 128 MiB. QEMU uses one vCPU,
-q35/TCG, a virtual xHCI keyboard and mouse, and no physical disks. QMP
-screenshots receive independent pixel checks for overlap, traffic-light
-controls, focus isolation, dragging, resize notification, fullscreen,
-minimize/restore, and crash containment. Evidence is recorded under
-`build/verification/phase9b-final/`.
+The acceptance runner executes deterministic shell and Phase 9B host tests,
+the Phase 8F graphics and wait regressions, the Phase 8G IPC regressions, and
+the actual compositor and native clients in BIOS QEMU at 64, 128, and 256 MiB
+plus UEFI at 128 MiB. QEMU uses one vCPU, q35/TCG, a virtual xHCI keyboard and
+mouse, and no physical disks. QMP drives the same graphics input path for
+deterministic interaction; screenshots receive pixel checks for the desktop,
+launcher, launched apps, running indicators, Dock restoration, dragging,
+resize, fullscreen, menus, crash cleanup, and close/relaunch. Evidence is
+recorded under `build/verification/phase9c-smoke/`; Phase 9B host regressions
+are under `build/verification/phase9b-regression/` and QEMU captures under
+`build/verification/phase9b-smoke/`.
 
-Physical graphics and input hardware remain untested. The compositor supports
-two demo clients; it does not include app discovery, a Dock, menu bar, desktop
-switching, rounded corners, animations, or GPU acceleration.
+Physical graphics and input hardware remain untested. The launcher intentionally
+uses an explicit two-app registry rather than filesystem discovery. The shell
+does not include Spaces, rounded corners, magnification, minimize animations,
+GPU acceleration, or hardware status APIs.

@@ -47,6 +47,7 @@ struct aero_window {
 
 struct aero_state {
     uint32_t display_width, display_height;
+    uint16_t work_top, work_bottom;
     struct aero_window windows[AERO_APP_COUNT];
     uint8_t stacking[AERO_APP_COUNT];
     int8_t focused, pointer_slot, last_minimized;
@@ -62,6 +63,7 @@ struct aero_state {
 };
 
 bool aero_state_init(struct aero_state *state,uint32_t width,uint32_t height);
+bool aero_set_work_area(struct aero_state *state,uint16_t top,uint16_t bottom);
 bool aero_create_window(struct aero_state *state,unsigned int slot,uint32_t id,uint16_t width,uint16_t height);
 void aero_remove_window(struct aero_state *state,unsigned int slot);
 bool aero_apply_pixel_message(struct aero_state *state,unsigned int slot,const struct ipc_message *message);
@@ -71,6 +73,7 @@ int aero_hit_test(const struct aero_state *state,int32_t x,int32_t y);
 bool aero_window_bounds(const struct aero_state *state,unsigned int slot,struct aero_rect *bounds);
 bool aero_minimize_window(struct aero_state *state,unsigned int slot);
 int aero_restore_minimized(struct aero_state *state);
+bool aero_restore_window(struct aero_state *state,unsigned int slot);
 bool aero_toggle_fullscreen(struct aero_state *state,unsigned int slot);
 int aero_pointer_press(struct aero_state *state,int32_t x,int32_t y);
 bool aero_pointer_move(struct aero_state *state,int32_t x,int32_t y,uint32_t buttons);
@@ -79,5 +82,6 @@ bool aero_begin_resize_request(struct aero_state *state,unsigned int slot,uint32
 bool aero_cancel_resize_request(struct aero_state *state,unsigned int slot,uint32_t serial);
 bool aero_apply_resize_ack(struct aero_state *state,unsigned int slot,const struct ipc_message *message);
 void aero_compose_tile(const struct aero_state *state,int32_t x,int32_t y,uint32_t width,uint32_t height,uint32_t *pixels);
+void aero_compose_cursor_tile(const struct aero_state *state,int32_t x,int32_t y,uint32_t width,uint32_t height,uint32_t *pixels);
 
 #endif

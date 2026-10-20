@@ -99,7 +99,7 @@ def click(x,y,width,height):
 
 def type_line(value):
     for char in value+'\n':
-        key={' ':'spc','\n':'ret','/':'slash'}.get(char,char)
+        key={' ':'spc','\n':'ret','/':'slash','-':'minus'}.get(char,char)
         command('human-monitor-command',{'command-line':f'sendkey {key} 35'})
         time.sleep(.05)
 
@@ -156,7 +156,7 @@ def expect_pixel(image,x,y,expected):
 
 def compositor_ready(count):
     prompt_count=serial_text().count('$ ')
-    type_line('aerocomp')
+    type_line('aerocomp --phase9b')
     wait('AERO_COMPOSITOR_READY',count,120)
     return prompt_count
 
