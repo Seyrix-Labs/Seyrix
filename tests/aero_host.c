@@ -125,6 +125,13 @@ int aero_host_composition_run(void)
     CHECK(tile[34*AERO_TILE_WIDTH+98]==far);
     aero_compose_tile(&state,-64,-32,AERO_TILE_WIDTH,AERO_TILE_HEIGHT,tile);
     CHECK(aero_hit_test(&state,-1,-1)==-1);
+
+    /* Graphics events and the compositor share framebuffer-pixel coordinates;
+     * confirm the cursor is drawn at that exact position without scaling. */
+    CHECK(!aero_pointer_move(&state,850,650,0));
+    CHECK(state.pointer_x==850 && state.pointer_y==650 && state.pointer_visible);
+    aero_compose_tile(&state,832,640,AERO_TILE_WIDTH,AERO_TILE_HEIGHT,tile);
+    CHECK(tile[10*AERO_TILE_WIDTH+18]==0x000b1018u);
     return 0;
 }
 

@@ -142,6 +142,18 @@ Build the Aero demo image at the canonical ISO path and run Phase 9B acceptance:
 ./tests/Phase9B.ps1
 ```
 
+To launch Aero interactively in a visible QEMU SDL window, use the existing
+Aero-enabled ISO:
+
+```powershell
+./scripts/Run-Aero.ps1
+```
+
+The launcher prints its complete QEMU command and starts q35/TCG with the same
+xHCI controller, USB keyboard, and USB mouse used by the automated tests. At the
+Seyrix shell, enter `aerocomp` to start the desktop. If the ISO is missing, run
+`./scripts/Build-Phase9A.ps1` first.
+
 The acceptance runner executes deterministic host tests, the Phase 8F graphics
 and wait regressions, the Phase 8G IPC regressions, and the actual compositor
 in BIOS QEMU at 64, 128, and 256 MiB plus UEFI at 128 MiB. QEMU uses one vCPU,

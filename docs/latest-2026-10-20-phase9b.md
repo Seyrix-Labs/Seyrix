@@ -35,6 +35,41 @@ Each profile used q35/TCG, one vCPU, a virtual xHCI keyboard and mouse, no physi
 
 Every profile ended with seven processes created, terminated, and reaped; six completed child waits; one contained user fault; zero process slots, open handles, or invariant failures; and matching PMM free-frame counts. Cleanup checks passed for graphics and IPC; the second compositor session closed normally. These results verify bounded resource recovery under QEMU and do not measure a frame rate.
 
+## Interactive QEMU mouse follow-up
+
+The existing generic `scripts/Run-Qemu.ps1` starts q35 but does not add the
+explicit xHCI controller or USB mouse used by Phase 9B. That explains why its
+interactive session did not provide the input path Aero expects. The automated
+Phase 9B profile uses `q35,i8042=off`, `qemu-xhci`, `usb-kbd` on `xhci.0:1`, and
+`usb-mouse` on `xhci.0:2`.
+
+Added `scripts/Run-Aero.ps1`. It opens the current `build/seyrix.iso` in a visible
+SDL window and uses that same QEMU device configuration. It prints the complete
+QEMU invocation and the guest command `aerocomp`. A live launcher boot confirmed
+the xHCI controller, HID keyboard, and HID mouse initialized and reached the
+shell at 1280×800. No kernel, graphics IPC, input driver, or Aero compositor
+implementation changes were needed.
+
+The input path is covered by the existing Phase 9B QEMU interactions and the
+Phase 8F graphics and USB mouse regressions: movement and button transitions
+reach the graphics queue, are drained by Aero, drive its hit testing and window
+gestures, and result in checked framebuffer changes. Kernel pointer coordinates
+are clamped in framebuffer pixels; Aero uses the same coordinates for hit tests
+and composition. The Aero host composition case now also checks that a pointer
+update to `(850, 650)` produces the cursor raster at that exact framebuffer
+coordinate.
+
+After these changes, `pwsh -NoProfile -File tests/Phase9B.ps1 -EvidenceName phase9b-mouse`
+passed: host suites plus BIOS QEMU at 64, 128, and 256 MiB and UEFI QEMU at
+128 MiB. Evidence is in `build/verification/phase9b-mouse/`.
+
+Windows UI capture timed out twice while the visible SDL guest was open, so an
+automated host-pointer movement, press, and release check could not be completed.
+The remaining manual check is to run `scripts/Run-Aero.ps1`, enter `aerocomp`,
+then move and click the host mouse in the QEMU window and confirm the cursor and
+Aero window controls respond. QMP injection remains limited to the regression
+runner; ordinary interaction uses the QEMU window.
+
 ## Limitations and carried-forward safety findings
 
 Physical graphics and input hardware were not tested. No FPS or input-latency measurements were collected. Verification covers the 1280×800 QEMU framebuffer and two demo clients. Aero still has no app discovery, Dock, menu bar, desktop switching, rounded corners, animations, or GPU acceleration. Fullscreen is an interim geometry-preserving state.
