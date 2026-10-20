@@ -1,9 +1,9 @@
 # Seyrix Phase 8B.5 engineering report
 
-Date: 2026-10-20. Repository evidence: branch `phase8b5-physical-usb-preflight`,
-HEAD `885821f` (`fix(usb): condense enumeration rejection logs`). Phase 8B.5 is
-the most recently completed phase evidenced by this checkout. Phase 8H material
-is explicitly marked pending or blocked before its planned security scan began.
+Date: 2026-10-20. Repository evidence: branch
+`phase8b5-physical-usb-preflight`. Phase 8B.5 is the most recently completed
+phase evidenced by this checkout. Phase 8H material is explicitly marked
+pending or blocked before its planned security scan began.
 
 ## Current development status
 
@@ -120,21 +120,49 @@ dev-image update rebuilds that image, and any altered bytes block replacement
 until reviewed. No new disk format was introduced. No physical disk operation
 is used.
 
-Verification run on 2026-10-20: `Build-Seyrix.ps1 -UpdateImage` successfully
-built the kernel and userspace, produced and catalog-validated the BIOS/UEFI
-ISO, and produced the validated dev image. Repeated updates produced no
-phase-specific or timestamped copies; the dev-image bytes were reproducible
-across repetitions. The ISO stayed at its canonical path but its SHA-256
-changed across repeated builds; likely timestamp metadata was not isolated, so
-byte-for-byte ISO reproducibility remains an outstanding limitation.
-`tests/UsbStoragePhysicalPreflightHost.ps1` passed its
-Phase 8B.5 USB/xHCI/BOT/read-only preflight host checks. The standalone
-`Inspect-UsbImage.ps1 -Image ...` invocation could not allocate enough memory
-while validating the 128 MiB image, although the image generator's in-process
-validation passed. The existing BIOS Smoke regression boot passed in QEMU.
-The UEFI QEMU boot was not reached because `UsbBoot.ps1` runs the failing host
-image inspection first. Fault-injection preservation checks and partition/data
-preservation checks were not run. No physical testing occurred.
+### Rolling build verification follow-up (2026-10-20)
+
+Reviewed baseline commit `88530f9` (`build: implement rolling development
+images`). The insufficient-memory error came from the PowerShell inspector,
+before QEMU started: PowerShell variable names are case-insensitive, so the
+typed string parameter `$Image` collided with the `$image` byte-array local.
+Assigning 128 MiB of image bytes to that variable coerced the array into one
+large string and exhausted memory. The on-image validator itself passed when
+given a byte array. The inspector now uses `$ImagePath` for the path parameter
+and `$imageBytes` for the buffer.
+
+`Build-Seyrix.ps1 -Verify` rebuilt the regression profile and passed both the
+BIOS smoke boot and a raw USB-disk boot through QEMU 11.0.50, EDK2 UEFI and
+QEMU xHCI. The boot used a fresh variables image, `format=raw,snapshot=on`, and
+no CD-ROM. Image validation and its in-memory corruption controls passed; the
+regression kernel reached the idle loop with interrupts enabled. Afterward,
+`UsbBoot.ps1` also booted the ordinary production dev image to its shell with
+interrupts enabled. UEFI framebuffer output was not asserted because the
+captured UEFI serial stream omitted the final framebuffer marker; BIOS and
+UEFI results are QEMU results, not physical hardware acceptance.
+
+Repeated ISO hashes differed even though all seven files had the same names,
+sizes, and contents and the file listing order was stable. The first byte diff
+was in the ISO system area/GPT metadata; fixing only PVD and file dates still
+left varying GPT identifiers and their checksums. `New-Image.ps1` now assigns
+a stable, distinct GPT disk GUID per ISO profile and sets the PVD and all file
+timestamps to 2000-01-01. Two complete `Build-Seyrix.ps1 -UpdateImage` runs then
+produced identical outputs: ISO SHA-256
+`6ff2d232ef475b61ced0907dbb8395490b85acfff0ce1ef53673cf97f18f0e9b`, and dev
+image SHA-256
+`df27c3f89a32ae02b2e82d3a44af53498da35b71fe72c0299a281fa825a9939e`. Both ISO
+builds validated BIOS and UEFI El Torito entries. The listing, timestamps,
+extents, GPT identifiers, and PVD metadata were stable; every file was dated
+Jan 1, 2000.
+
+`tests/UsbStoragePhysicalPreflightQemu.ps1` passed the Phase 8B.5 host checks
+and all 13 QEMU inventory boots. Disposable backing-image hashes remained
+unchanged and QMP reported zero writes and flushes; no target-specific reads
+were attempted without a unique identity. A final standalone USB image
+inspection with negative controls also passed after removing an unnecessary
+forced-GC call. No physical storage was accessed. Persistent-data preservation
+and injected publication-failure rollback were not re-exercised in this
+follow-up; their existing implementation and guarantees were left unchanged.
 
 ## Recommended next development steps
 

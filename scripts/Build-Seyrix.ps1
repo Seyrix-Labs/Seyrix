@@ -30,7 +30,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Development image generation failed; the previ
 if ($Verify) {
     & "$script:Root/tests/Smoke.ps1"
     if ($LASTEXITCODE -ne 0) { throw 'BIOS/QEMU regression boot failed.' }
-    & "$script:Root/tests/UsbBoot.ps1" -Image (Join-Path $script:Build 'seyrix-dev.img')
+    & "$script:Root/tests/UsbBoot.ps1" -Image (Join-Path $script:Build 'seyrix-dev.img') -Regression
     if ($LASTEXITCODE -ne 0) { throw 'UEFI/QEMU development image boot failed.' }
 }
 

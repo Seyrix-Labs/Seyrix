@@ -61,9 +61,9 @@ so manual edits to its FAT32 partition are detected and preserved for review.
 The image and manifest are staged separately; a manifest publication failure
 rolls the image back when a prior image exists. Inspect retained `.tmp`,
 `.previous`, or `.failed` transaction artifacts before retrying a failed run.
-Repeated ISO builds reuse the same path, but the current xorriso output was not
-byte-identical across repeated builds; filesystem metadata timestamps appear
-to be a likely source and have not yet been isolated.
+ISO builds pin volume and file timestamps to 2000-01-01 and use a stable,
+profile-specific GPT disk GUID, so identical inputs produce byte-identical ISO
+files without giving the separate profiles the same disk identity.
 
 `Clean.ps1` is a dry run by default. It reports build-directory and volume free
 space, then lists only reproducible build outputs and the exact ISO staging

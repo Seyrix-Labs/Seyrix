@@ -102,10 +102,22 @@ $backupIsoPath=Join-Path $imageRoot ('.'+$isoName+'.previous')
 if ((Test-Path -LiteralPath $temporaryIsoPath) -or (Test-Path -LiteralPath $backupIsoPath)) { throw 'An ISO transaction artifact already exists. Preserve and inspect it before retrying.' }
 Push-Location $imageRoot
 try {
-Invoke-Tool $xorriso @('-as', 'mkisofs', '-R', '-r', '-J',
+$mkisofsArgs = @('-as', 'mkisofs', '-R', '-r', '-J',
+    '--modification-date=2000010100000000', '--set_all_file_dates', '2000010100000000')
+$gptDiskGuidByIso = @{
+    'seyrix.iso' = '675fce90-17b1-4d0d-9d2b-a1b57c05d65b'
+    'seyrix-usb-write-experimental.iso' = '675fce91-17b1-4d0d-9d2b-a1b57c05d65b'
+    'seyrix-usb-storage-reboot-verifier.iso' = '675fce92-17b1-4d0d-9d2b-a1b57c05d65b'
+    'seyrix-usb-physical-preflight.iso' = '675fce93-17b1-4d0d-9d2b-a1b57c05d65b'
+}
+if (!$gptDiskGuidByIso.ContainsKey($isoName)) { throw "No deterministic GPT disk GUID is defined for $isoName." }
+# Each ISO profile keeps a stable, distinct GPT disk identity across builds.
+$mkisofsArgs += @('--gpt_disk_guid', [string]$gptDiskGuidByIso[$isoName])
+$mkisofsArgs += @(
     '-b', 'boot/limine/limine-bios-cd.bin', '-no-emul-boot', '-boot-load-size', '4', '-boot-info-table',
     '--efi-boot', 'boot/limine/limine-uefi-cd.bin', '-efi-boot-part', '--efi-boot-image',
     '--protective-msdos-label', 'iso-root', '-o', [IO.Path]::GetFileName($temporaryIsoPath))
+Invoke-Tool $xorriso $mkisofsArgs
 } finally { Pop-Location }
 # Validate before publishing, preserving the last valid ISO on packaging failure.
 $tempItem=Get-Item -LiteralPath $temporaryIsoPath -ErrorAction Stop
