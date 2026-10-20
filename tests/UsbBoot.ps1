@@ -1,8 +1,10 @@
+param([string]$Image='')
 . "$PSScriptRoot/../scripts/Common.ps1"
 & "$PSScriptRoot/../scripts/Validate-Tools.ps1" -Stage Uefi
-& "$PSScriptRoot/Inspect-UsbImage.ps1" -NegativeControls
+if (!$Image) { $Image=Join-Path $script:Build 'seyrix-usb.img' }
+& "$PSScriptRoot/Inspect-UsbImage.ps1" -Image $Image -NegativeControls
 New-Item -ItemType Directory -Force "$script:Build/verification" | Out-Null
-& "$PSScriptRoot/Smoke.ps1" -UsbDisk -Framebuffer Displayed -TimeoutSeconds 120 `
+& "$PSScriptRoot/Smoke.ps1" -UsbDisk -UsbDiskImage $Image -Framebuffer Displayed -TimeoutSeconds 120 `
     -Screenshot "$script:Build/verification/usb-uefi-framebuffer.ppm"
 foreach ($kind in @('serial', 'registers', 'qemu', 'pic')) {
     Copy-Item -LiteralPath "$script:Build/smoke-$kind.log" -Destination "$script:Build/verification/usb-uefi-$kind.log"

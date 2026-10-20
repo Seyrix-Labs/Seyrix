@@ -101,6 +101,41 @@ hub combinations remain unverified as described in
 - Do not treat the read-only preflight as authorization for writes or as
   acceptance of a writable filesystem.
 
+## Rolling development image tooling (2026-10-20)
+
+Added `scripts/Build-Seyrix.ps1` as a small entry point over the existing
+`Build.ps1`, `New-Image.ps1`, and `New-UsbImage.ps1` workflows. The canonical
+outputs are `build/seyrix.iso` (BIOS/UEFI El Torito) and
+`build/seyrix-dev.img` (128 MiB GPT with one FAT32 EFI System Partition).
+`build/seyrix-usb.img` remains separate for compatibility. ISO replacement now
+uses a staged file and validates its El Torito catalog before publication. The
+dev image is fully regenerated into a temporary file, checked by the existing
+on-image reader, then atomically replaced. A sidecar hash manifest prevents
+replacement if the published image was edited; failed publication retains
+transaction evidence or rolls the prior image back.
+
+Incremental file updates and persistent user/application storage are not
+supported: the existing layout has only the EFI System Partition. Each regular
+dev-image update rebuilds that image, and any altered bytes block replacement
+until reviewed. No new disk format was introduced. No physical disk operation
+is used.
+
+Verification run on 2026-10-20: `Build-Seyrix.ps1 -UpdateImage` successfully
+built the kernel and userspace, produced and catalog-validated the BIOS/UEFI
+ISO, and produced the validated dev image. Repeated updates produced no
+phase-specific or timestamped copies; the dev-image bytes were reproducible
+across repetitions. The ISO stayed at its canonical path but its SHA-256
+changed across repeated builds; likely timestamp metadata was not isolated, so
+byte-for-byte ISO reproducibility remains an outstanding limitation.
+`tests/UsbStoragePhysicalPreflightHost.ps1` passed its
+Phase 8B.5 USB/xHCI/BOT/read-only preflight host checks. The standalone
+`Inspect-UsbImage.ps1 -Image ...` invocation could not allocate enough memory
+while validating the 128 MiB image, although the image generator's in-process
+validation passed. The existing BIOS Smoke regression boot passed in QEMU.
+The UEFI QEMU boot was not reached because `UsbBoot.ps1` runs the failing host
+image inspection first. Fault-injection preservation checks and partition/data
+preservation checks were not run. No physical testing occurred.
+
 ## Recommended next development steps
 
 1. Collect inventory-only evidence on the intended hardware using the retained

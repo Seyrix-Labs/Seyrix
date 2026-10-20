@@ -96,14 +96,27 @@ foreach ($file in @('limine-bios.sys', 'limine-bios-cd.bin', 'limine-uefi-cd.bin
 }
 Copy-Item -LiteralPath "$limine/BOOTX64.EFI" -Destination "$stage/EFI/BOOT/BOOTX64.EFI"
 $isoName=if ($UsbStorageWriteExperimental) {'seyrix-usb-write-experimental.iso'} elseif ($UsbStorageRebootVerifier) {'seyrix-usb-storage-reboot-verifier.iso'} elseif ($UsbStoragePhysicalPreflight) {'seyrix-usb-physical-preflight.iso'} else {'seyrix.iso'}
+$finalIsoPath=Join-Path $imageRoot $isoName
+$temporaryIsoPath=Join-Path $imageRoot ('.'+$isoName+'.tmp')
+$backupIsoPath=Join-Path $imageRoot ('.'+$isoName+'.previous')
+if ((Test-Path -LiteralPath $temporaryIsoPath) -or (Test-Path -LiteralPath $backupIsoPath)) { throw 'An ISO transaction artifact already exists. Preserve and inspect it before retrying.' }
 Push-Location $imageRoot
 try {
 Invoke-Tool $xorriso @('-as', 'mkisofs', '-R', '-r', '-J',
     '-b', 'boot/limine/limine-bios-cd.bin', '-no-emul-boot', '-boot-load-size', '4', '-boot-info-table',
     '--efi-boot', 'boot/limine/limine-uefi-cd.bin', '-efi-boot-part', '--efi-boot-image',
-    '--protective-msdos-label', 'iso-root', '-o', $isoName)
+    '--protective-msdos-label', 'iso-root', '-o', [IO.Path]::GetFileName($temporaryIsoPath))
 } finally { Pop-Location }
-# The ISO now contains the staged files; keep no redundant copy in build/.
+# Validate before publishing, preserving the last valid ISO on packaging failure.
+$tempItem=Get-Item -LiteralPath $temporaryIsoPath -ErrorAction Stop
+if ($tempItem.Length -lt 32768) { throw 'Generated ISO is too small to contain the boot image.' }
+$report=& $xorriso '-indev' $temporaryIsoPath '-report_el_torito' 'plain' 2>&1
+$reportText=$report -join "`n"
+if ($LASTEXITCODE -ne 0 -or $reportText -notmatch '(?im)^El Torito boot img\s*:.*BIOS' -or $reportText -notmatch '(?im)^El Torito boot img\s*:.*UEFI') { throw 'Generated ISO failed BIOS/UEFI El Torito validation; previous ISO was preserved.' }
+if (Test-Path -LiteralPath $finalIsoPath) {
+    [IO.File]::Replace($temporaryIsoPath,$finalIsoPath,$backupIsoPath,$true)
+    Remove-Item -LiteralPath $backupIsoPath -Force
+} else { [IO.File]::Move($temporaryIsoPath,$finalIsoPath) }
 Remove-Item -LiteralPath $stage -Recurse -Force
 # El Torito CD boot needs no BIOS hard-disk installation step.
-Write-Host "Created $(Join-Path $imageRoot $isoName)"
+Write-Host "Created and validated $finalIsoPath (BIOS and UEFI El Torito entries)."

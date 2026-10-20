@@ -1,8 +1,9 @@
-param([switch]$NegativeControls)
+param([switch]$NegativeControls,[string]$Image='')
 . "$PSScriptRoot/../scripts/Common.ps1"
 . "$PSScriptRoot/../scripts/UsbImage.ps1"
 $inputFiles = Get-UsbImageInputs
-$image = [IO.File]::ReadAllBytes("$script:Build/seyrix-usb.img")
+$imagePath=if ($Image) {[IO.Path]::GetFullPath($Image)} else {Join-Path $script:Build 'seyrix-usb.img'}
+$image = [IO.File]::ReadAllBytes($imagePath)
 [SeyrixUsbImage]::Validate($image, $inputFiles.Efi, $inputFiles.Kernel, $inputFiles.Config, $inputFiles.Initramfs)
 Write-Host 'PASS: protective MBR, both GPT headers/arrays and CRCs, one ESP, FAT32 BPB/FSInfo/backups/mirrors/allocation, on-image paths and exact boot-file contents.'
 if ($NegativeControls) {

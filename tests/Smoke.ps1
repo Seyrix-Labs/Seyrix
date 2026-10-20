@@ -1,12 +1,14 @@
 param([ValidateRange(1, 120)][int]$TimeoutSeconds = 90, [switch]$PanicTest,
     [ValidateSet('Normal', 'Divide', 'InvalidOpcode', 'PageFault', 'Guard', 'MissingResponse', 'MalformedResponse', 'Memory', 'StackOverflow', 'WriteProtect', 'NoExecute', 'Timer', 'Unrouted')]
     [string]$Test = 'Normal', [ValidateRange(64, 4096)][int]$MemoryMiB = 128,
-    [switch]$NoVga, [string]$Screenshot = '', [switch]$UsbDisk, [switch]$Production,
+    [switch]$NoVga, [string]$Screenshot = '', [switch]$UsbDisk, [string]$UsbDiskImage='', [switch]$Production,
     [ValidateSet('Any', 'Displayed', 'Unavailable')][string]$Framebuffer = 'Any')
 . "$PSScriptRoot/../scripts/Common.ps1"
 if ($Production -and ($PanicTest -or $Test -ne 'Normal')) { throw 'Production smoke supports only the normal non-fault image.' }
 $image = "$script:Build/seyrix.iso"
-if ($UsbDisk) { $image = "$script:Build/seyrix-usb.img" }
+if ($UsbDisk -and $UsbDiskImage) { $image = [IO.Path]::GetFullPath($UsbDiskImage) }
+elseif ($UsbDisk) { $image = "$script:Build/seyrix-usb.img" }
+elseif ($UsbDiskImage) { throw 'UsbDiskImage requires -UsbDisk.' }
 if (!(Test-Path -LiteralPath $image)) { throw "Create the boot image before testing: $image" }
 $qemu = Get-Qemu
 $serial = Join-Path $script:Build 'smoke-serial.log'

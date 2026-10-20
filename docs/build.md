@@ -28,6 +28,43 @@ Run these from the repository root:
 .\scripts\Clean.ps1
 ```
 
+For the rolling production artifacts, use the convenience entry point:
+
+```powershell
+.\scripts\Build-Seyrix.ps1 -UpdateImage
+.\scripts\Build-Seyrix.ps1 -Verify
+.\scripts\Build-Seyrix.ps1 -Clean
+```
+
+`-UpdateImage` builds the ordinary kernel/userspace, validates and atomically
+publishes `build/seyrix.iso`, then creates a separately named,
+transactionally replaced `build/seyrix-dev.img`. The ISO retains BIOS and UEFI
+El Torito boot entries. `-Verify` preflights QEMU/UEFI tools, uses
+regression-enabled compilation, then
+runs the existing BIOS Smoke and UEFI USB QEMU boot checks. `-Clean` invokes
+the existing dry-run cleanup review; it does not erase image files or
+persistent data. With no switch, the command performs an ordinary build and
+publishes both artifacts.
+
+The `.img` reuses the existing 128 MiB GPT/FAT32 EFI System Partition layout
+from the USB generator. The helper validates a complete temporary image before
+atomic replacement, but this layout has no data partition and is recreated on
+every update. It does not preserve user or application data, and file-level
+incremental updates are unsupported. `build/seyrix-usb.img` remains the
+separate direct-USB compatibility artifact. Neither image script opens a host
+disk or accepts a device path. Phase 7/8 disposable test-image ownership and
+target selection are unchanged.
+
+For `seyrix-dev.img`, a sidecar manifest records the published image hash and
+layout. Updates refuse to replace an image that does not match that manifest,
+so manual edits to its FAT32 partition are detected and preserved for review.
+The image and manifest are staged separately; a manifest publication failure
+rolls the image back when a prior image exists. Inspect retained `.tmp`,
+`.previous`, or `.failed` transaction artifacts before retrying a failed run.
+Repeated ISO builds reuse the same path, but the current xorriso output was not
+byte-identical across repeated builds; filesystem metadata timestamps appear
+to be a likely source and have not yet been isolated.
+
 `Clean.ps1` is a dry run by default. It reports build-directory and volume free
 space, then lists only reproducible build outputs and the exact ISO staging
 directories it would remove. Add `-Apply` to receive a typed confirmation
