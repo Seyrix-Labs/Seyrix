@@ -1,4 +1,7 @@
 #include "xhci_internal.h"
+#if SEYRIX_LOG_LEVEL >= SEYRIX_LOG_TRACE_VALUE
+static uint32_t trace_event_count;
+#endif
 #include <seyrix/boot.h>
 #include <seyrix/pmm.h>
 #include <seyrix/vmm.h>
@@ -332,7 +335,10 @@ static void drain_events(struct xhci_controller *c, bool polling)
         if (polling) { ++c->poll_events; }
         unsigned int type = (control >> 10) & 63;
 #if SEYRIX_LOG_LEVEL >= SEYRIX_LOG_TRACE_VALUE
-        log_trace_hex("USB TRACE: xHCI event type: ",type);
+        if(trace_event_count<32u) {
+            log_trace_hex("USB TRACE: xHCI event type: ",type);
+            ++trace_event_count;
+        }
 #endif
         if (type == 32 && !c->first_transfer) {
             c->first_transfer = true; xhci_debug("USB PHASE: first transfer event.\n");

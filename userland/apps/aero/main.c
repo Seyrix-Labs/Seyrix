@@ -13,7 +13,7 @@
 static uint32_t pixels[AERO_CLIENT_WIDTH_MAX*AERO_CLIENT_HEIGHT_MAX];
 static uint16_t client_width=APP_WIDTH_INITIAL,client_height=APP_HEIGHT_INITIAL;
 static uint64_t channel;
-static uint32_t window_id;
+static uint32_t window_id,frame_generation;
 static bool focused, resized_once;
 static bool accent;
 
@@ -66,7 +66,8 @@ static void draw_pixels(void)
 static int send_pixel_span(uint32_t offset,uint16_t count)
 {
     struct ipc_message message={.version=IPC_VERSION,.type=AERO_MESSAGE_PIXELS};
-    struct aero_pixel_update header={AERO_PROTOCOL_VERSION,0,window_id,offset,count,0};
+    struct aero_pixel_update header={AERO_PROTOCOL_VERSION,(uint16_t)frame_generation,window_id,offset,count,
+                                     (uint16_t)(frame_generation>>16)};
     uint32_t total=(uint32_t)client_width*client_height;
     if(!count || count>AERO_PIXEL_CHUNK_MAX || offset>=total || count>total-offset) { return -1; }
     message.length=AERO_PIXEL_HEADER_SIZE+(uint32_t)count*sizeof(uint32_t);
@@ -162,8 +163,10 @@ static int handle_server_message(const struct ipc_message *message)
         client_width=resize.width; client_height=resize.height;
         resized_once=true;
         if(send_message(AERO_MESSAGE_RESIZE_ACK,&resize,sizeof(resize))<0) { return -1; }
+        frame_generation=resize.serial;
         draw_pixels();
-        return send_initial_pixels()<0 ? -1 : 0;
+        if(send_initial_pixels()<0) { return -1; }
+        return send_message(AERO_MESSAGE_RESIZE_FRAME_READY,&resize,sizeof(resize))<0 ? -1 : 0;
     }
     return -1;
 }
@@ -174,7 +177,7 @@ int main(void)
     if(inherited<0) { exit(96); }
     channel=(uint64_t)inherited;
     if(gfx_acquire()!=-SEYRIX_ERR_ACCESS) { exit(97); }
-    struct aero_register registration={AERO_PROTOCOL_VERSION,AERO_APP_ID,AERO_CAP_RESIZE};
+    struct aero_register registration={AERO_PROTOCOL_VERSION,AERO_APP_ID,AERO_CAP_RESIZE|AERO_CAP_RESIZE_FRAME};
     if(send_message(AERO_MESSAGE_REGISTER,&registration,sizeof(registration))<0) { exit(2); }
     struct aero_registered registered;
     if(receive_expected(AERO_MESSAGE_REGISTERED,&registered,sizeof(registered)) ||

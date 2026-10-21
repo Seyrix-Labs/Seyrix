@@ -98,6 +98,18 @@ def wait_serial(marker, timeout=90):
     raise TimeoutError(f"serial marker {marker!r} missing: {serial_text()[-3000:]}")
 
 
+def wait_shell_prompt_count(count, timeout=15):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        content = serial_text()
+        if content.count("$ ") >= count:
+            return time.monotonic_ns()
+        if proc.poll() is not None:
+            raise RuntimeError(f"QEMU exited before shell prompt: {content[-3000:]}")
+        time.sleep(0.002)
+    raise TimeoutError(f"shell prompt {count} missing: {serial_text()[-3000:]}")
+
+
 def connect_qmp():
     deadline = time.monotonic() + 20
     while time.monotonic() < deadline:
@@ -124,9 +136,10 @@ def command(execute, arguments=None):
         return response.get("return")
 
 
-def send_key(key):
-    command("human-monitor-command", {"command-line": f"sendkey {key} 40"})
-    time.sleep(0.08)
+def send_key(key, delay=0.08):
+    command("human-monitor-command", {"command-line": f"sendkey {key} 35"})
+    if delay:
+        time.sleep(delay)
 
 
 def type_line(value):
@@ -195,12 +208,105 @@ def crop(image, x, y, width, height):
     )
 
 
+def send_relative(dx, dy):
+    global mouse_x, mouse_y
+    events = []
+    if dx:
+        events.append({"type": "rel", "data": {"axis": "x", "value": dx}})
+    if dy:
+        events.append({"type": "rel", "data": {"axis": "y", "value": dy}})
+    if events:
+        command("input-send-event", {"events": events})
+        mouse_x = max(0, min(1279, mouse_x + dx))
+        mouse_y = max(0, min(799, mouse_y + dy))
+
+
+def move_pointer_to(x, y):
+    while mouse_x != x or mouse_y != y:
+        dx = max(-4, min(4, x - mouse_x))
+        dy = max(-4, min(4, y - mouse_y))
+        send_relative(dx, dy)
+        time.sleep(0.01)
+    time.sleep(0.15)
+
+
+def parse_marker_fields(line):
+    fields = {}
+    for field in line.split()[2:]:
+        if "=" in field:
+            key, value = field.split("=", 1)
+            fields[key] = int(value)
+    return fields
+
+
+def wait_resize_commit(width, height, timeout=90):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        for line in reversed(serial_text().splitlines()):
+            if line.startswith("AERO_RESIZE_FRAME_COMMITTED id=3 "):
+                fields = parse_marker_fields(line)
+                if fields.get("width") == width and fields.get("height") == height:
+                    return line, fields
+        if proc.poll() is not None:
+            raise RuntimeError(f"QEMU exited before resize commit: {serial_text()[-3000:]}")
+        time.sleep(0.01)
+    raise TimeoutError(f"resize commit {width}x{height} missing: {serial_text()[-3000:]}")
+
+
+def resize_drag(label, start_x, start_y, dx, dy, width, height, keyboard_text=""):
+    move_pointer_to(start_x, start_y)
+    command("input-send-event", {"events": [{"type": "btn", "data": {"button": "left", "down": True}}]})
+    time.sleep(0.1)
+    steps = max(1, (max(abs(dx), abs(dy)) + 2) // 3)
+    sent_x = sent_y = 0
+    keyboard_index = 0
+    for step in range(1, steps + 1):
+        next_x = round(dx * step / steps)
+        next_y = round(dy * step / steps)
+        send_relative(next_x - sent_x, next_y - sent_y)
+        sent_x, sent_y = next_x, next_y
+        if keyboard_index < len(keyboard_text) and step % 3 == 0:
+            send_key(keyboard_text[keyboard_index], 0.0)
+            keyboard_index += 1
+        time.sleep(0.02)
+    command("input-send-event", {"events": [{"type": "btn", "data": {"button": "left", "down": False}}]})
+    time.sleep(0.1)
+    commit_line, commit_fields = wait_resize_commit(width, height)
+    if commit_fields.get("pixels") != width * height or commit_fields.get("messages", 0) <= 0:
+        raise AssertionError(f"resize commit was incomplete: {commit_line}")
+    generation = commit_fields["generation"]
+    marker = f"AERO_RESIZE_FRAME_PRESENTED id=3 generation={generation} "
+    wait_serial(marker, 90)
+    presentation_line = next(
+        line for line in reversed(serial_text().splitlines()) if line.startswith(marker)
+    )
+    presentation_fields = parse_marker_fields(presentation_line)
+    if presentation_fields.get("presentations") != 1 or presentation_fields.get("surface_pixels", 0) <= 0:
+        raise AssertionError(f"resize frame was not presented atomically: {presentation_line}")
+    image, _ = take(f"{label}-complete", keep=True)
+    return {"label": label, "generation": generation, "width": width, "height": height,
+            "commitMetrics": commit_fields, "presentationMetrics": presentation_fields,
+            "screenshot": f"launch-{accel}-{screen_number:03d}-{label}-complete.ppm",
+            "screenshotSize": list(image[:2])}
+
+
 try:
     sock = connect_qmp()
     stream = sock.makefile("rwb", buffering=0)
     stream.readline()
     command("qmp_capabilities")
     wait_serial("$ ")
+    initial_prompt_count = serial_text().count("$ ")
+    for key in ("h", "e", "l", "p", "x", "backspace"):
+        send_key(key, 0.05)
+    shell_submit_ns = time.monotonic_ns()
+    send_key("ret", 0.0)
+    shell_prompt_ns = wait_shell_prompt_count(initial_prompt_count + 1)
+    result["preAeroShellKeyboard"] = {
+        "scenario": "type help with an extra x, correct with Backspace, submit while Aero is stopped",
+        "submitToPromptObservedMs": round((shell_prompt_ns - shell_submit_ns) / 1_000_000, 3),
+        "observation": "host monotonic time from QMP Enter request to next serial-observed shell prompt",
+    }
     type_line("aerocomp --perf")
     wait_serial("AERO_SHELL_READY")
     desktop, _ = take("desktop", keep=True)
@@ -232,8 +338,10 @@ try:
     while cursor_input_events < 800:
         if cursor_input_events < 20:
             events = [{"type": "rel", "data": {"axis": "y", "value": 2}}]
+            mouse_y = min(799, mouse_y + 2)
         else:
             events = [{"type": "rel", "data": {"axis": "x", "value": 2}}]
+            mouse_x = min(1279, mouse_x + 2)
         command("input-send-event", {"events": events})
         cursor_input_events += 1
         if presented_at_during_input is None and "framePresented" in observed_markers:
@@ -337,6 +445,13 @@ try:
     })
     if not result["cursorInjectionOverlappedInitialPresentation"]:
         raise AssertionError("mouse input injection did not overlap the initial compositor presentation")
+    move_pointer_to(450, 320)
+    command("input-send-event", {"events": [{"type": "btn", "data": {"button": "left", "down": True}}]})
+    time.sleep(0.05)
+    command("input-send-event", {"events": [{"type": "btn", "data": {"button": "left", "down": False}}]})
+    time.sleep(0.1)
+    field_focused, _ = take("field-focused", keep=True)
+    field_before_resize = crop(field_focused, 422, 310, 100, 18)
     fields = {}
     for line in serial_text().splitlines():
         if line.startswith("AERO_FRAME_READY id=3 ") or line.startswith("AERO_FRAME_PRESENTED id=3 "):
@@ -353,6 +468,19 @@ try:
         if "AERO_TRACE metric=resize_peak_dynamic_bytes=" in line:
             fields["resizePeakDynamicBytes"] = int(line.rsplit("=", 1)[1])
     result["initialFrameMetrics"] = fields
+    result["resizeTransactions"] = [
+        resize_drag("resize-diagonal",1044,574,-48,-40,592,320,"abc"),
+        resize_drag("resize-horizontal",997,376,32,0,624,320),
+        resize_drag("resize-vertical",716,535,0,24,624,344),
+    ]
+    resized_demo = read_ppm(out / result["resizeTransactions"][0]["screenshot"])
+    field_after_resize = crop(resized_demo, 422, 310, 100, 18)
+    if field_before_resize == field_after_resize:
+        raise AssertionError("keyboard characters sent during resize did not change the focused text field")
+    result["keyboardDuringResize"] = {
+        "characters": "abc", "fieldRegionChanged": True,
+        "scenario": "QMP keyboard input interleaved with pointer movement during an active resize",
+    }
     summary = out / f"launch-{accel}-timing.json"
     summary.write_text(json.dumps(result, indent=2))
     print(f"PASS: Aero UI Demo startup timing under {accel}: {json.dumps(result, separators=(',', ':'))}")

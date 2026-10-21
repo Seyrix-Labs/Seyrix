@@ -22,7 +22,7 @@ public:
 private:
     Application *application_;
     char title_[64];
-    uint32_t window_id_;
+    uint32_t window_id_,frame_generation_;
     uint16_t width_,height_;
     uint32_t *pixels_;
     bool shown_,created_,dirty_,first_pixel_reported_;

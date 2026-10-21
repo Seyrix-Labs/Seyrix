@@ -46,10 +46,10 @@ struct aero_window {
     uint16_t saved_width, saved_height;
     uint16_t resize_width, resize_height;
     uint16_t resize_saved_width, resize_saved_height;
-    uint32_t resize_serial;
+    uint32_t resize_serial, frame_generation;
     uint32_t frame_covered_pixels;
     int32_t resize_saved_x, resize_saved_y;
-    bool created, ready, minimized, fullscreen, resize_pending;
+    bool created, ready, minimized, fullscreen, resize_pending, resize_ack_received;
     char title[AERO_WINDOW_TITLE_CAPACITY];
     uint32_t pixels[AERO_CLIENT_PIXELS_MAX];
     uint64_t frame_coverage[AERO_FRAME_COVERAGE_WORDS];
@@ -97,6 +97,14 @@ int aero_pointer_release(struct aero_state *state,int32_t x,int32_t y,uint32_t b
 bool aero_begin_resize_request(struct aero_state *state,unsigned int slot,uint32_t serial,struct aero_resize *request);
 bool aero_cancel_resize_request(struct aero_state *state,unsigned int slot,uint32_t serial);
 bool aero_apply_resize_ack(struct aero_state *state,unsigned int slot,const struct ipc_message *message);
+bool aero_apply_resize_ack_frame(struct aero_state *state,unsigned int slot,const struct ipc_message *message);
+bool aero_apply_resize_frame_pixels(struct aero_state *state,unsigned int slot,const struct ipc_message *message,
+                                    uint32_t *pixels);
+enum aero_resize_frame_result { AERO_RESIZE_FRAME_INVALID=0, AERO_RESIZE_FRAME_COMMITTED=1,
+                                AERO_RESIZE_FRAME_DUPLICATE=2 };
+enum aero_resize_frame_result aero_commit_resize_frame(struct aero_state *state,unsigned int slot,
+                                                        const struct ipc_message *message,
+                                                        const uint32_t *pixels);
 void aero_compose_tile(const struct aero_state *state,int32_t x,int32_t y,uint32_t width,uint32_t height,uint32_t *pixels);
 void aero_compose_base_tile(const struct aero_state *state,int32_t x,int32_t y,uint32_t width,uint32_t height,uint32_t *pixels);
 void aero_compose_cursor_tile(const struct aero_state *state,int32_t x,int32_t y,uint32_t width,uint32_t height,uint32_t *pixels);

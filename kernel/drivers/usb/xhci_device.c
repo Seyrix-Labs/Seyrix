@@ -403,6 +403,14 @@ static struct xhci_device *pointer_device;
 static void count_report(uint32_t *value) { if (*value != UINT32_MAX) { ++*value; } }
 #if SEYRIX_LOG_LEVEL >= 4
 static uint32_t mouse_trace_reports;
+static uint32_t keyboard_trace_reports;
+static uint8_t keyboard_trace_last_report[8];
+static bool keyboard_trace_have_report;
+static bool keyboard_report_active(const uint8_t report[8])
+{
+    for(unsigned int i=0;i<8u;++i) { if(report[i]) { return true; } }
+    return false;
+}
 static void trace_append(char *text,size_t *at,const char *value)
 {
     while (*value) { text[(*at)++]=*value++; }
@@ -1735,7 +1743,7 @@ void xhci_report_event(struct xhci_controller *c, const struct xhci_trb *e)
         int8_t dx=0,dy=0,wheel=0; uint8_t buttons=0;
 #if SEYRIX_LOG_LEVEL >= SEYRIX_LOG_TRACE_VALUE
         uint8_t traced_keyboard_report[8];
-    uint8_t traced_mouse_x=0,traced_mouse_y=0;
+        uint8_t traced_mouse_x=0,traced_mouse_y=0;
 #endif
         if (d->mouse && remaining<=d->report_length && d->report_length-remaining>=3) {
             d->report_prefix=(uint32_t)d->report[0]<<16|(uint32_t)d->report[1]<<8|d->report[2];
@@ -1764,9 +1772,18 @@ void xhci_report_event(struct xhci_controller *c, const struct xhci_trb *e)
         uint64_t finished=latency_time_ns();
         if(d->mouse && valid) { graphics_latency_sample(GFX_STAGE_REARM,finished-rearm); }
 #if SEYRIX_LOG_LEVEL >= SEYRIX_LOG_TRACE_VALUE
-        if (valid && (!d->mouse || ((dx || dy || buttons || wheel) && mouse_trace_reports<32u))) {
+        if(valid && d->mouse && (dx || dy || buttons || wheel) && mouse_trace_reports<32u) {
             trace_hid_report(d,dx,dy,traced_mouse_x,traced_mouse_y,buttons,traced_keyboard_report);
-            if(d->mouse) { ++mouse_trace_reports; }
+            ++mouse_trace_reports;
+        } else if(valid && !d->mouse &&
+                  (!keyboard_trace_have_report || memcmp(traced_keyboard_report,keyboard_trace_last_report,
+                                                         sizeof(keyboard_trace_last_report))!=0)) {
+            memcpy(keyboard_trace_last_report,traced_keyboard_report,sizeof(keyboard_trace_last_report));
+            keyboard_trace_have_report=true;
+            if(keyboard_report_active(traced_keyboard_report) && keyboard_trace_reports<32u) {
+                trace_hid_report(d,dx,dy,traced_mouse_x,traced_mouse_y,buttons,traced_keyboard_report);
+                ++keyboard_trace_reports;
+            }
         }
 #endif
         uint64_t elapsed=finished-report_start;

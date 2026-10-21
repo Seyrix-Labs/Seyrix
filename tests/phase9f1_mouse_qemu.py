@@ -213,6 +213,12 @@ try:
     assert "GFX TRACE: kernel event dx=+0 dy=+1 cursor=(640,401)" in log, log[-4000:]
     assert "AERO_MOUSE_TRACE: received_delta=(0,1) event=(640,401) cursor=(640,401)" in log, log[-4000:]
     assert "GFX TRACE: kernel event dx=+0 dy=-1 cursor=(640,400)" in log, log[-4000:]
+    keyboard_trace_reports = log.count("USB TRACE: HID keyboard report:")
+    xhci_trace_events = log.count("USB TRACE: xHCI event type:")
+    assert keyboard_trace_reports <= 32, keyboard_trace_reports
+    assert xhci_trace_events <= 32, xhci_trace_events
+    result["keyboardTraceReports"] = keyboard_trace_reports
+    result["xhciTraceEvents"] = xhci_trace_events
     result["status"] = "PASS"
     result["measurementsSource"] = "QMP relative USB mouse input and framebuffer screenshots; not physical mouse verification"
     (out / f"mouse-{accel}-result.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")

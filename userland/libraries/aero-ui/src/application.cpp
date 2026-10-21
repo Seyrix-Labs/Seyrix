@@ -216,7 +216,8 @@ bool Application::connect()
     }
 
     struct aero_register registration={AERO_PROTOCOL_VERSION,app_id_,
-        AERO_CAP_RESIZE|AERO_CAP_APPEARANCE|AERO_CAP_TITLE|AERO_CAP_PIXEL_RUNS|AERO_CAP_RESIZE_REJECT};
+        AERO_CAP_RESIZE|AERO_CAP_APPEARANCE|AERO_CAP_TITLE|AERO_CAP_PIXEL_RUNS|AERO_CAP_RESIZE_REJECT|
+        AERO_CAP_RESIZE_FRAME};
     if(!send(AERO_MESSAGE_REGISTER,&registration,sizeof(registration))) { return false; }
     struct ipc_message message;
     if(!receive(message)) { return false; }

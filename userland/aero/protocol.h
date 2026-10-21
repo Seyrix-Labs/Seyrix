@@ -25,13 +25,17 @@
 #define AERO_MESSAGE_TITLE 0xA910u
 #define AERO_MESSAGE_PIXEL_RUNS 0xA911u
 #define AERO_MESSAGE_RESIZE_REJECT 0xA912u
+/* A resize-capable client sends this after every pixel span for the new frame. */
+#define AERO_MESSAGE_RESIZE_FRAME_READY 0xA913u
 
 #define AERO_CAP_RESIZE 0x00000001u
 #define AERO_CAP_APPEARANCE 0x00000002u
 #define AERO_CAP_TITLE 0x00000004u
 #define AERO_CAP_PIXEL_RUNS 0x00000008u
 #define AERO_CAP_RESIZE_REJECT 0x00000010u
-#define AERO_CAPABILITIES_SUPPORTED (AERO_CAP_RESIZE|AERO_CAP_APPEARANCE|AERO_CAP_TITLE|AERO_CAP_PIXEL_RUNS|AERO_CAP_RESIZE_REJECT)
+/* Pixel headers carry a generation so obsolete resize data cannot be promoted. */
+#define AERO_CAP_RESIZE_FRAME 0x00000020u
+#define AERO_CAPABILITIES_SUPPORTED (AERO_CAP_RESIZE|AERO_CAP_APPEARANCE|AERO_CAP_TITLE|AERO_CAP_PIXEL_RUNS|AERO_CAP_RESIZE_REJECT|AERO_CAP_RESIZE_FRAME)
 #define AERO_CLIENT_WIDTH_MAX 640u
 #define AERO_CLIENT_HEIGHT_MAX 360u
 #define AERO_RESIZE_WIDTH_MIN 96u
@@ -50,10 +54,11 @@ struct aero_register { uint16_t version, app_id; uint32_t capabilities; };
 struct aero_registered { uint16_t version, reserved; uint32_t app_id; };
 struct aero_create { uint16_t version, width, height, reserved; };
 struct aero_created { uint16_t version, reserved; uint32_t window_id; };
-struct aero_pixel_update { uint16_t version, reserved; uint32_t window_id, offset; uint16_t count, reserved2; };
+/* The generation halves occupy fields older clients leave zero. */
+struct aero_pixel_update { uint16_t version, generation_low; uint32_t window_id, offset; uint16_t count, generation_high; };
 /* RLE updates contain count nonempty color runs beginning at offset. The
  * decoded pixels are contiguous in the same row and may not cross its edge. */
-struct aero_pixel_run_update { uint16_t version, reserved; uint32_t window_id, offset; uint16_t count, reserved2; };
+struct aero_pixel_run_update { uint16_t version, generation_low; uint32_t window_id, offset; uint16_t count, generation_high; };
 struct aero_pixel_run { uint16_t length, reserved; uint32_t color; };
 struct aero_resize { uint16_t version, width, height, reserved; uint32_t window_id, serial; };
 struct aero_ready { uint16_t version, reserved; uint32_t window_id; };

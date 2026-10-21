@@ -8,7 +8,7 @@
 namespace Aero {
 
 Window::Window(Application &application,const char *title,uint16_t width,uint16_t height)
-    : application_(&application),title_{},window_id_(0),width_(width),height_(height),pixels_(nullptr),
+    : application_(&application),title_{},window_id_(0),frame_generation_(0),width_(width),height_(height),pixels_(nullptr),
       shown_(false),created_(false),dirty_(false),first_pixel_reported_(false),dirty_rect_{}
 {
     uint64_t count=(uint64_t)width*height;
@@ -163,6 +163,8 @@ bool Window::flushRedraw()
                 struct ipc_message message={};
                 struct aero_pixel_run_update header={AERO_PROTOCOL_VERSION,0,window_id_,
                     y*(uint32_t)width_+x,0,0};
+                header.generation_low=(uint16_t)frame_generation_;
+                header.generation_high=(uint16_t)(frame_generation_>>16);
                 uint32_t cursor=x;
                 while(cursor<last && header.count<AERO_PIXEL_RUNS_MAX) {
                     uint32_t color=pixels_[y*(uint32_t)width_+cursor]&0x00ffffffu;
@@ -186,6 +188,8 @@ bool Window::flushRedraw()
                 struct ipc_message message={};
                 struct aero_pixel_update header={AERO_PROTOCOL_VERSION,0,window_id_,
                     y*(uint32_t)width_+x,(uint16_t)count,0};
+                header.generation_low=(uint16_t)frame_generation_;
+                header.generation_high=(uint16_t)(frame_generation_>>16);
                 message.version=IPC_VERSION; message.type=AERO_MESSAGE_PIXELS;
                 message.length=AERO_PIXEL_HEADER_SIZE+count*sizeof(uint32_t);
                 memcpy(message.data,&header,sizeof(header));
@@ -243,8 +247,10 @@ bool Window::resize(uint16_t width,uint16_t height,const void *requestValue)
     struct aero_resize ack=*request;
     if(!application_->send(AERO_MESSAGE_RESIZE_ACK,&ack,sizeof(ack))) { pixels_=oldPixels; width_=(uint16_t)oldWidth; height_=(uint16_t)oldHeight; seyrix_memory_free(replacement); return false; }
     if(oldPixels) { seyrix_memory_free(oldPixels); }
+    frame_generation_=request->serial;
     requestRedraw();
-    return flushRedraw();
+    if(!flushRedraw()) { return false; }
+    return application_->send(AERO_MESSAGE_RESIZE_FRAME_READY,&ack,sizeof(ack));
 }
 
 void Window::paint(Canvas &canvas,int32_t absoluteX,int32_t absoluteY)

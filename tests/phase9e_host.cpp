@@ -11,7 +11,7 @@ static Scenario scenario;
 static struct ipc_message incoming[24];
 static uint32_t incoming_read,incoming_write;
 static uint32_t app_id,click_count,tracked_destructors,close_count,registered_count;
-static uint32_t title_count,pixel_count,resize_ack_count,closed_count;
+static uint32_t title_count,pixel_count,resize_ack_count,resize_frame_ready_count,closed_count;
 static uint32_t resize_reject_count,allocation_free_count,allocation_error_count;
 static uint32_t debug_stage;
 static uint32_t pixel_count_at_key_a,key_a_redraw_messages;
@@ -63,7 +63,7 @@ static void prepare(Scenario value)
 {
     scenario=value; incoming_read=incoming_write=0; app_id=0;
     click_count=tracked_destructors=close_count=registered_count=0;
-    title_count=pixel_count=resize_ack_count=closed_count=0; title_updated=false;
+    title_count=pixel_count=resize_ack_count=resize_frame_ready_count=closed_count=0; title_updated=false;
     resize_reject_count=allocation_free_count=allocation_error_count=0; fail_next_allocation=false; allocation_call_count=0;
     host_memory_used=0; memset(host_allocations,0,sizeof(host_allocations));
     pixel_count_at_key_a=key_a_redraw_messages=0;
@@ -194,7 +194,8 @@ static bool runInteractive()
         if(click_count!=2) { debug_stage=111; return false; }
         if(strcmp(field->text(),"a") || field->cursor()!=1) { debug_stage=112; return false; }
         debug_stage=11;
-        if(!title_updated || title_count<2 || !pixel_count || resize_ack_count!=1 || closed_count!=1) { return false; } debug_stage=12;
+        if(!title_updated || title_count<2 || !pixel_count || resize_ack_count!=1 ||
+           resize_frame_ready_count!=1 || closed_count!=1) { return false; } debug_stage=12;
     }
     debug_stage=13; return tracked_destructors==1 && close_count==1 && activeHostAllocations()==0 && allocation_error_count==0;
 }
@@ -376,6 +377,7 @@ extern "C" int64_t seyrix_syscall6(uint64_t number,uint64_t argument0,uint64_t a
                 if(title.length==13 && !strcmp(title.text,"Updated title")) { title_updated=true; }
             } else if(sent->type==AERO_MESSAGE_PIXELS || sent->type==AERO_MESSAGE_PIXEL_RUNS) { ++pixel_count; }
             else if(sent->type==AERO_MESSAGE_RESIZE_ACK) { ++resize_ack_count; }
+            else if(sent->type==AERO_MESSAGE_RESIZE_FRAME_READY) { ++resize_frame_ready_count; }
             else if(sent->type==AERO_MESSAGE_RESIZE_REJECT) { ++resize_reject_count; }
             else if(sent->type==AERO_MESSAGE_CLOSED) { ++closed_count; }
             else if(sent->type==AERO_MESSAGE_READY) {

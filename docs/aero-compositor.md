@@ -438,3 +438,28 @@ For bounded pipeline diagnostics, build with
 shell. The serial log records up to 32 non-idle raw HID reports and signed
 values, kernel deltas and cursor positions, and compositor event deltas and
 final cursor positions. Normal Info builds do not emit these diagnostics.
+
+## Coherent resize frames
+
+Clients that advertise `AERO_CAP_RESIZE_FRAME` use the resize serial as their
+frame generation. Pixel headers carry that generation in the two halfwords
+that older protocol clients leave zero. The client sends `RESIZE_ACK`, then
+the replacement pixel spans, then `RESIZE_FRAME_READY` with the same serial
+and dimensions.
+
+The compositor allocates a bounded staging buffer before requesting a resize.
+It leaves the last committed pixels and dimensions visible while it validates
+and applies replacement spans to staging. Duplicate spans do not increase
+coverage. An obsolete generation cannot update the visible buffer. Completion
+is accepted only for the active resize serial and dimensions after every
+pixel is covered. The complete staging image is then copied to the committed
+window buffer and its temporary allocation is released.
+
+The compositor composes the complete visible window bounds, including the
+desktop, shell, other windows and cursor, into its existing bounded frame
+buffer and submits that image with one graphics presentation. It does not
+present resized client tiles while the client frame is arriving. If either
+side cannot allocate its replacement buffer, the client rejects the resize
+and the compositor keeps the previous complete frame. A client that exits
+during assembly has its compositor staging allocation released during
+disconnect cleanup.

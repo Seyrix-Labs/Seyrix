@@ -25,14 +25,19 @@ static void bytes_copy(void *out,const void *in,unsigned int size)
     for(unsigned int i=0;i<size;++i) { destination[i]=source[i]; }
 }
 
-static void pixel_message(struct ipc_message *message,uint32_t id,uint32_t offset,uint16_t count,const uint32_t *colors)
+static void pixel_message_generation(struct ipc_message *message,uint32_t id,uint32_t offset,uint16_t count,
+                                     const uint32_t *colors,uint32_t generation)
 {
     *message=(struct ipc_message){.version=IPC_VERSION,.type=AERO_MESSAGE_PIXELS};
-    struct aero_pixel_update header={AERO_PROTOCOL_VERSION,0,id,offset,count,0};
+    struct aero_pixel_update header={AERO_PROTOCOL_VERSION,(uint16_t)generation,id,offset,count,
+                                     (uint16_t)(generation>>16)};
     message->length=AERO_PIXEL_HEADER_SIZE+(uint32_t)count*sizeof(uint32_t);
     bytes_copy(message->data,&header,sizeof(header));
     if(colors) { bytes_copy(message->data+sizeof(header),colors,(unsigned int)count*sizeof(uint32_t)); }
 }
+
+static void pixel_message(struct ipc_message *message,uint32_t id,uint32_t offset,uint16_t count,const uint32_t *colors)
+{ pixel_message_generation(message,id,offset,count,colors,0); }
 
 static struct aero_state state;
 static uint32_t tile[AERO_TILE_WIDTH*AERO_TILE_HEIGHT];
@@ -478,6 +483,104 @@ int aero_host_resize_protocol_run(void)
     CHECK(aero_cancel_resize_request(&state,0,3));
     CHECK(state.windows[0].width==320 && state.windows[0].height==180 &&
           state.windows[0].x==saved_x && state.windows[0].y==saved_y);
+    return 0;
+}
+
+#if defined(_WIN32)
+__declspec(dllexport)
+#endif
+int aero_host_resize_frame_transaction_run(void)
+{
+    CHECK(aero_state_init(&state,1024,768));
+    CHECK(aero_create_window(&state,0,1,96,64));
+    struct aero_window *window=&state.windows[0];
+    window->ready=true;
+    for(uint32_t i=0;i<96u*64u;++i) { window->pixels[i]=0x00112233u; }
+    window->width=128; window->height=80;
+    struct aero_resize request;
+    CHECK(aero_begin_resize_request(&state,0,1,&request));
+    struct ipc_message ack={.version=IPC_VERSION,.type=AERO_MESSAGE_RESIZE_ACK,.length=sizeof(request)};
+    bytes_copy(ack.data,&request,sizeof(request));
+    CHECK(aero_apply_resize_ack_frame(&state,0,&ack));
+    CHECK(window->resize_pending && window->resize_ack_received && window->pixel_width==96 &&
+          window->pixel_height==64 && window->pixels[0]==0x00112233u);
+
+    uint32_t staged[128u*80u];
+    for(uint32_t i=0;i<128u*80u;++i) { staged[i]=0x00010000u|(i&0xffffu); }
+    struct ipc_message update;
+    uint32_t end=128u*80u;
+    while(end>1u) {
+        uint32_t count=end-1u;
+        if(count>AERO_PIXEL_CHUNK_MAX) { count=AERO_PIXEL_CHUNK_MAX; }
+        uint32_t offset=end-count;
+        pixel_message_generation(&update,window->id,offset,(uint16_t)count,staged+offset,1);
+        CHECK(aero_apply_resize_frame_pixels(&state,0,&update,staged));
+        end=offset;
+    }
+    uint32_t covered=window->frame_covered_pixels;
+    pixel_message_generation(&update,window->id,1,1,staged+1,1);
+    CHECK(aero_apply_resize_frame_pixels(&state,0,&update,staged));
+    CHECK(window->frame_covered_pixels==covered && window->pixels[1]==0x00112233u);
+    struct aero_metrics metrics=*aero_metrics_for(state.ui_scale);
+    int32_t sample_x=window->x+(int32_t)metrics.window_frame_x+12;
+    int32_t sample_y=window->y+(int32_t)metrics.window_title_height+12;
+    int32_t tile_x=(sample_x/(int32_t)AERO_TILE_WIDTH)*(int32_t)AERO_TILE_WIDTH;
+    int32_t tile_y=(sample_y/(int32_t)AERO_TILE_HEIGHT)*(int32_t)AERO_TILE_HEIGHT;
+    aero_compose_base_tile(&state,tile_x,tile_y,AERO_TILE_WIDTH,AERO_TILE_HEIGHT,tile);
+    CHECK(tile[(uint32_t)(sample_y-tile_y)*AERO_TILE_WIDTH+(uint32_t)(sample_x-tile_x)]==0x00112233u);
+
+    struct aero_resize ready=request;
+    struct ipc_message complete={.version=IPC_VERSION,.type=AERO_MESSAGE_RESIZE_FRAME_READY,.length=sizeof(ready)};
+    bytes_copy(complete.data,&ready,sizeof(ready));
+    CHECK(aero_commit_resize_frame(&state,0,&complete,staged)==AERO_RESIZE_FRAME_INVALID);
+    CHECK(window->pixel_width==96 && window->pixel_height==64 && window->pixels[0]==0x00112233u &&
+          window->resize_pending);
+
+    struct aero_pixel_run_update run_header={AERO_PROTOCOL_VERSION,1,window->id,0,1,0};
+    struct aero_pixel_run run={1,0,staged[0]};
+    update=(struct ipc_message){.version=IPC_VERSION,.type=AERO_MESSAGE_PIXEL_RUNS,
+        .length=AERO_PIXEL_HEADER_SIZE+sizeof(run)};
+    bytes_copy(update.data,&run_header,sizeof(run_header));
+    bytes_copy(update.data+AERO_PIXEL_HEADER_SIZE,&run,sizeof(run));
+    CHECK(aero_apply_resize_frame_pixels(&state,0,&update,staged));
+    CHECK(window->frame_covered_pixels==128u*80u);
+    CHECK(aero_commit_resize_frame(&state,0,&complete,staged)==AERO_RESIZE_FRAME_COMMITTED);
+    CHECK(window->pixel_width==128 && window->pixel_height==80 && window->frame_generation==1 &&
+          !window->resize_pending && !window->resize_ack_received && window->pixels[0]==staged[0] &&
+          window->pixels[128u*80u-1u]==staged[128u*80u-1u] && !window->frame_covered_pixels);
+    aero_compose_base_tile(&state,tile_x,tile_y,AERO_TILE_WIDTH,AERO_TILE_HEIGHT,tile);
+    CHECK(tile[(uint32_t)(sample_y-tile_y)*AERO_TILE_WIDTH+(uint32_t)(sample_x-tile_x)]==staged[12u*128u+12u]);
+    CHECK(aero_commit_resize_frame(&state,0,&complete,0)==AERO_RESIZE_FRAME_DUPLICATE);
+
+    pixel_message_generation(&update,window->id,0,1,staged,0);
+    CHECK(!aero_apply_pixel_message(&state,0,&update));
+    window->width=144; window->height=84;
+    CHECK(aero_begin_resize_request(&state,0,2,&request));
+    /* A compositor staging allocation failure cancels before ACK; preserve
+     * the last committed image and restore the old geometry. */
+    CHECK(aero_cancel_resize_request(&state,0,2));
+    CHECK(window->width==128 && window->height==80 && window->pixel_width==128 &&
+          window->pixel_height==80 && window->pixels[0]==staged[0] && !window->resize_pending);
+
+    window->width=160; window->height=90;
+    CHECK(aero_begin_resize_request(&state,0,3,&request));
+    ack.type=AERO_MESSAGE_RESIZE_ACK; bytes_copy(ack.data,&request,sizeof(request));
+    CHECK(aero_apply_resize_ack_frame(&state,0,&ack));
+    CHECK(aero_commit_resize_frame(&state,0,&complete,0)==AERO_RESIZE_FRAME_DUPLICATE);
+    CHECK(window->resize_pending && window->frame_generation==1 && window->pixel_width==128);
+    CHECK(aero_cancel_resize_request(&state,0,3));
+    CHECK(window->width==128 && window->height==80 && window->frame_generation==1 &&
+          window->pixels[0]==staged[0] && !window->resize_pending);
+
+    window->width=120; window->height=72;
+    CHECK(aero_begin_resize_request(&state,0,4,&request));
+    ack.type=AERO_MESSAGE_RESIZE_ACK; bytes_copy(ack.data,&request,sizeof(request));
+    CHECK(aero_apply_resize_ack_frame(&state,0,&ack));
+    aero_remove_window(&state,0);
+    CHECK(!window->created && !window->resize_pending);
+    CHECK(aero_create_window(&state,0,2,96,64));
+    CHECK(window->created && window->id==2 && window->frame_generation==0 &&
+          window->pixel_width==96 && window->pixel_height==64 && !window->resize_pending);
     return 0;
 }
 

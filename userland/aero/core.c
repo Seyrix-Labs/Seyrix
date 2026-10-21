@@ -117,10 +117,17 @@ static uint32_t count_set_bits(uint64_t value)
     return (uint32_t)((value*UINT64_C(0x0101010101010101))>>56);
 }
 
-static void mark_frame_coverage(struct aero_window *window,uint32_t offset,uint32_t count)
+static void clear_frame_coverage(struct aero_window *window)
 {
-    uint32_t total=(uint32_t)window->pixel_width*window->pixel_height;
-    if(window->ready || offset>=total || count>total-offset) { return; }
+    window->frame_covered_pixels=0;
+    for(uint32_t i=0;i<AERO_FRAME_COVERAGE_WORDS;++i) { window->frame_coverage[i]=0; }
+}
+
+static void mark_frame_coverage(struct aero_window *window,uint32_t width,uint32_t height,
+                                uint32_t offset,uint32_t count)
+{
+    uint32_t total=width*height;
+    if(offset>=total || count>total-offset) { return; }
     while(count) {
         uint32_t bit=offset&63u,span=64u-bit;
         if(span>count) { span=count; }
@@ -164,18 +171,20 @@ void aero_remove_window(struct aero_state *state,unsigned int slot)
     }
 }
 
-bool aero_apply_pixel_message(struct aero_state *state,unsigned int slot,const struct ipc_message *message)
+static bool apply_pixel_message(struct aero_window *window,const struct ipc_message *message,
+                                uint32_t *pixels,uint32_t width,uint32_t height,
+                                uint32_t expected_generation,bool track_coverage)
 {
-    if(!state || !message || slot>=AERO_APP_COUNT || message->version!=IPC_VERSION || message->reserved ||
+    if(!window || !message || !pixels || message->version!=IPC_VERSION || message->reserved ||
        (message->type!=AERO_MESSAGE_PIXELS && message->type!=AERO_MESSAGE_PIXEL_RUNS) ||
        message->length<AERO_PIXEL_HEADER_SIZE) { return false; }
     struct aero_pixel_update update;
     const uint8_t *data=message->data;
     uint8_t *header=(uint8_t *)&update;
     for(unsigned int i=0;i<sizeof(update);++i) { header[i]=data[i]; }
-    struct aero_window *window=&state->windows[slot];
-    uint32_t total=(uint32_t)window->pixel_width*window->pixel_height;
-    if(!window->created || update.version!=AERO_PROTOCOL_VERSION || update.reserved || update.reserved2 ||
+    uint32_t total=width*height;
+    uint32_t generation=(uint32_t)update.generation_low|((uint32_t)update.generation_high<<16);
+    if(!window->created || update.version!=AERO_PROTOCOL_VERSION || generation!=expected_generation ||
        update.window_id!=window->id || !update.count || update.offset>=total) { return false; }
     if(message->type==AERO_MESSAGE_PIXELS) {
         if(update.count>AERO_PIXEL_CHUNK_MAX || update.count>total-update.offset ||
@@ -185,15 +194,15 @@ bool aero_apply_pixel_message(struct aero_state *state,unsigned int slot,const s
             const uint8_t *source=data+AERO_PIXEL_HEADER_SIZE+i*sizeof(color);
             uint8_t *destination=(uint8_t *)&color;
             for(unsigned int b=0;b<sizeof(color);++b) { destination[b]=source[b]; }
-            window->pixels[update.offset+i]=color&0x00ffffffu;
+            pixels[update.offset+i]=color&0x00ffffffu;
         }
-        mark_frame_coverage(window,update.offset,update.count);
+        if(track_coverage) { mark_frame_coverage(window,width,height,update.offset,update.count); }
         return true;
     }
     if(update.count>AERO_PIXEL_RUNS_MAX ||
        message->length!=AERO_PIXEL_HEADER_SIZE+(uint32_t)update.count*AERO_PIXEL_RUN_SIZE) { return false; }
     uint32_t remaining=total-update.offset;
-    uint32_t row_remaining=(uint32_t)window->pixel_width-update.offset%window->pixel_width;
+    uint32_t row_remaining=width-update.offset%width;
     for(uint32_t i=0;i<update.count;++i) {
         struct aero_pixel_run run;
         const uint8_t *source=data+AERO_PIXEL_HEADER_SIZE+i*sizeof(run);
@@ -209,11 +218,29 @@ bool aero_apply_pixel_message(struct aero_state *state,unsigned int slot,const s
         uint8_t *bytes=(uint8_t *)&run;
         for(unsigned int b=0;b<sizeof(run);++b) { bytes[b]=source[b]; }
         uint32_t color=run.color&0x00ffffffu;
-        mark_frame_coverage(window,destination,run.length);
-        for(uint32_t pixel=0;pixel<run.length;++pixel) { window->pixels[destination++]=color; }
+        if(track_coverage) { mark_frame_coverage(window,width,height,destination,run.length); }
+        for(uint32_t pixel=0;pixel<run.length;++pixel) { pixels[destination++]=color; }
     }
     if(!update.count || destination==update.offset) { return false; }
     return true;
+}
+
+bool aero_apply_pixel_message(struct aero_state *state,unsigned int slot,const struct ipc_message *message)
+{
+    if(!state || slot>=AERO_APP_COUNT) { return false; }
+    struct aero_window *window=&state->windows[slot];
+    return apply_pixel_message(window,message,window->pixels,window->pixel_width,window->pixel_height,
+                               window->frame_generation,!window->ready);
+}
+
+bool aero_apply_resize_frame_pixels(struct aero_state *state,unsigned int slot,const struct ipc_message *message,
+                                    uint32_t *pixels)
+{
+    if(!state || slot>=AERO_APP_COUNT) { return false; }
+    struct aero_window *window=&state->windows[slot];
+    if(!window->resize_pending || !window->resize_ack_received) { return false; }
+    return apply_pixel_message(window,message,pixels,window->resize_width,window->resize_height,
+                               window->resize_serial,true);
 }
 
 bool aero_focus_window(struct aero_state *state,unsigned int slot)
@@ -502,7 +529,9 @@ bool aero_begin_resize_request(struct aero_state *state,unsigned int slot,uint32
        window->height<AERO_RESIZE_HEIGHT_MIN || window->height>AERO_CLIENT_HEIGHT_MAX ||
        (window->width==window->pixel_width && window->height==window->pixel_height)) { return false; }
     window->resize_pending=true; window->resize_width=window->width; window->resize_height=window->height;
+    window->resize_ack_received=false;
     window->resize_serial=serial;
+    clear_frame_coverage(window);
     window->resize_saved_width=window->pixel_width; window->resize_saved_height=window->pixel_height;
     if(state->gesture_width>=AERO_RESIZE_WIDTH_MIN && state->gesture_height>=AERO_RESIZE_HEIGHT_MIN) {
         window->resize_saved_x=state->gesture_window_x; window->resize_saved_y=state->gesture_window_y;
@@ -521,29 +550,84 @@ bool aero_cancel_resize_request(struct aero_state *state,unsigned int slot,uint3
     window->width=window->resize_saved_width; window->height=window->resize_saved_height;
     window->x=window->resize_saved_x; window->y=window->resize_saved_y;
     window->resize_pending=false; window->resize_width=0; window->resize_height=0;
+    window->resize_ack_received=false;
     window->resize_saved_width=window->resize_saved_height=0;
+    clear_frame_coverage(window);
     return true;
+}
+
+static bool decode_resize_ack(struct aero_state *state,unsigned int slot,const struct ipc_message *message,
+                              struct aero_resize *ack)
+{
+    if(!state || !message || slot>=AERO_APP_COUNT || message->version!=IPC_VERSION || message->reserved ||
+       message->type!=AERO_MESSAGE_RESIZE_ACK || message->length!=sizeof(struct aero_resize)) { return false; }
+    const uint8_t *source=message->data; uint8_t *destination=(uint8_t *)ack;
+    for(unsigned int i=0;i<sizeof(*ack);++i) { destination[i]=source[i]; }
+    struct aero_window *window=&state->windows[slot];
+    return window->created && window->resize_pending && ack->version==AERO_PROTOCOL_VERSION && !ack->reserved &&
+       ack->window_id==window->id && ack->serial==window->resize_serial && ack->width==window->resize_width &&
+       ack->height==window->resize_height && ack->width>=AERO_RESIZE_WIDTH_MIN && ack->width<=AERO_CLIENT_WIDTH_MAX &&
+       ack->height>=AERO_RESIZE_HEIGHT_MIN && ack->height<=AERO_CLIENT_HEIGHT_MAX;
 }
 
 bool aero_apply_resize_ack(struct aero_state *state,unsigned int slot,const struct ipc_message *message)
 {
-    if(!state || !message || slot>=AERO_APP_COUNT || message->version!=IPC_VERSION || message->reserved ||
-       message->type!=AERO_MESSAGE_RESIZE_ACK || message->length!=sizeof(struct aero_resize)) { return false; }
     struct aero_resize ack;
-    const uint8_t *source=message->data; uint8_t *destination=(uint8_t *)&ack;
-    for(unsigned int i=0;i<sizeof(ack);++i) { destination[i]=source[i]; }
+    if(!decode_resize_ack(state,slot,message,&ack)) { return false; }
     struct aero_window *window=&state->windows[slot];
-    if(!window->created || !window->resize_pending || ack.version!=AERO_PROTOCOL_VERSION || ack.reserved ||
-       ack.window_id!=window->id || ack.serial!=window->resize_serial || ack.width!=window->resize_width ||
-       ack.height!=window->resize_height || ack.width<AERO_RESIZE_WIDTH_MIN || ack.width>AERO_CLIENT_WIDTH_MAX ||
-       ack.height<AERO_RESIZE_HEIGHT_MIN || ack.height>AERO_CLIENT_HEIGHT_MAX) { return false; }
     window->pixel_width=ack.width; window->pixel_height=ack.height;
-    window->resize_pending=false; window->resize_width=0; window->resize_height=0;
+    window->resize_pending=false; window->resize_ack_received=false;
+    window->resize_width=0; window->resize_height=0;
     window->resize_saved_width=window->resize_saved_height=0;
     uint32_t total=(uint32_t)ack.width*ack.height;
     uint32_t empty=aero_palette_for(state->appearance)->secondary&0x00ffffffu;
     for(uint32_t i=0;i<total;++i) { window->pixels[i]=empty; }
+    clear_frame_coverage(window);
     return true;
+}
+
+bool aero_apply_resize_ack_frame(struct aero_state *state,unsigned int slot,const struct ipc_message *message)
+{
+    struct aero_resize ack;
+    if(!decode_resize_ack(state,slot,message,&ack)) { return false; }
+    struct aero_window *window=&state->windows[slot];
+    if(window->resize_ack_received) { return false; }
+    window->resize_ack_received=true;
+    clear_frame_coverage(window);
+    return true;
+}
+
+enum aero_resize_frame_result aero_commit_resize_frame(struct aero_state *state,unsigned int slot,
+                                                        const struct ipc_message *message,
+                                                        const uint32_t *pixels)
+{
+    if(!state || !message || slot>=AERO_APP_COUNT || message->version!=IPC_VERSION || message->reserved ||
+       message->type!=AERO_MESSAGE_RESIZE_FRAME_READY || message->length!=sizeof(struct aero_resize)) {
+        return AERO_RESIZE_FRAME_INVALID;
+    }
+    struct aero_resize ready;
+    const uint8_t *source=message->data; uint8_t *destination=(uint8_t *)&ready;
+    for(unsigned int i=0;i<sizeof(ready);++i) { destination[i]=source[i]; }
+    struct aero_window *window=&state->windows[slot];
+    if(!window->created || ready.version!=AERO_PROTOCOL_VERSION || ready.reserved || ready.window_id!=window->id ||
+       ready.width<AERO_RESIZE_WIDTH_MIN || ready.width>AERO_CLIENT_WIDTH_MAX ||
+       ready.height<AERO_RESIZE_HEIGHT_MIN || ready.height>AERO_CLIENT_HEIGHT_MAX || !ready.serial) {
+        return AERO_RESIZE_FRAME_INVALID;
+    }
+    if(ready.serial==window->frame_generation && ready.width==window->pixel_width &&
+       ready.height==window->pixel_height) { return AERO_RESIZE_FRAME_DUPLICATE; }
+    if(!pixels || !window->resize_pending || !window->resize_ack_received ||
+       ready.serial!=window->resize_serial || ready.width!=window->resize_width ||
+       ready.height!=window->resize_height) { return AERO_RESIZE_FRAME_INVALID; }
+    uint32_t total=(uint32_t)ready.width*ready.height;
+    if(window->frame_covered_pixels!=total) { return AERO_RESIZE_FRAME_INVALID; }
+    for(uint32_t i=0;i<total;++i) { window->pixels[i]=pixels[i]&0x00ffffffu; }
+    window->pixel_width=ready.width; window->pixel_height=ready.height; window->frame_generation=ready.serial;
+    window->resize_pending=false; window->resize_ack_received=false;
+    window->resize_width=window->resize_height=0;
+    window->resize_saved_width=window->resize_saved_height=0;
+    clear_frame_coverage(window);
+    return AERO_RESIZE_FRAME_COMMITTED;
 }
 
 static void draw_window(const struct aero_state *state,unsigned int slot,int32_t tx,int32_t ty,
