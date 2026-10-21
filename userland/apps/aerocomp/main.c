@@ -1,6 +1,7 @@
 #include <seyrix/libc.h>
 #include <seyrix/graphics.h>
 #include <seyrix/ipc.h>
+#include <seyrix/memory.h>
 #include <limits.h>
 #include "../../aero/core.h"
 #include "../../aero/appearance.c"
@@ -29,8 +30,10 @@ struct aero_client {
     int32_t damage_x,damage_y;
     uint32_t damage_width,damage_height;
     uint64_t damage_tiles[AERO_DAMAGE_TILE_WORDS];
+    uint64_t frame_messages,frame_payload_bytes,frame_pixels,frame_receive_batches;
     bool connected, registered, ready, close_requested, close_pending;
     bool damage_pending;
+    bool initial_frame_pending;
 };
 
 static struct aero_state desktop;
@@ -39,7 +42,9 @@ static struct aero_client clients[AERO_APP_COUNT];
 static uint64_t desktop_damage_tiles[AERO_DAMAGE_TILE_WORDS];
 static struct gfx_display display;
 static uint32_t tile[AERO_TILE_WIDTH*AERO_TILE_HEIGHT];
+static uint32_t *initial_frame_pixels;
 static uint32_t cursor_pixels[12u*14u];
+static struct ipc_message client_message_batch[IPC_DEPTH];
 static uint64_t lease, output_surface, cursor_surface, next_window_id=1;
 static bool ready_reported, fatal_error, suppress_left_release;
 static int8_t client_pointer_capture=-1;
@@ -69,6 +74,8 @@ static unsigned int next_damage_slot;
 static void disconnect_client(unsigned int slot);
 static void reap_clients(void);
 static bool redraw_rect(int32_t x,int32_t y,uint32_t width,uint32_t height);
+static void mark_damage_tiles(uint64_t *tiles,int32_t x,int32_t y,uint32_t width,uint32_t height,
+                              uint32_t extent);
 
 static void log_number(const char *prefix,int64_t value)
 {
@@ -191,6 +198,58 @@ static bool present_tile(int32_t x,int32_t y)
     return true;
 }
 
+static bool present_initial_frame(unsigned int slot)
+{
+    if(slot>=AERO_APP_COUNT || !clients[slot].initial_frame_pending) { return true; }
+    struct aero_client *client=&clients[slot];
+    struct aero_rect bounds;
+    if(!aero_window_damage_bounds(&desktop,slot,&bounds) ||
+       bounds.width>AERO_COMPOSE_WIDTH_MAX || bounds.height>AERO_COMPOSE_HEIGHT_MAX) {
+        client->initial_frame_pending=false;
+        return false;
+    }
+    uint64_t started=perf_enabled ? perf_clock() : 0;
+    struct gfx_surface surface={.buffer=(uint64_t)initial_frame_pixels,
+        .width=bounds.width,.height=bounds.height,.stride=bounds.width*4u,.format=GFX_XRGB8888};
+    int64_t created=gfx_create_frame(lease,&surface);
+    if(created<=0) { fatal_error=true; return false; }
+    uint64_t surface_handle=(uint64_t)created;
+    (void)print("AERO_INITIAL_COMPOSE_BEGIN id="); print_integer(client->app_id); (void)putchar('\n');
+    aero_compose_base_tile(&desktop,bounds.x,bounds.y,bounds.width,bounds.height,initial_frame_pixels);
+    if(!legacy_mode) {
+        aero_shell_compose_tile(&shell,&desktop,bounds.x,bounds.y,bounds.width,bounds.height,initial_frame_pixels);
+    }
+    aero_compose_cursor_tile(&desktop,bounds.x,bounds.y,bounds.width,bounds.height,initial_frame_pixels);
+    (void)print("AERO_INITIAL_COMPOSE_COMPLETE id="); print_integer(client->app_id); (void)putchar('\n');
+    (void)print("AERO_INITIAL_PRESENT_BEGIN id="); print_integer(client->app_id); (void)putchar('\n');
+    int64_t presented=gfx_present(lease,surface_handle,bounds.x,bounds.y);
+    int64_t destroyed=gfx_destroy(lease,surface_handle);
+    if(presented<0 || destroyed<0) {
+        fatal_error=true;
+        return false;
+    }
+    (void)print("AERO_INITIAL_PRESENT_COMPLETE id="); print_integer(client->app_id); (void)putchar('\n');
+    uint64_t pixels=(uint64_t)bounds.width*bounds.height;
+    if(perf_enabled) {
+        ++perf_presentations; perf_presented_pixels+=pixels;
+        uint64_t ended=perf_clock();
+        uint64_t elapsed=started && ended>=started ? ended-started : 0;
+        if(elapsed>perf_damage_tile_max_ns) { perf_damage_tile_max_ns=elapsed; }
+    }
+    client->initial_frame_pending=false;
+    client->damage_pending=false; client->damage_width=client->damage_height=0;
+    memset(client->damage_tiles,0,sizeof(client->damage_tiles));
+    (void)print("AERO_FRAME_PRESENTED id="); print_integer(client->app_id);
+    (void)print(" presentations=1 surface_pixels="); print_integer((int64_t)pixels);
+    (void)print(" buffer_capacity_pixels=");
+    print_integer((int64_t)((uint64_t)AERO_COMPOSE_WIDTH_MAX*AERO_COMPOSE_HEIGHT_MAX));
+    (void)print(" messages="); print_integer(client->frame_messages);
+    (void)print(" receive_batches="); print_integer(client->frame_receive_batches);
+    (void)print(" payload_bytes="); print_integer(client->frame_payload_bytes);
+    (void)print(" pixels="); print_integer(client->frame_pixels); (void)putchar('\n');
+    return true;
+}
+
 static bool present_cursor_damage(int32_t x,int32_t y,bool overlay)
 {
     int32_t left=x-1,top=y-1;
@@ -253,10 +312,13 @@ static bool redraw_window(unsigned int slot)
     return redraw_rect(bounds.x,bounds.y,bounds.width,bounds.height);
 }
 
-static bool queue_client_span_damage(unsigned int slot,uint32_t offset,uint16_t count)
+static bool queue_client_span_damage(unsigned int slot,uint32_t offset,uint32_t count)
 {
     if(slot>=AERO_APP_COUNT || !count || !desktop.windows[slot].created) { return true; }
     const struct aero_window *window=&desktop.windows[slot];
+    /* The initial buffer stays hidden until READY and is presented as one
+     * complete region. Its uploaded spans need no damage-tile work. */
+    if(!window->ready) { return true; }
     struct aero_rect bounds;
     if(!aero_window_bounds(&desktop,slot,&bounds) || !window->pixel_width || !window->pixel_height) { return true; }
     const struct aero_metrics *metrics=aero_metrics_for(desktop.ui_scale);
@@ -342,7 +404,7 @@ static void queue_desktop_damage(int32_t x,int32_t y,uint32_t width,uint32_t hei
 static void queue_window_damage(unsigned int slot)
 {
     struct aero_rect bounds;
-    if(aero_window_bounds(&desktop,slot,&bounds)) {
+    if(slot<AERO_APP_COUNT && desktop.windows[slot].ready && aero_window_bounds(&desktop,slot,&bounds)) {
         queue_desktop_damage(bounds.x,bounds.y,bounds.width,bounds.height);
     }
 }
@@ -544,6 +606,7 @@ static int64_t start_client(unsigned int slot)
 {
     if(slot>=AERO_APP_COUNT) { return -SEYRIX_ERR_INVAL; }
     if(clients[slot].pid>0 || clients[slot].connected) { return clients[slot].pid; }
+    (void)print("AERO_APP_ACTIVATING id="); print_integer(registry[slot].id); (void)putchar('\n');
     struct ipc_pair pair;
     int64_t error=ipc_pair_create(&pair);
     if(error<0) { return error; }
@@ -581,6 +644,7 @@ static void disconnect_client(unsigned int slot)
     client->connected=false; client->channel=0; client->registered=false; client->ready=false;
     client->damage_pending=false; client->damage_width=client->damage_height=0;
     memset(client->damage_tiles,0,sizeof(client->damage_tiles));
+    client->initial_frame_pending=false;
     if(!legacy_mode) { redraw_shell_chrome(); }
 }
 
@@ -710,20 +774,42 @@ static void handle_client_message(unsigned int slot,const struct ipc_message *me
         if(focused) { send_focus_state(); }
         return;
     }
-    if(message->type==AERO_MESSAGE_PIXELS) {
+    if(message->type==AERO_MESSAGE_PIXELS || message->type==AERO_MESSAGE_PIXEL_RUNS) {
+        bool runs=message->type==AERO_MESSAGE_PIXEL_RUNS;
+        if(runs && !(client->capabilities&AERO_CAP_PIXEL_RUNS)) { disconnect_protocol_error(slot); return; }
         if(!aero_apply_pixel_message(&desktop,slot,message)) { disconnect_protocol_error(slot); return; }
-        struct aero_pixel_update update;
+        struct aero_pixel_update update; uint32_t pixel_count;
         memcpy(&update,message->data,sizeof(update));
-        if(perf_enabled) { ++perf_pixel_messages; perf_pixel_values+=update.count; }
-        if(!queue_client_span_damage(slot,update.offset,update.count)) { disconnect_protocol_error(slot); }
+        pixel_count=update.count;
+        if(runs) {
+            pixel_count=0;
+            for(uint32_t index=0;index<update.count;++index) {
+                struct aero_pixel_run run;
+                memcpy(&run,message->data+AERO_PIXEL_HEADER_SIZE+index*sizeof(run),sizeof(run));
+                if(run.length>UINT32_MAX-pixel_count) { disconnect_protocol_error(slot); return; }
+                pixel_count+=run.length;
+            }
+        }
+        if(client->frame_messages<UINT64_MAX) { ++client->frame_messages; }
+        if(client->frame_payload_bytes<=UINT64_MAX-message->length) { client->frame_payload_bytes+=message->length; }
+        if(client->frame_pixels<=UINT64_MAX-pixel_count) { client->frame_pixels+=pixel_count; }
+        if(perf_enabled) { ++perf_pixel_messages; perf_pixel_values+=pixel_count; }
+        if(!queue_client_span_damage(slot,update.offset,pixel_count)) { disconnect_protocol_error(slot); }
         return;
     }
     if(message->type==AERO_MESSAGE_READY) {
         struct aero_ready ready;
-        if(!validate_control(message,AERO_MESSAGE_READY,sizeof(ready)) || !desktop.windows[slot].created) { disconnect_protocol_error(slot); return; }
+        if(client->ready || !validate_control(message,AERO_MESSAGE_READY,sizeof(ready)) ||
+           !desktop.windows[slot].created) { disconnect_protocol_error(slot); return; }
         memcpy(&ready,message->data,sizeof(ready));
-        if(ready.version!=AERO_PROTOCOL_VERSION || ready.reserved || ready.window_id!=desktop.windows[slot].id) { disconnect_protocol_error(slot); return; }
+        if(ready.version!=AERO_PROTOCOL_VERSION || ready.reserved || ready.window_id!=desktop.windows[slot].id ||
+           !aero_initial_frame_complete(&desktop,slot)) { disconnect_protocol_error(slot); return; }
         client->ready=true; desktop.windows[slot].ready=true;
+        client->initial_frame_pending=true;
+        (void)print("AERO_FRAME_READY id="); print_integer(client->app_id);
+        (void)print(" messages="); print_integer(client->frame_messages);
+        (void)print(" payload_bytes="); print_integer(client->frame_payload_bytes);
+        (void)print(" pixels="); print_integer(client->frame_pixels); (void)putchar('\n');
         (void)print("AERO_APP_READY id="); print_integer(client->app_id); (void)putchar('\n');
         if(legacy_mode && !ready_reported && clients[0].ready && clients[1].ready) {
             puts("AERO_COMPOSITOR_READY"); ready_reported=true;
@@ -768,6 +854,24 @@ static void handle_client_message(unsigned int slot,const struct ipc_message *me
         queue_window_damage(slot);
         return;
     }
+    if(message->type==AERO_MESSAGE_RESIZE_REJECT) {
+        struct aero_resize reject;
+        if(!(client->capabilities&AERO_CAP_RESIZE_REJECT) ||
+           !validate_control(message,AERO_MESSAGE_RESIZE_REJECT,sizeof(reject))) {
+            disconnect_protocol_error(slot); return;
+        }
+        memcpy(&reject,message->data,sizeof(reject));
+        struct aero_window *window=&desktop.windows[slot];
+        if(reject.version!=AERO_PROTOCOL_VERSION || reject.reserved ||
+           reject.window_id!=window->id || !window->resize_pending ||
+           reject.serial!=window->resize_serial || reject.width!=window->resize_width ||
+           reject.height!=window->resize_height ||
+           !aero_cancel_resize_request(&desktop,slot,reject.serial)) {
+            disconnect_protocol_error(slot); return;
+        }
+        queue_window_damage(slot);
+        return;
+    }
     disconnect_protocol_error(slot);
 }
 
@@ -775,16 +879,19 @@ static void receive_client(unsigned int slot)
 {
     if(slot>=AERO_APP_COUNT || !clients[slot].connected) { return; }
     uint64_t batch_start=perf_enabled ? perf_clock() : 0;
-    unsigned int batch_messages=0;
-    for(unsigned int budget=0;budget<8u && clients[slot].connected;++budget) {
-        struct ipc_message message;
-        int64_t result=ipc_receive(clients[slot].channel,&message,IPC_NONBLOCK);
-        if(result==-SEYRIX_ERR_AGAIN) { break; }
-        if(result==-SEYRIX_ERR_PIPE) { disconnect_client(slot); break; }
-        if(result<0) { disconnect_protocol_error(slot); break; }
-        if(perf_enabled) { ++perf_client_messages; ++batch_messages; }
-        handle_client_message(slot,&message);
+    int64_t received=ipc_receive_batch(clients[slot].channel,client_message_batch,IPC_DEPTH,IPC_NONBLOCK);
+    if(received==-SEYRIX_ERR_AGAIN) { return; }
+    if(received==-SEYRIX_ERR_PIPE) { disconnect_client(slot); return; }
+    if(received<0 || received>IPC_DEPTH) { disconnect_protocol_error(slot); return; }
+    unsigned int batch_messages=(unsigned int)received;
+    bool pixel_batch=false;
+    for(unsigned int index=0;index<batch_messages && clients[slot].connected;++index) {
+        if(perf_enabled) { ++perf_client_messages; }
+        if(client_message_batch[index].type==AERO_MESSAGE_PIXELS ||
+           client_message_batch[index].type==AERO_MESSAGE_PIXEL_RUNS) { pixel_batch=true; }
+        handle_client_message(slot,&client_message_batch[index]);
     }
+    if(pixel_batch && clients[slot].frame_receive_batches<UINT64_MAX) { ++clients[slot].frame_receive_batches; }
     schedule_client_damage(slot);
     if(perf_enabled && batch_messages) {
         uint64_t end=perf_clock();
@@ -888,7 +995,15 @@ static void route_key(const struct gfx_event *event)
         }
         if(request.consumed) { redraw_shell_transition(old_menu,old_launcher); return; }
     }
-    if(!event->value) { return; }
+    if(!event->value) {
+        if((event->code==225u || event->code==229u) && desktop.focused>=0 &&
+           desktop.windows[(unsigned int)desktop.focused].created) {
+            unsigned int slot=(unsigned int)desktop.focused;
+            struct aero_key key={AERO_PROTOCOL_VERSION,0,desktop.windows[slot].id,event->code};
+            (void)send_to_client(slot,AERO_MESSAGE_KEY,&key,sizeof(key));
+        }
+        return;
+    }
     if(!legacy_mode) {
         if(event->code==AERO_KEY_ESCAPE && desktop.focused>=0 &&
            desktop.windows[(unsigned int)desktop.focused].fullscreen) { return; }
@@ -1060,10 +1175,17 @@ pointer_finish:
     }
 }
 
+static void route_scroll(const struct gfx_event *event)
+{
+    if(!legacy_mode && aero_shell_hit_test(&shell,&desktop,event->x,event->y).kind!=AERO_SHELL_NONE) { return; }
+    (void)send_mouse_to_client(event,aero_hit_test(&desktop,event->x,event->y),false);
+}
+
 static void handle_graphics_event(const struct gfx_event *event)
 {
     if(event->type==GFX_KEY) { route_key(event); return; }
     if(event->type==GFX_MOVE || event->type==GFX_BUTTON) { route_mouse(event); return; }
+    if(event->type==GFX_SCROLL) { route_scroll(event); return; }
     if(event->type==GFX_RESYNC) {
         int32_t old_x=desktop.pointer_x,old_y=desktop.pointer_y;
         if(!(event->buttons&1u)) { shell.mouse_capture=false; }
@@ -1172,11 +1294,18 @@ int main(int argc,char **argv)
     int64_t created=gfx_create(lease,&output);
     if(created<=0) { (void)gfx_release(lease); puts("AERO_SURFACE_CREATE_FAILED"); exit(4); }
     output_surface=(uint64_t)created;
+    initial_frame_pixels=seyrix_region_allocate(
+        (size_t)AERO_COMPOSE_WIDTH_MAX*AERO_COMPOSE_HEIGHT_MAX*sizeof(uint32_t));
+    if(!initial_frame_pixels) {
+        (void)gfx_release(lease); lease=output_surface=0;
+        puts("AERO_INITIAL_FRAME_ALLOC_FAILED"); exit(4);
+    }
     struct gfx_surface cursor={.buffer=(uint64_t)cursor_pixels,.width=12,.height=14,
         .stride=12u*4u,.format=GFX_XRGB8888};
     int64_t cursor_created=gfx_create(lease,&cursor);
     if(cursor_created<=0) {
         (void)gfx_release(lease); lease=output_surface=0;
+        if(initial_frame_pixels) { (void)seyrix_region_free(initial_frame_pixels); initial_frame_pixels=0; }
         puts("AERO_CURSOR_SURFACE_CREATE_FAILED"); exit(4);
     }
     cursor_surface=(uint64_t)cursor_created;
@@ -1226,7 +1355,18 @@ int main(int argc,char **argv)
         if(ready<0) { fatal_error=true; break; }
         drain_graphics(4u);
         flush_client_actions();
-        (void)present_next_damage();
+        for(unsigned int slot=0;slot<AERO_APP_COUNT && !fatal_error;++slot) {
+            if(clients[slot].initial_frame_pending) {
+                (void)present_initial_frame(slot);
+                break;
+            }
+        }
+        unsigned int present_budget=pending_damage ? 4u : 1u;
+        for(unsigned int presented=0;presented<present_budget && !fatal_error;++presented) {
+            if(presented) { drain_graphics(4u); flush_client_actions(); }
+            if(!any_pending_damage()) { break; }
+            (void)present_next_damage();
+        }
         reap_clients();
     }
 
@@ -1238,7 +1378,10 @@ int main(int argc,char **argv)
     bool channels_clean=ipc_resources_clean();
     if(graphics_clean) { puts("AERO_GRAPHICS_CLEANUP PASS"); }
     if(channels_clean) { puts("AERO_IPC_CLEANUP PASS"); }
-    if(no_children && graphics_clean && channels_clean && !fatal_error) {
+    bool memory_clean=!initial_frame_pixels || seyrix_region_free(initial_frame_pixels)==0;
+    initial_frame_pixels=0;
+    if(memory_clean) { puts("AERO_RENDER_MEMORY_CLEANUP PASS"); }
+    if(no_children && graphics_clean && channels_clean && memory_clean && !fatal_error) {
         puts("AERO_COMPOSITOR_EXIT PASS");
         return 0;
     }

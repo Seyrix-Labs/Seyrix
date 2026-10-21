@@ -29,7 +29,7 @@ static void graphics_cpu_load(void *argument)
 #endif
 static uint64_t owner, token, generation;
 static struct { uint64_t handle; struct gfx_surface surface; } surfaces[GFX_SURFACES];
-static uint32_t staging[GFX_WIDTH_MAX*GFX_HEIGHT_MAX];
+static uint32_t staging[GFX_FRAME_WIDTH_MAX*GFX_FRAME_HEIGHT_MAX];
 static struct gfx_event queue[GFX_QUEUE];
 static unsigned int head, used;
 static uint64_t queued_at[GFX_QUEUE], waiter;
@@ -191,6 +191,8 @@ static void push(uint32_t type, uint32_t code, uint32_t value)
 void graphics_key(uint8_t key, bool pressed, void *context)
 { (void)context; irq_state f=arch_irq_save(); push(GFX_KEY,key,pressed); arch_irq_restore(f); }
 void graphics_mouse(int8_t dx, int8_t dy, uint8_t buttons)
+{ graphics_mouse_wheel(dx,dy,buttons,0); }
+void graphics_mouse_wheel(int8_t dx, int8_t dy, uint8_t buttons, int8_t wheel)
 {
     irq_state f=arch_irq_save();
     struct gfx_display display;
@@ -208,6 +210,7 @@ void graphics_mouse(int8_t dx, int8_t dy, uint8_t buttons)
         if (dx || dy) { push(GFX_MOVE,0,0); }
         uint32_t changed=pointer_buttons^buttons; pointer_buttons=buttons;
         for (unsigned int i=0;i<3;++i) { if (changed&(1u<<i)) { push(GFX_BUTTON,i,(buttons>>i)&1u); } }
+        if(wheel) { push(GFX_SCROLL,0,(uint32_t)(int32_t)wheel); }
     }
     arch_irq_restore(f);
 }
@@ -288,10 +291,13 @@ int64_t graphics_syscall(struct syscall_frame *f, struct process *p)
     }
 #endif
     if (f->rdi==GFX_RELEASE) { graphics_cleanup(p->pid); return 0; }
-    if (f->rdi==GFX_CREATE) {
+    if (f->rdi==GFX_CREATE || f->rdi==GFX_CREATE_FRAME) {
         struct gfx_surface s;
         if (!usercopy_from(&s,f->rdx,sizeof(s))) { return -SEYRIX_ERR_FAULT; }
-        if (!s.width || s.width>GFX_WIDTH_MAX || !s.height || s.height>GFX_HEIGHT_MAX ||
+        bool initial_frame=f->rdi==GFX_CREATE_FRAME;
+        uint32_t max_width=initial_frame ? GFX_FRAME_WIDTH_MAX : GFX_WIDTH_MAX;
+        uint32_t max_height=initial_frame ? GFX_FRAME_HEIGHT_MAX : GFX_HEIGHT_MAX;
+        if (!s.width || s.width>max_width || !s.height || s.height>max_height ||
             s.stride!=s.width*4 || s.format!=GFX_XRGB8888 || (s.buffer&3) ||
             s.buffer<SEYRIX_USER_MIN || s.buffer>=SEYRIX_USER_END ||
             (uint64_t)s.stride*s.height>SEYRIX_USER_END-s.buffer) { return -SEYRIX_ERR_INVAL; }

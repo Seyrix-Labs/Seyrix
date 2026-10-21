@@ -39,9 +39,14 @@ and call depth small; there is no automatic stack growth.
 
 Runtime functions include exit/getpid, open/close/read/write/seek, basic console
 output (print/puts/putchar/print_integer), string/memory helpers, spawn/spawn_args
-and wait. There is no malloc, printf, errno, environment, constructors, TLS or
-FP/SIMD support. `read` returns a byte count or zero at EOF; write returns bytes
-written; other wrappers return signed results directly. Negative values are
+and wait. The Aero C++ runtime supplies its own `new`/`delete` allocator: a
+16 KiB coalescing heap for small allocations plus tracked reclaimable regions
+through syscall 25 for larger allocations. Native processes remain capped at
+1,536 owned pages and 32 mapped regions; region allocation is private to the
+calling process and frees require the exact allocation base. The generic C
+runtime still does not provide hosted `malloc`, `printf`, errno, environment,
+constructors, TLS or FP/SIMD support. `read` returns a byte count or zero at
+EOF; write returns bytes written; other wrappers return signed results directly. Negative values are
 Seyrix errors, not a hosted OS errno. Standard descriptors are 0 stdin, 1 stdout
 and 2 stderr for native console processes. `open` is read-only; `open_write`
 still obeys filesystem and physical storage authorization.

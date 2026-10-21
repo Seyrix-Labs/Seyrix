@@ -6,17 +6,26 @@
 
 namespace {
 
-enum class Scenario : uint8_t { Interactive, Typing, BadRegistration, BadMessage, NoChannel, GraphicsGranted };
+enum class Scenario : uint8_t { Interactive, Typing, BadRegistration, BadMessage, NoChannel, GraphicsGranted, ResizeAllocationFailure, InitialAllocationFailure, ListEvents, ScrollEvents, TextEditing, WidgetRemoval, MalformedScroll };
 static Scenario scenario;
 static struct ipc_message incoming[24];
 static uint32_t incoming_read,incoming_write;
 static uint32_t app_id,click_count,tracked_destructors,close_count,registered_count;
 static uint32_t title_count,pixel_count,resize_ack_count,closed_count;
+static uint32_t resize_reject_count,allocation_free_count,allocation_error_count;
 static uint32_t debug_stage;
 static uint32_t pixel_count_at_key_a,key_a_redraw_messages;
 static bool typing_close_queued;
 static bool title_updated;
+static bool fail_next_allocation;
+static uint32_t allocation_call_count;
+alignas(16) static uint8_t host_memory[2u*1024u*1024u];
+struct HostAllocation { void *pointer; size_t size; bool active; };
+static HostAllocation host_allocations[256];
+static size_t host_memory_used;
 static bool ownership_child_alive,ownership_order_failed;
+static uint32_t removal_parent_destroyed,removal_child_destroyed,removal_key_calls;
+static bool removal_deferred_ok,removal_parent_saw_child_alive;
 
 static void enqueue(uint32_t type,const void *payload,uint32_t length,uint32_t version=IPC_VERSION)
 {
@@ -38,13 +47,29 @@ static void queueKey(uint32_t window,uint32_t usage)
     enqueue(AERO_MESSAGE_KEY,&event,sizeof(event));
 }
 
+static void queueKeyState(uint32_t window,uint32_t usage,uint16_t pressed)
+{
+    struct aero_key event={AERO_PROTOCOL_VERSION,pressed,window,usage};
+    enqueue(AERO_MESSAGE_KEY,&event,sizeof(event));
+}
+
+static uint32_t activeHostAllocations()
+{
+    uint32_t count=0; for(const HostAllocation &entry:host_allocations) { if(entry.active) { ++count; } }
+    return count;
+}
+
 static void prepare(Scenario value)
 {
     scenario=value; incoming_read=incoming_write=0; app_id=0;
     click_count=tracked_destructors=close_count=registered_count=0;
     title_count=pixel_count=resize_ack_count=closed_count=0; title_updated=false;
+    resize_reject_count=allocation_free_count=allocation_error_count=0; fail_next_allocation=false; allocation_call_count=0;
+    host_memory_used=0; memset(host_allocations,0,sizeof(host_allocations));
     pixel_count_at_key_a=key_a_redraw_messages=0;
     typing_close_queued=false;
+    removal_parent_destroyed=removal_child_destroyed=removal_key_calls=0;
+    removal_deferred_ok=removal_parent_saw_child_alive=false;
     memset(incoming,0,sizeof(incoming));
 }
 
@@ -71,6 +96,29 @@ public:
     ~OwnershipParent() override { if(!ownership_child_alive) { ownership_order_failed=true; } }
 };
 
+class RemovalParent final : public Aero::Container {
+public:
+    ~RemovalParent() override { removal_parent_saw_child_alive=removal_child_destroyed==0; ++removal_parent_destroyed; }
+};
+
+class SelfRemovingWidget final : public Aero::Widget {
+public:
+    SelfRemovingWidget() { setFocusable(true); }
+    ~SelfRemovingWidget() override { ++removal_child_destroyed; }
+protected:
+    bool pointerEvent(const Aero::PointerEvent &event) override
+    {
+        if(event.type==Aero::PointerType::Press) { return true; }
+        if(event.type!=Aero::PointerType::Move || !parent() || !parent()->parent()) { return false; }
+        Aero::Container *parent_container=parent();
+        Aero::Container *owner=parent_container->parent();
+        bool removed=owner->removeChild(parent_container);
+        removal_deferred_ok=removed && removal_parent_destroyed==0 && removal_child_destroyed==0 && !isFocused();
+        return removed;
+    }
+    bool keyEvent(const Aero::KeyEvent &) override { ++removal_key_calls; return true; }
+};
+
 static bool runOwnershipOrder()
 {
     prepare(Scenario::Interactive);
@@ -80,9 +128,42 @@ static bool runOwnershipOrder()
         Aero::Window *window=app.createWindow("ownership order",160,100);
         Aero::Container *parent=app.make<OwnershipParent>();
         Aero::Widget *child=app.make<OwnershipChild>();
-        if(!window || !parent || !child || !window->addChild(parent) || !parent->addChild(child)) { return false; }
+        if(!window || !parent || !child || !window->addChild(parent) || !parent->addChild(child) ||
+           parent->addChild(window)) { return false; }
     }
     return !ownership_child_alive && !ownership_order_failed;
+}
+
+static bool runWidgetRemoval()
+{
+    prepare(Scenario::WidgetRemoval);
+    removal_parent_destroyed=removal_child_destroyed=removal_key_calls=0;
+    removal_deferred_ok=removal_parent_saw_child_alive=false;
+    bool result=false;
+    {
+        Aero::Application app(AERO_APP_UI_DEMO);
+        Aero::Window *window=app.createWindow("widget removal",180,120);
+        Aero::Container *parent=app.make<RemovalParent>();
+        Aero::Widget *child=app.make<SelfRemovingWidget>();
+        if(!window || !parent || !child || !parent->setBounds(0,0,100,70) ||
+           !child->setBounds(0,0,50,30) || !window->addChild(parent) || !parent->addChild(child) ||
+           !window->show() || app.run()!=0) { return false; }
+        result=removal_deferred_ok && removal_parent_destroyed==1u && removal_child_destroyed==1u &&
+            removal_parent_saw_child_alive && removal_key_calls==0u;
+    }
+    return result && activeHostAllocations()==0;
+}
+
+static bool runMalformedScroll()
+{
+    prepare(Scenario::MalformedScroll);
+    bool result=false;
+    {
+        Aero::Application app(AERO_APP_UI_DEMO);
+        Aero::Window *window=app.createWindow("malformed scroll",180,120);
+        result=window && window->show() && app.run()==static_cast<int>(Aero::Error::ProtocolError) && close_count==1u;
+    }
+    return result && activeHostAllocations()==0;
 }
 
 static bool runInteractive()
@@ -115,7 +196,68 @@ static bool runInteractive()
         debug_stage=11;
         if(!title_updated || title_count<2 || !pixel_count || resize_ack_count!=1 || closed_count!=1) { return false; } debug_stage=12;
     }
-    debug_stage=13; return tracked_destructors==1 && close_count==1;
+    debug_stage=13; return tracked_destructors==1 && close_count==1 && activeHostAllocations()==0 && allocation_error_count==0;
+}
+
+static bool runListViewEvents()
+{
+    prepare(Scenario::ListEvents);
+    bool result=false;
+    {
+        Aero::Application app(AERO_APP_UI_DEMO);
+        Aero::Window *window=app.createWindow("list host",260,160);
+        Aero::ListView *list=app.make<Aero::ListView>();
+        if(!window || !list || !list->setBounds(10,10,220,120)) { return false; }
+        for(unsigned int index=0;index<Aero::ListView::ItemLimit;++index) { if(!list->addItem("entry")) { return false; } }
+        if(list->addItem("overflow") || list->setSelected(128) || !list->setSelected(-1)) { return false; }
+        list->scrollTo(UINT32_MAX);
+        if(list->scrollOffset()!=3208u) { return false; }
+        list->scrollTo(0); list->requestFocus();
+        if(!window->addChild(list) || !window->show() || app.run()!=0) { return false; }
+        result=list->selectedIndex()==5 && list->scrollOffset()==130u;
+    }
+    return result && activeHostAllocations()==0;
+}
+
+static uint32_t scroll_button_clicks;
+static void onScrollButton(void *) { ++scroll_button_clicks; }
+
+static bool runScrollViewEvents()
+{
+    prepare(Scenario::ScrollEvents); scroll_button_clicks=0;
+    bool result=false;
+    {
+        Aero::Application app(AERO_APP_UI_DEMO);
+        Aero::Window *window=app.createWindow("scroll host",260,160);
+        Aero::ScrollView *scroll=app.make<Aero::ScrollView>();
+        Aero::Button *button=app.make<Aero::Button>("Scrolled button");
+        if(!window || !scroll || !button || !scroll->setBounds(10,10,220,110) ||
+           !button->setBounds(8,140,100,30) || !scroll->addChild(button) || !window->addChild(scroll)) { return false; }
+        button->setOnClick(onScrollButton,nullptr);
+        if(scroll->contentHeight()!=170u || !window->show() || app.run()!=0) { return false; }
+        result=scroll->scrollOffset()==60u && button->absolutePosition().y==90 && scroll_button_clicks==1u;
+    }
+    return result && activeHostAllocations()==0;
+}
+
+static bool runTextEditing()
+{
+    prepare(Scenario::TextEditing);
+    bool result=false;
+    {
+        Aero::Application app(AERO_APP_UI_DEMO);
+        Aero::Window *window=app.createWindow("text editing",240,100);
+        Aero::TextField *field=app.make<Aero::TextField>(48);
+        if(!window || !field || !field->setText("abcd") || !field->setBounds(10,10,60,32) ||
+           !window->addChild(field)) { return false; }
+        field->requestFocus();
+        if(!window->show() || app.run()!=0) { return false; }
+        if(strcmp(field->text(),"ab") || field->cursor()!=1u) { return false; }
+        char long_text[49]; for(unsigned int index=0;index<48u;++index) { long_text[index]='z'; } long_text[48]=0;
+        if(!field->setText(long_text) || field->length()!=48u || !field->horizontalOffset()) { return false; }
+        result=true;
+    }
+    return result && activeHostAllocations()==0;
 }
 
 static bool runTextFieldRedraw()
@@ -157,13 +299,29 @@ static bool runNoChannel()
 
 static bool runAllocationFailure()
 {
+    prepare(Scenario::InitialAllocationFailure);
+    {
+        Aero::Application app(AERO_APP_UI_DEMO);
+        if(app.createWindow("allocation",160,100) || app.error()!=Aero::Error::AllocationFailed) { return false; }
+    }
     prepare(Scenario::Interactive);
-    Aero::Application app(AERO_APP_UI_DEMO);
-    if(!app.createWindow("allocation",160,100)) { return false; }
+    Aero::Application app2(AERO_APP_UI_DEMO);
+    Aero::Window *window=app2.createWindow("allocation table",160,100);
+    if(!window) { return false; }
     for(unsigned int index=0;index<64u;++index) {
-        if(!app.make<Aero::Widget>()) { return app.error()==Aero::Error::AllocationFailed; }
+        if(!app2.make<Aero::Widget>()) { return app2.error()==Aero::Error::AllocationFailed; }
     }
     return false;
+}
+
+static bool runResizeAllocationFailure()
+{
+    prepare(Scenario::ResizeAllocationFailure);
+    Aero::Application app(AERO_APP_UI_DEMO);
+    Aero::Window *window=app.createWindow("resize allocation",320,200);
+    if(!window || !window->show() || app.run()!=0) { return false; }
+    return window->width()==320 && window->height()==200 && resize_ack_count==0 &&
+        resize_reject_count==1 && allocation_error_count==1;
 }
 
 static bool runCanvasAndFonts()
@@ -192,7 +350,7 @@ static bool runCanvasAndFonts()
 void operator delete(void *,size_t) noexcept {}
 
 extern "C" int64_t seyrix_syscall6(uint64_t number,uint64_t argument0,uint64_t argument1,
-                                    uint64_t argument2,uint64_t argument3,uint64_t,uint64_t)
+                                    uint64_t argument2,uint64_t argument3,uint64_t argument4,uint64_t)
 {
     (void)argument1;
     if(number==SEYRIX_SYS_IPC) {
@@ -216,8 +374,9 @@ extern "C" int64_t seyrix_syscall6(uint64_t number,uint64_t argument0,uint64_t a
             } else if(sent->type==AERO_MESSAGE_TITLE) {
                 struct aero_title title={}; memcpy(&title,sent->data,sizeof(title)); ++title_count;
                 if(title.length==13 && !strcmp(title.text,"Updated title")) { title_updated=true; }
-            } else if(sent->type==AERO_MESSAGE_PIXELS) { ++pixel_count; }
+            } else if(sent->type==AERO_MESSAGE_PIXELS || sent->type==AERO_MESSAGE_PIXEL_RUNS) { ++pixel_count; }
             else if(sent->type==AERO_MESSAGE_RESIZE_ACK) { ++resize_ack_count; }
+            else if(sent->type==AERO_MESSAGE_RESIZE_REJECT) { ++resize_reject_count; }
             else if(sent->type==AERO_MESSAGE_CLOSED) { ++closed_count; }
             else if(sent->type==AERO_MESSAGE_READY) {
                 if(scenario==Scenario::Interactive) {
@@ -235,11 +394,50 @@ extern "C" int64_t seyrix_syscall6(uint64_t number,uint64_t argument0,uint64_t a
                     struct aero_close close={AERO_PROTOCOL_VERSION,0,71}; enqueue(AERO_MESSAGE_CLOSE_REQUEST,&close,sizeof(close));
                 } else if(scenario==Scenario::Typing) {
                     queueKey(71,4u);
+                } else if(scenario==Scenario::ResizeAllocationFailure) {
+                    fail_next_allocation=true;
+                    struct aero_resize resize={AERO_PROTOCOL_VERSION,300,180,0,71,1};
+                    enqueue(AERO_MESSAGE_RESIZE,&resize,sizeof(resize));
+                    struct aero_close close={AERO_PROTOCOL_VERSION,0,71}; enqueue(AERO_MESSAGE_CLOSE_REQUEST,&close,sizeof(close));
+                } else if(scenario==Scenario::ListEvents) {
+                    queueKey(71,81u); queueKey(71,81u);
+                    queueMouse(71,GFX_SCROLL,20,20,0,(uint32_t)-2);
+                    queueMouse(71,GFX_BUTTON,20,20,1,1); queueMouse(71,GFX_BUTTON,20,20,0,0);
+                    queueKey(71,82u);
+                    struct aero_close close={AERO_PROTOCOL_VERSION,0,71}; enqueue(AERO_MESSAGE_CLOSE_REQUEST,&close,sizeof(close));
+                } else if(scenario==Scenario::ScrollEvents) {
+                    queueMouse(71,GFX_SCROLL,20,30,0,(uint32_t)-2);
+                    queueMouse(71,GFX_BUTTON,25,95,1,1); queueMouse(71,GFX_BUTTON,25,95,0,0);
+                    struct aero_close close={AERO_PROTOCOL_VERSION,0,71}; enqueue(AERO_MESSAGE_CLOSE_REQUEST,&close,sizeof(close));
+                } else if(scenario==Scenario::TextEditing) {
+                    queueKeyState(71,225u,1); queueKey(71,80u); queueKey(71,42u); queueKeyState(71,225u,0);
+                    queueKey(71,74u); queueKey(71,80u); queueKey(71,77u);
+                    queueKeyState(71,225u,1); queueKey(71,80u); queueKey(71,76u); queueKeyState(71,225u,0);
+                    queueKey(71,74u); queueKey(71,42u); queueKey(71,77u); queueKey(71,76u);
+                    queueMouse(71,GFX_BUTTON,22,20,1,1); queueMouse(71,GFX_BUTTON,22,20,0,0);
+                    struct aero_close close={AERO_PROTOCOL_VERSION,0,71}; enqueue(AERO_MESSAGE_CLOSE_REQUEST,&close,sizeof(close));
+                } else if(scenario==Scenario::WidgetRemoval) {
+                    queueMouse(71,GFX_BUTTON,20,20,1,1); queueMouse(71,GFX_MOVE,20,20,1,0);
+                    queueMouse(71,GFX_BUTTON,20,20,0,0); queueKey(71,4u);
+                    struct aero_close close={AERO_PROTOCOL_VERSION,0,71}; enqueue(AERO_MESSAGE_CLOSE_REQUEST,&close,sizeof(close));
+                } else if(scenario==Scenario::MalformedScroll) {
+                    queueMouse(71,GFX_SCROLL,20,20,0,0x7fffffffu);
                 } else if(scenario==Scenario::BadMessage) {
                     enqueue(AERO_MESSAGE_FOCUS,nullptr,0,0);
                 }
             }
             return 0;
+        }
+        if(argument0==IPC_SEND_BATCH) {
+            if(!argument4 || argument4>IPC_DEPTH) { return -SEYRIX_ERR_INVAL; }
+            const struct ipc_message *messages=reinterpret_cast<const struct ipc_message *>(argument2);
+            if(!messages) { return -SEYRIX_ERR_FAULT; }
+            for(uint64_t index=0;index<argument4;++index) {
+                const struct ipc_message &sent=messages[index];
+                if(sent.version!=IPC_VERSION || sent.reserved || sent.length>IPC_PAYLOAD) { return -SEYRIX_ERR_INVAL; }
+                if(sent.type==AERO_MESSAGE_PIXELS || sent.type==AERO_MESSAGE_PIXEL_RUNS) { ++pixel_count; }
+            }
+            return (int64_t)argument4;
         }
         if(argument0==IPC_RECEIVE) {
             if(incoming_read>=incoming_write) {
@@ -262,6 +460,23 @@ extern "C" int64_t seyrix_syscall6(uint64_t number,uint64_t argument0,uint64_t a
             }
             return 1;
         }
+        if(argument0==IPC_RECEIVE_BATCH) {
+            if(!argument4 || argument4>IPC_DEPTH) { return -SEYRIX_ERR_INVAL; }
+            if(incoming_read>=incoming_write) {
+                if(argument3&IPC_NONBLOCK) { return -SEYRIX_ERR_AGAIN; }
+                if(scenario==Scenario::Typing && !typing_close_queued) {
+                    struct aero_close close={AERO_PROTOCOL_VERSION,0,71};
+                    enqueue(AERO_MESSAGE_CLOSE_REQUEST,&close,sizeof(close)); typing_close_queued=true;
+                    key_a_redraw_messages=pixel_count-pixel_count_at_key_a;
+                } else { return -SEYRIX_ERR_PIPE; }
+            }
+            struct ipc_message *received=reinterpret_cast<struct ipc_message *>(argument2);
+            if(!received) { return -SEYRIX_ERR_FAULT; }
+            uint64_t count=incoming_write-incoming_read;
+            if(count>argument4) { count=argument4; }
+            for(uint64_t index=0;index<count;++index) { received[index]=incoming[incoming_read++]; }
+            return (int64_t)count;
+        }
         return -SEYRIX_ERR_INVAL;
     }
     if(number==SEYRIX_SYS_GRAPHICS) {
@@ -281,6 +496,12 @@ extern "C" __declspec(dllexport) int phase9e_host_validate(void)
     if(!runMalformedMessage()) { return 4; }
     if(!runNoChannel()) { return 5; }
     if(!runAllocationFailure()) { return 6; }
+    if(!runResizeAllocationFailure()) { return 10; }
+    if(!runListViewEvents()) { return 11; }
+    if(!runScrollViewEvents()) { return 12; }
+    if(!runTextEditing()) { return 13; }
+    if(!runWidgetRemoval()) { return 14; }
+    if(!runMalformedScroll()) { return 15; }
     prepare(Scenario::GraphicsGranted);
     {
         Aero::Application app(AERO_APP_UI_DEMO);
@@ -289,3 +510,35 @@ extern "C" __declspec(dllexport) int phase9e_host_validate(void)
     }
     return 0;
 }
+
+extern "C" void *seyrix_memory_allocate(size_t size,size_t alignment)
+{
+    ++allocation_call_count;
+    if(!size || !alignment || alignment>16u || (alignment&(alignment-1u))) { ++allocation_error_count; return nullptr; }
+    if((scenario==Scenario::InitialAllocationFailure && allocation_call_count==2u) || fail_next_allocation) {
+        fail_next_allocation=false; ++allocation_error_count; return nullptr;
+    }
+    size_t aligned=(host_memory_used+alignment-1u)&~(alignment-1u);
+    if(aligned>sizeof(host_memory) || size>sizeof(host_memory)-aligned) { ++allocation_error_count; return nullptr; }
+    void *pointer=host_memory+aligned;
+    for(unsigned int index=0;index<256u;++index) {
+        if(host_allocations[index].active) { continue; }
+        host_allocations[index]={pointer,size,true}; host_memory_used=aligned+size; return pointer;
+    }
+    ++allocation_error_count; return nullptr;
+}
+
+extern "C" void seyrix_memory_free(void *pointer)
+{
+    if(!pointer) { return; }
+    for(unsigned int index=0;index<256u;++index) {
+        if(host_allocations[index].active && host_allocations[index].pointer==pointer) {
+            host_allocations[index].active=false; ++allocation_free_count; return;
+        }
+    }
+    ++allocation_error_count;
+}
+
+extern "C" uint64_t seyrix_memory_peak_dynamic_bytes(void) { return 0; }
+extern "C" void seyrix_trace(const char *) {}
+extern "C" void seyrix_trace_value(const char *,uint64_t) {}

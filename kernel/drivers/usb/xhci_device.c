@@ -1715,21 +1715,21 @@ void xhci_report_event(struct xhci_controller *c, const struct xhci_trb *e)
             return;
         }
         if (d->suppressed) { d->report_pending = true; return; }
-        int8_t dx=0,dy=0; uint8_t buttons=0;
+        int8_t dx=0,dy=0,wheel=0; uint8_t buttons=0;
 #if SEYRIX_LOG_LEVEL >= SEYRIX_LOG_TRACE_VALUE
         uint8_t traced_keyboard_report[8];
 #endif
         if (d->mouse && remaining<=d->report_length && d->report_length-remaining>=3) {
             d->report_prefix=(uint32_t)d->report[0]<<16|(uint32_t)d->report[1]<<8|d->report[2];
         }
-        bool valid=d->mouse ? remaining<=d->report_length && hid_mouse_report(d->report,d->report_length-remaining,&dx,&dy,&buttons) :
+        bool valid=d->mouse ? remaining<=d->report_length && hid_mouse_report_ex(d->report,d->report_length-remaining,&dx,&dy,&buttons,&wheel) :
             !remaining && hid_keyboard_events(&d->keyboard,d->report,8,emit,graphics_key,c);
         uint64_t parsed=d->mouse ? latency_time_ns() : 0;
         if (valid) {
             count_report(&d->report_valid);
             if (d->mouse) {
                 graphics_latency_sample(GFX_STAGE_PARSE,parsed-report_start);
-                graphics_mouse(dx,dy,buttons);
+                graphics_mouse_wheel(dx,dy,buttons,wheel);
                 graphics_latency_sample(GFX_STAGE_ENQUEUE,latency_time_ns()-parsed);
             }
 #if SEYRIX_LOG_LEVEL >= SEYRIX_LOG_TRACE_VALUE

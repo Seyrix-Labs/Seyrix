@@ -826,16 +826,58 @@ void framebuffer_graphics_mode(bool enabled)
 void framebuffer_graphics_present(const uint32_t *data,unsigned int width,unsigned int height,int32_t x,int32_t y)
 {
     irq_state f=spin_lock_irqsave(&console_lock);
-    if (graphics_mode && width<=GFX_WIDTH_MAX && height<=GFX_HEIGHT_MAX) {
+    if (graphics_mode && width<=GFX_FRAME_WIDTH_MAX && height<=GFX_FRAME_HEIGHT_MAX) {
         graphics_writer=true;
-        for (unsigned int row=0;row<height;++row) {
-            int64_t dy=(int64_t)y+row;
-            if (dy<0 || (uint64_t)dy>=screen.height) { continue; }
-            for (unsigned int column=0;column<width;++column) {
-                int64_t dx=(int64_t)x+column;
-                if (dx<0 || (uint64_t)dx>=screen.width) { continue; }
-                uint32_t c=data[row*width+column];
-                pixel((uint64_t)dx,(uint64_t)dy,fb_pack(&screen,(uint8_t)(c>>16),(uint8_t)(c>>8),(uint8_t)c));
+#if SEYRIX_CONSOLE_VISIBILITY < 6
+        bool xrgb32=screen.bpp==32 && !(screen.pitch&3u) && !((uintptr_t)pixels&3u) &&
+            screen.red_mask_size==8u && screen.red_mask_shift==16u &&
+            screen.green_mask_size==8u && screen.green_mask_shift==8u &&
+            screen.blue_mask_size==8u && screen.blue_mask_shift==0u;
+#else
+        bool xrgb32=false;
+#endif
+        int64_t left=x,right=(int64_t)x+width;
+        if(left<0) { left=0; }
+        if(right>(int64_t)screen.width) { right=screen.width; }
+        if(xrgb32 && left<right) {
+            uint32_t source_column=(uint32_t)(left-x);
+            uint32_t column_count=(uint32_t)(right-left);
+            for(unsigned int row=0;row<height;++row) {
+                int64_t dy=(int64_t)y+row;
+                if(dy<0 || (uint64_t)dy>=screen.height) { continue; }
+                const uint32_t *source=data+(uint64_t)row*width+source_column;
+                volatile uint32_t *destination=(volatile uint32_t *)(pixels+(uint64_t)dy*screen.pitch+
+                    (uint64_t)left*4u);
+                uint32_t remaining=column_count;
+                /* XRGB ignores the high byte; paired qword stores avoid the
+                 * per-pixel mask/branch overhead on the linear scanout copy. */
+                if(remaining && ((uintptr_t)destination&7u)) {
+                    *destination++=*source++;
+                    --remaining;
+                }
+                uint64_t pairs=remaining/2u;
+                if(pairs) {
+                    const uint64_t *source_pairs=(const uint64_t *)(const void *)source;
+                    volatile uint64_t *destination_pairs=(volatile uint64_t *)(void *)destination;
+                    __asm__ volatile("cld; rep movsq"
+                        : "+D"(destination_pairs), "+S"(source_pairs), "+c"(pairs)
+                        : : "memory");
+                    source+=(remaining&~1u);
+                    destination+=(remaining&~1u);
+                }
+                if(remaining&1u) { *destination=*source; }
+                metrics.bytes+=(uint64_t)column_count*4u;
+            }
+        } else {
+            for (unsigned int row=0;row<height;++row) {
+                int64_t dy=(int64_t)y+row;
+                if (dy<0 || (uint64_t)dy>=screen.height) { continue; }
+                for (unsigned int column=0;column<width;++column) {
+                    int64_t dx=(int64_t)x+column;
+                    if (dx<0 || (uint64_t)dx>=screen.width) { continue; }
+                    uint32_t c=data[(uint64_t)row*width+column];
+                    pixel((uint64_t)dx,(uint64_t)dy,fb_pack(&screen,(uint8_t)(c>>16),(uint8_t)(c>>8),(uint8_t)c));
+                }
             }
         }
         graphics_writer=false; __asm__ volatile("sfence":::"memory");

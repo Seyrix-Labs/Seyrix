@@ -254,6 +254,7 @@ try:
     launcher=wait_pixel(780,340,(200,221,242),'launcher-open')
     click(550,366)
     wait('AERO_APP_READY id=1',1,60)
+    wait('AERO_FRAME_PRESENTED id=1',1,60)
     one=wait_pixel(50,70,(115,199,231),'one-launched')
     expect(one,200,48,(238,245,251))
     expect(one,616,789,(40,123,209))
@@ -301,6 +302,7 @@ try:
     wait_pixel(780,340,(200,221,242),'shortcut-launcher')
     send_key('down');send_key('ret')
     wait('AERO_APP_READY id=2',1,60)
+    wait('AERO_FRAME_PRESENTED id=2',1,60)
     two=wait_pixel(500,250,(212,154,55),'two-launched')
     expect(two,664,789,(40,123,209))
     send_key('f12')
@@ -310,6 +312,7 @@ try:
 
     click(664,760)
     wait('AERO_APP_READY id=2',2,60)
+    wait('AERO_FRAME_PRESENTED id=2',2,60)
     assert serial_text().count('AERO_APP_LAUNCH id=2')==2
     click(230,10);click(225,89)
     wait('AERO_APP_EXIT id=2 status=0',1,30)
@@ -319,22 +322,24 @@ try:
     wait_same(640,789,initial,'one-closed')
     click(616,760)
     wait('AERO_APP_READY id=1',2,60)
+    wait('AERO_FRAME_PRESENTED id=1',2,60)
     assert serial_text().count('AERO_APP_LAUNCH id=1')==2
     click(334,48)
     wait('AERO_APP_EXIT id=1 status=0',2,30)
     click(712,760)
     wait('AERO_APP_READY id=3',1,90)
+    wait('AERO_FRAME_PRESENTED id=3',1,90)
     demo=take('aero-ui-demo-light')
     expect(demo,1020,260,(253,254,254))
     assert ink_count(demo,405,200,530,218)>=100,'Inter window title is not visible'
     assert ink_count(demo,416,228,550,260)>=12,'Inter demo heading is not visible'
-    expect(demo,449,408,(40,123,209))
+    expect(demo,449,408,(253,254,254))
 
     click(25,10);click(30,110)
     wait('AERO_APPEARANCE DARK',3,20)
     demo_dark=wait_pixel(1020,572,(37,45,56),'aero-ui-demo-dark',45)
     expect(demo_dark,1020,260,(37,45,56))
-    expect(demo_dark,449,408,(98,169,245))
+    expect(demo_dark,449,408,(37,45,56))
     click(25,10);click(30,110)
     wait('AERO_APPEARANCE LIGHT',3,20)
     demo=wait_pixel(1020,572,(253,254,254),'aero-ui-demo-light-restored',45)
@@ -359,7 +364,8 @@ try:
 
     drag(1046,400,1006,400)
     resized=wait_pixel(1020,260,(232,238,245),'aero-ui-demo-resized')
-    expect(resized,449,408,(40,123,209))
+    assert pixel(resized,449,408) in ((253,254,254),(237,241,245)),(
+        'list row has an unexpected Light Mode fill',pixel(resized,449,408))
     send_key('esc')
     wait('AERO_APP_EXIT id=3 status=0',1,30)
     demo_closed=take('aero-ui-demo-closed')

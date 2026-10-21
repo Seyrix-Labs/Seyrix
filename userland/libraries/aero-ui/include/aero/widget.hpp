@@ -9,9 +9,9 @@ class Application;
 class Container;
 class Window;
 
-enum class PointerType : uint8_t { Move, Press, Release };
-struct PointerEvent { PointerType type; int32_t x,y; uint32_t buttons,button; bool inside; };
-struct KeyEvent { uint32_t usage; bool pressed; };
+enum class PointerType : uint8_t { Move, Press, Release, Scroll };
+struct PointerEvent { PointerType type; int32_t x,y; uint32_t buttons,button; int32_t wheel; bool inside; };
+struct KeyEvent { uint32_t usage; bool pressed,shift; };
 
 class Widget {
 public:

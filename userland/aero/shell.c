@@ -361,7 +361,7 @@ static void draw_launcher(const struct aero_shell *shell,const struct aero_state
 void aero_shell_compose_tile(const struct aero_shell *shell,const struct aero_state *state,
                              int32_t x,int32_t y,uint32_t width,uint32_t height,uint32_t *pixels)
 {
-    if(!shell || !state || !pixels || width>AERO_TILE_WIDTH || height>AERO_TILE_HEIGHT) { return; }
+    if(!shell || !state || !pixels || width>AERO_COMPOSE_WIDTH_MAX || height>AERO_COMPOSE_HEIGHT_MAX) { return; }
     struct aero_canvas canvas;
     if(!aero_canvas_init(&canvas,pixels,width,height,width,x,y)) { return; }
     const struct aero_metrics *metrics=aero_metrics_for(state->ui_scale);

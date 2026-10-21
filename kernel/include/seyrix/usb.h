@@ -16,6 +16,7 @@ bool usb_configuration(const uint8_t *data, size_t size, unsigned int desired_cl
 bool usb_keyboard_configuration(const uint8_t *data, size_t size, struct usb_keyboard_interface *interface);
 bool usb_mouse_configuration(const uint8_t *, size_t, struct usb_keyboard_interface *);
 bool hid_mouse_report(const uint8_t *, size_t, int8_t *, int8_t *, uint8_t *);
+bool hid_mouse_report_ex(const uint8_t *, size_t, int8_t *, int8_t *, uint8_t *, int8_t *);
 typedef void (*hid_key_emit)(uint8_t, bool, void *);
 typedef void (*hid_emit)(char c, void *context);
 struct hid_keyboard { uint8_t previous[7]; };

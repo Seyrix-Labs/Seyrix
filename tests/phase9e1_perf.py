@@ -105,7 +105,39 @@ def take(label):
     path=out/f'{stem}-{screen_number:02d}-{label}.ppm'
     command('human-monitor-command',{'command-line':f'screendump {path.as_posix()}'})
     assert path.exists() and path.stat().st_size>64,('screenshot missing',path)
+    image=read_ppm(path)
     result['screenshots'].append(path.name)
+    return image,time.monotonic_ns()
+
+def read_ppm(path):
+    data=path.read_bytes()
+    header,pixels=data.split(b'\n255\n',1)
+    magic,dimensions=header.splitlines()[:2]
+    width,height=map(int,dimensions.split())
+    if magic!=b'P6' or len(pixels)!=width*height*3:
+        raise AssertionError(f'invalid QMP screenshot: {path}')
+    return width,height,pixels
+
+def traffic_light_close(image):
+    width,height,pixels=image
+    rows={}
+    for y in range(40,min(height,320)):
+        xs=[]
+        for x in range(120,width):
+            offset=(y*width+x)*3
+            red,green,blue=pixels[offset:offset+3]
+            if red>205 and 65<=green<=125 and 60<=blue<=120:
+                xs.append(x)
+        if xs: rows[y]=xs
+    if not rows: raise AssertionError('No visible red window close control found')
+    bottom=max(rows)
+    center_x=sum(rows[bottom])/len(rows[bottom])
+    top=bottom
+    for y in range(bottom-1,max(39,bottom-20),-1):
+        xs=rows.get(y)
+        if not xs or abs(sum(xs)/len(xs)-center_x)>12: break
+        top=y
+    return round(center_x),round((top+bottom)/2)
 
 def perf_bucket(windows,appearance,route):
     for bucket in result.get('buckets',[]):
@@ -145,7 +177,9 @@ try:
     walk_to(500,260,'three-window-hover')
     click(514,128); wait('AERO_APP_EXIT id=2 status=0',1,30); time.sleep(.3)
 
-    click(960,208); wait('AERO_APP_EXIT id=3 status=0',1,30); time.sleep(.3); take('demo-traffic-light-close')
+    after_second_close,_=take('demo-after-second-close')
+    close_x,close_y=traffic_light_close(after_second_close)
+    click(close_x,close_y); wait('AERO_APP_EXIT id=3 status=0',1,30); time.sleep(.3); take('demo-traffic-light-close')
     click(410,72); wait('AERO_APP_EXIT id=1 status=0',1,30); time.sleep(.3); take('aero-one-traffic-light-close')
     click(25,10); click(30,89)
     wait('AERO_PERF_SUMMARY_BEGIN',1,30)

@@ -17,13 +17,15 @@ public:
     uint16_t height() const { return height_; }
     uint32_t id() const { return window_id_; }
     bool isShown() const { return shown_; }
+    bool hasPixelBuffer() const { return pixels_!=nullptr; }
     void requestRedraw();
 private:
     Application *application_;
     char title_[64];
     uint32_t window_id_;
     uint16_t width_,height_;
-    bool shown_,created_,dirty_;
+    uint32_t *pixels_;
+    bool shown_,created_,dirty_,first_pixel_reported_;
     Rect dirty_rect_;
     bool createOnServer();
     bool resize(uint16_t width,uint16_t height,const void *request);

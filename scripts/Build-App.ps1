@@ -22,7 +22,7 @@ try {
     $inputs = @($startup,"$script:Root/userland/lib/syscall.S","$script:Root/userland/libc/string.c","$script:Root/userland/libc/syscalls.c","$script:Root/userland/libc/stdio.c",$sourcePath)
     if ($isCpp) { $inputs += "$script:Root/userland/libc/cpp_runtime.cpp" }
     if ($AeroUi) {
-        foreach ($librarySource in @('placement_new.cpp','theme.cpp','font.cpp','canvas.cpp','widget.cpp','container.cpp','layout.cpp','label.cpp','button.cpp','textfield.cpp','window.cpp','application.cpp')) {
+        foreach ($librarySource in @('placement_new.cpp','theme.cpp','font.cpp','canvas.cpp','widget.cpp','container.cpp','layout.cpp','label.cpp','button.cpp','textfield.cpp','scrollview.cpp','listview.cpp','window.cpp','application.cpp')) {
             $inputs += Join-Path $script:Root "userland/libraries/aero-ui/src/$librarySource"
         }
         $inputs += "$script:Root/userland/aero/render.c"

@@ -3,8 +3,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define AERO_RENDER_WIDTH_MAX 640u
-#define AERO_RENDER_HEIGHT_MAX 360u
+#define AERO_RENDER_WIDTH_MAX 768u
+#define AERO_RENDER_HEIGHT_MAX 512u
 #define AERO_RENDER_CLIP_DEPTH_MAX 16u
 #define AERO_FONT_CELL_WIDTH 16u
 #define AERO_FONT_CELL_HEIGHT 20u

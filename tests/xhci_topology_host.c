@@ -5,11 +5,13 @@
 static struct xhci_controller fixture;
 static bool mouse_fixture;
 static unsigned int mouse_calls,mouse_disconnects,raw_presses,raw_releases;
-static int8_t mouse_dx,mouse_dy;
+static int8_t mouse_dx,mouse_dy,mouse_wheel;
 static uint8_t mouse_buttons;
 bool graphics_active(void) { return false; }
 void graphics_key(uint8_t key,bool pressed,void *context) { (void)key;(void)context;if(pressed) {++raw_presses;}else {++raw_releases;} }
 void graphics_mouse(int8_t dx,int8_t dy,uint8_t buttons) { ++mouse_calls;mouse_dx=dx;mouse_dy=dy;mouse_buttons=buttons; }
+void graphics_mouse_wheel(int8_t dx,int8_t dy,uint8_t buttons,int8_t wheel)
+{ ++mouse_calls;mouse_dx=dx;mouse_dy=dy;mouse_buttons=buttons;mouse_wheel=wheel; }
 void graphics_disconnect(unsigned int kind) { if(kind==GFX_MOUSE) {++mouse_disconnects;} }
 
 static _Alignas(4096) uint8_t memory[64][4096];
@@ -194,7 +196,7 @@ void xhci_doorbell(struct xhci_controller *c, unsigned int slot, unsigned int en
 bool xhci_request_wait(struct xhci_controller *c) { c->request.done=c->request.code!=0; return c->request.code == 1 || c->request.code==13; }
 static void reset_fixture(void)
 {
-    pointer_device=0;mouse_fixture=false;mouse_calls=mouse_disconnects=raw_presses=raw_releases=0;
+    pointer_device=0;mouse_fixture=false;mouse_calls=mouse_disconnects=raw_presses=raw_releases=0;mouse_wheel=0;
     fixture = (struct xhci_controller){0}; allocated = 0; next_slot = 1; ticks = 0; disables = 0; stops = 0; emitted_keys = 0;
     root_timeout = disappear = disable_timeout = malformed_config = hub_timeout = composite_config = stop_timeout = stop_race = false; hub_tiers = 0; hub_speed = 1; full_packet = 8;
     selected_configuration = selected_protocol_interface = 0;
@@ -374,16 +376,18 @@ __declspec(dllexport) int validate_xhci_mouse(void)
     CHECK(mouse_calls==1 && mouse_dx==-128 && mouse_dy==127 && mouse_buttons==7 && !emitted_keys);
     d->report[0]=8;event.parameter=d->report_trb;xhci_report_event(&fixture,&event);CHECK(mouse_calls==1 && fixture.errors==1);
     d->report[0]=0;event.parameter=d->report_trb;event.status=(13u<<24)|6u;xhci_report_event(&fixture,&event);CHECK(mouse_calls==1 && fixture.errors==2);
-    /* Appended wheel/vendor bytes must not halt a valid boot-prefix packet. */
+    /* Wheel input is forwarded, while a further vendor byte is ignored. */
     d->report[0]=1;d->report[3]=255;event.parameter=d->report_trb;event.status=(13u<<24)|4u;
-    xhci_report_event(&fixture,&event);CHECK(mouse_calls==2 && d->active && mouse_buttons==1);
+    xhci_report_event(&fixture,&event);CHECK(mouse_calls==2 && d->active && mouse_buttons==1 && mouse_wheel==-1);
+    d->report[3]=1;event.parameter=d->report_trb;event.status=(13u<<24)|3u;xhci_report_event(&fixture,&event);
+    CHECK(mouse_calls==3 && d->active && mouse_wheel==1);
     event.parameter=d->report_trb;event.status=1u<<24;xhci_report_event(&fixture,&event);
-    CHECK(mouse_calls==3 && d->active && d->report_valid==3 && d->report_completions==5 && d->report_arms==6);
+    CHECK(mouse_calls==4 && d->active && d->report_valid==4 && d->report_completions==6 && d->report_arms==7);
     event.parameter=d->report_trb;event.status=(13u<<24)|9u;xhci_report_event(&fixture,&event);
-    CHECK(mouse_calls==3 && d->report_invalid==3 && d->active);
+    CHECK(mouse_calls==4 && d->report_invalid==3 && d->active);
     fixture.ports=2;attach(&fixture,0,2,1,1);CHECK(occupied_count()==1 && pointer_device==d);
     detach(d);CHECK(!occupied_count() && !pointer_device && mouse_disconnects==1 && allocated==48);
-    event.status=1u<<24;xhci_report_event(&fixture,&event);CHECK(mouse_calls==3);
+    event.status=1u<<24;xhci_report_event(&fixture,&event);CHECK(mouse_calls==4);
     attach(&fixture,0,1,1,1);CHECK(occupied_count()==1 && pointer_device==d && allocated==48);
     detach(d);CHECK(mouse_disconnects==2 && allocated==48);
     return 0;

@@ -11,6 +11,8 @@ static inline int64_t gfx_acquire(void) { return gfx_call(GFX_ACQUIRE,0,0); }
 static inline int64_t gfx_release(uint64_t token) { return gfx_call(GFX_RELEASE,token,0); }
 static inline int64_t gfx_create(uint64_t token,const struct gfx_surface *surface)
 { return gfx_call(GFX_CREATE,token,(uint64_t)surface); }
+static inline int64_t gfx_create_frame(uint64_t token,const struct gfx_surface *surface)
+{ return gfx_call(GFX_CREATE_FRAME,token,(uint64_t)surface); }
 static inline int64_t gfx_destroy(uint64_t token,uint64_t handle)
 { return gfx_call(GFX_DESTROY,token,handle); }
 static inline int64_t gfx_present(uint64_t token,uint64_t handle,int32_t x,int32_t y)

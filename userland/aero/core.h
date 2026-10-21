@@ -6,8 +6,10 @@
 #include "appearance.h"
 
 #define AERO_APP_COUNT 3u
-#define AERO_TILE_WIDTH 128u
-#define AERO_TILE_HEIGHT 64u
+#define AERO_TILE_WIDTH 256u
+#define AERO_TILE_HEIGHT 128u
+#define AERO_COMPOSE_WIDTH_MAX 768u
+#define AERO_COMPOSE_HEIGHT_MAX 512u
 #define AERO_DISPLAY_WIDTH_MAX 4096u
 #define AERO_DISPLAY_HEIGHT_MAX 2160u
 #define AERO_FRAME_X 4u
@@ -18,6 +20,7 @@
 #define AERO_WINDOW_WIDTH_MAX (AERO_CLIENT_WIDTH_MAX+AERO_FRAME_WIDTH)
 #define AERO_WINDOW_HEIGHT_MAX (AERO_CLIENT_HEIGHT_MAX+AERO_FRAME_HEIGHT)
 #define AERO_CLIENT_PIXELS_MAX (AERO_CLIENT_WIDTH_MAX*AERO_CLIENT_HEIGHT_MAX)
+#define AERO_FRAME_COVERAGE_WORDS ((AERO_CLIENT_PIXELS_MAX+63u)/64u)
 #define AERO_TITLE_VISIBLE_MIN 32u
 #define AERO_RESIZE_EDGE 5u
 #define AERO_CONTROL_SIZE 10u
@@ -42,10 +45,14 @@ struct aero_window {
     int32_t saved_x, saved_y;
     uint16_t saved_width, saved_height;
     uint16_t resize_width, resize_height;
+    uint16_t resize_saved_width, resize_saved_height;
     uint32_t resize_serial;
+    uint32_t frame_covered_pixels;
+    int32_t resize_saved_x, resize_saved_y;
     bool created, ready, minimized, fullscreen, resize_pending;
     char title[AERO_WINDOW_TITLE_CAPACITY];
     uint32_t pixels[AERO_CLIENT_PIXELS_MAX];
+    uint64_t frame_coverage[AERO_FRAME_COVERAGE_WORDS];
 };
 
 struct aero_state {
@@ -73,6 +80,7 @@ bool aero_create_window(struct aero_state *state,unsigned int slot,uint32_t id,u
 bool aero_set_window_title(struct aero_state *state,unsigned int slot,const char *title,uint16_t length);
 void aero_remove_window(struct aero_state *state,unsigned int slot);
 bool aero_apply_pixel_message(struct aero_state *state,unsigned int slot,const struct ipc_message *message);
+bool aero_initial_frame_complete(const struct aero_state *state,unsigned int slot);
 bool aero_focus_window(struct aero_state *state,unsigned int slot);
 int aero_next_focus(const struct aero_state *state);
 int aero_hit_test(const struct aero_state *state,int32_t x,int32_t y);

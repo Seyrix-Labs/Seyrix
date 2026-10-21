@@ -23,16 +23,22 @@
 #define AERO_MESSAGE_APPEARANCE_QUERY 0xA90Eu
 #define AERO_MESSAGE_APPEARANCE 0xA90Fu
 #define AERO_MESSAGE_TITLE 0xA910u
+#define AERO_MESSAGE_PIXEL_RUNS 0xA911u
+#define AERO_MESSAGE_RESIZE_REJECT 0xA912u
 
 #define AERO_CAP_RESIZE 0x00000001u
 #define AERO_CAP_APPEARANCE 0x00000002u
 #define AERO_CAP_TITLE 0x00000004u
-#define AERO_CAPABILITIES_SUPPORTED (AERO_CAP_RESIZE|AERO_CAP_APPEARANCE|AERO_CAP_TITLE)
+#define AERO_CAP_PIXEL_RUNS 0x00000008u
+#define AERO_CAP_RESIZE_REJECT 0x00000010u
+#define AERO_CAPABILITIES_SUPPORTED (AERO_CAP_RESIZE|AERO_CAP_APPEARANCE|AERO_CAP_TITLE|AERO_CAP_PIXEL_RUNS|AERO_CAP_RESIZE_REJECT)
 #define AERO_CLIENT_WIDTH_MAX 640u
 #define AERO_CLIENT_HEIGHT_MAX 360u
 #define AERO_RESIZE_WIDTH_MIN 96u
 #define AERO_RESIZE_HEIGHT_MIN 64u
 #define AERO_PIXEL_HEADER_SIZE 16u
+#define AERO_PIXEL_RUN_SIZE 8u
+#define AERO_PIXEL_RUNS_MAX ((IPC_PAYLOAD-AERO_PIXEL_HEADER_SIZE)/AERO_PIXEL_RUN_SIZE)
 #define AERO_TITLE_MAX 63u
 #define AERO_PIXEL_CHUNK_MAX ((IPC_PAYLOAD-AERO_PIXEL_HEADER_SIZE)/sizeof(uint32_t))
 #define AERO_KEY_ESCAPE 41u
@@ -45,6 +51,10 @@ struct aero_registered { uint16_t version, reserved; uint32_t app_id; };
 struct aero_create { uint16_t version, width, height, reserved; };
 struct aero_created { uint16_t version, reserved; uint32_t window_id; };
 struct aero_pixel_update { uint16_t version, reserved; uint32_t window_id, offset; uint16_t count, reserved2; };
+/* RLE updates contain count nonempty color runs beginning at offset. The
+ * decoded pixels are contiguous in the same row and may not cross its edge. */
+struct aero_pixel_run_update { uint16_t version, reserved; uint32_t window_id, offset; uint16_t count, reserved2; };
+struct aero_pixel_run { uint16_t length, reserved; uint32_t color; };
 struct aero_resize { uint16_t version, width, height, reserved; uint32_t window_id, serial; };
 struct aero_ready { uint16_t version, reserved; uint32_t window_id; };
 struct aero_focus { uint16_t version, focused; uint32_t window_id; };
@@ -69,6 +79,8 @@ AERO_STATIC_ASSERT(sizeof(struct aero_registered)==8, "Aero registration respons
 AERO_STATIC_ASSERT(sizeof(struct aero_create)==8, "Aero create ABI");
 AERO_STATIC_ASSERT(sizeof(struct aero_created)==8, "Aero create response ABI");
 AERO_STATIC_ASSERT(sizeof(struct aero_pixel_update)==AERO_PIXEL_HEADER_SIZE, "Aero pixel update ABI");
+AERO_STATIC_ASSERT(sizeof(struct aero_pixel_run_update)==AERO_PIXEL_HEADER_SIZE, "Aero RLE update ABI");
+AERO_STATIC_ASSERT(sizeof(struct aero_pixel_run)==AERO_PIXEL_RUN_SIZE, "Aero pixel run ABI");
 AERO_STATIC_ASSERT(sizeof(struct aero_resize)==16, "Aero resize ABI");
 AERO_STATIC_ASSERT(sizeof(struct aero_ready)==8, "Aero ready ABI");
 AERO_STATIC_ASSERT(sizeof(struct aero_focus)==8, "Aero focus ABI");

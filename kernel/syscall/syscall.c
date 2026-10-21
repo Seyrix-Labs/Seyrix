@@ -129,6 +129,21 @@ static void sys_native(struct syscall_frame *f, struct process *p) { f->rax = (u
 static void sys_file(struct syscall_frame *f, struct process *p) { f->rax = (uint64_t)file_syscall(f, p); }
 static void sys_graphics(struct syscall_frame *f, struct process *p) { f->rax=(uint64_t)graphics_syscall(f,p); }
 static void sys_ipc(struct syscall_frame *f, struct process *p) { f->rax=(uint64_t)ipc_syscall(f,p); }
+static void sys_memory(struct syscall_frame *f, struct process *p)
+{
+    if (f->rdi == SEYRIX_MEMORY_ALLOC) {
+        uint64_t address = 0;
+        if (!process_region_allocate(p, f->rsi, &address)) {
+            f->rax = (uint64_t)-(int64_t)SEYRIX_ERR_NOMEM; return;
+        }
+        f->rax = address; return;
+    }
+    if (f->rdi == SEYRIX_MEMORY_FREE) {
+        f->rax = process_region_free(p, f->rsi) ? 0 : (uint64_t)-(int64_t)SEYRIX_ERR_INVAL;
+        return;
+    }
+    f->rax = (uint64_t)-(int64_t)SEYRIX_ERR_INVAL;
+}
 static bool console_test_busy,console_test_done;
 static uint64_t console_test_waiter;
 static void console_test_worker(void *argument)
@@ -182,7 +197,7 @@ static void sys_fs(struct syscall_frame *f,struct process *p)
     f->rax=(uint64_t)(int64_t)result;
 }
 static const struct { uint32_t version; size_t count; const syscall_handler *entries; } syscall_table = {
-    SEYRIX_ABI_VERSION, 25, (const syscall_handler[]){sys_exit, sys_write_debug, sys_getpid, sys_file, sys_file, sys_file, sys_file, sys_tty, sys_tty, sys_native, sys_native, sys_native, sys_native, sys_storage_info,sys_mount,sys_console_bench,sys_power,sys_fs,sys_fs,sys_fs,sys_fs,sys_fs,sys_graphics,sys_ipc,sys_native}
+    SEYRIX_ABI_VERSION, 26, (const syscall_handler[]){sys_exit, sys_write_debug, sys_getpid, sys_file, sys_file, sys_file, sys_file, sys_tty, sys_tty, sys_native, sys_native, sys_native, sys_native, sys_storage_info,sys_mount,sys_console_bench,sys_power,sys_fs,sys_fs,sys_fs,sys_fs,sys_fs,sys_graphics,sys_ipc,sys_native,sys_memory}
 };
 void syscall_dispatch(struct syscall_frame *f)
 {

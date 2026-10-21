@@ -110,7 +110,8 @@ Point Widget::absolutePosition() const
 {
     int64_t x=x_,y=y_;
     for(const Container *parent=parent_;parent;parent=parent->parent()) {
-        Rect bounds=parent->bounds(); x+=bounds.x; y+=bounds.y;
+        Rect bounds=parent->bounds(); Point offset=parent->childOffset();
+        x+=(int64_t)bounds.x+offset.x; y+=(int64_t)bounds.y+offset.y;
     }
     if(x<INT32_MIN) { x=INT32_MIN; } if(x>INT32_MAX) { x=INT32_MAX; }
     if(y<INT32_MIN) { y=INT32_MIN; } if(y>INT32_MAX) { y=INT32_MAX; }

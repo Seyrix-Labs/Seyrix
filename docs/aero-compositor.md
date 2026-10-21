@@ -1,9 +1,9 @@
 # Aero native desktop
 
 Aero is Seyrix's only desktop environment. Chroma is permanently discontinued.
-Phase 9E adds Aero UI, a reusable freestanding C++ library for native Seyrix
-applications. It uses Phase 9D's Ring 3 shell, C++ runtime, and copied IPC
-transport. Aero remains the only desktop environment; Chroma remains
+Phase 9F expands Aero UI, the reusable freestanding C++ library for native
+Seyrix applications. It uses the Ring 3 shell, small C++ runtime, and copied
+IPC transport. Aero remains the only desktop environment; Chroma remains
 discontinued.
 
 The compositor and clients are freestanding C programs built as static ELF64
@@ -17,8 +17,9 @@ and syscall interfaces remain C.
 
 The shell starts `aerocomp` through the ordinary spawn path, which carries the
 existing graphics capability grant. The compositor queries the validated
-display format and dimensions, creates a 128×64 XRGB8888 output surface and a
-12×14 cursor-damage surface, and starts clients with `spawn_ipc`.
+display format and dimensions, creates a 128×64 XRGB8888 routine output surface,
+a 768×512 bounded initial-frame presentation surface, and a 12×14 cursor-damage
+surface, then starts clients with `spawn_ipc`.
 
 Each child receives only its moved private IPC endpoint and no graphics
 capability. Both apps check that `gfx_acquire()` returns `-ACCESS`. Apps own
@@ -34,9 +35,11 @@ restore a running client's window, close it cooperatively, reap it, and launch
 it again. Duplicate launch requests focus or restore the existing instance.
 The launcher is a shell-owned popup; apps cannot add or impersonate registry
 entries. Each window owns a bounded client pixel array. The compositor uses a
-single 32 KiB composition tile, not a framebuffer-sized buffer. The tile
-renderer supports displays up to 4096×2160 while keeping the kernel surface
-limit at 128×64 and four surface slots.
+32 KiB composition tile for routine damage rather than a framebuffer-sized
+buffer. The tile renderer supports displays up to 4096×2160. The kernel keeps
+the usual surface limit at 128×64 and adds one explicit, bounded 768×512 frame
+surface operation for the compositor's startup snapshot; all surfaces remain
+within the four-slot limit.
 
 ## Desktop shell
 
@@ -165,10 +168,11 @@ runtime library is linked. C interfaces such as `seyrix/syscall.h` retain
 `__seyrix_cpp_finish` before the existing C `exit` syscall wrapper. The small
 userspace-only runtime walks the static init/fini arrays, records at most 32
 `__cxa_atexit` destructors, and provides `new`/`delete` over a fixed 16 KiB,
-16-byte-aligned first-fit heap with coalescing. Allocation exhaustion,
-invalid frees, and pure-virtual calls fail closed in that process. There is no
-standard library, exceptions, RTTI, threads, unbounded heap growth, or kernel
-C++ initialization. The built `aero-cpp-test` exercises global construction,
+16-byte-aligned first-fit heap with coalescing. Larger bounded allocations use
+tracked, reclaimable process regions. Allocation exhaustion, invalid frees,
+and pure-virtual calls fail closed in that process. There is no standard
+library, exceptions, RTTI, threads, unbounded heap growth, or kernel C++
+initialization. The built `aero-cpp-test` exercises global construction,
 inheritance, templates, stack RAII, heap deletion, the C syscall ABI, global
 destruction, and a normal application return.
 
@@ -184,8 +188,9 @@ change the system appearance.
 Public headers are in `userland/libraries/aero-ui/include/aero/` and use the
 `Aero` namespace. Include `<aero/aero.hpp>` and build with
 `scripts/Build-App.ps1 -AeroUi`. The library provides `Application`, `Window`,
-`Widget`, `Container`, vertical/horizontal `Layout`, `Button`, `Label`,
-`TextField`, `Font`, `Theme`, and bounded software `Canvas` APIs. The demo at
+`Widget`, `Container`, vertical/horizontal `Layout`, `ScrollView`, `ListView`,
+`Button`, `Label`, `TextField`, `Font`, `Theme`, and bounded software `Canvas`
+APIs. The demo at
 `userland/apps/aero-ui-demo/main.cpp` shows the construction pattern:
 
 ```cpp
@@ -209,29 +214,41 @@ movement/resizing, and display presentation.
 
 Widgets are created with `Application::make<T>()`, which returns null and sets
 `Error::AllocationFailed` when exhausted. Containers adopt children from the
-same application. App teardown destroys parentless ownership roots first, so
-each container releases its still-live children regardless of construction
-order; inactive children are skipped if encountered again. Aero UI has a
-16 KiB application-local monotonic widget arena and a 64-object destructor
-registry. Destructed arena space is not reused before application exit.
-Drawing uses a fixed 640×360, 921,600-byte
-private XRGB pixel buffer and bounded IPC pixel chunks; resized windows reuse
-that maximum buffer. The platform C++ runtime separately retains its Phase 9D
-16 KiB heap and 32-entry static-destructor table. Applications receive no
-shared pixels, framebuffer lease, or direct device access.
+same application and `removeChild` destroys an adopted child. The app tracks up
+to 64 widgets, at most 16 children per container, and nesting no deeper than
+eight containers. Subtree destruction clears focus, hover, and pointer capture;
+destruction requested inside an event callback is deferred until dispatch
+returns. Parentless roots are destroyed first at application exit, with a
+bounded cleanup pass for remaining owned widgets. Freed blocks are reused and
+large process-region allocations are released.
+
+Window content can resize from 96×64 through 640×360. Its XRGB buffer is
+allocated for the actual dimensions with overflow-checked sizing; resize keeps
+the old buffer until the replacement is ready and frees it after the compositor
+acknowledges the new dimensions. The UI runtime uses a 16 KiB coalescing heap
+for small allocations and reclaimable page-backed process regions for larger
+ones. The kernel limits processes to 1,536 owned pages and 32 regions. No
+shared pixels, framebuffer lease, or direct device access is given to apps.
 The widget destructor registry is process-local static storage because the
 existing userspace thread stack is one page; it does not allocate from the
 kernel or another process. The demonstrated UI app's `main` stack frame is
 216 bytes with this layout.
 
-`Aero::Font::System()` supports 14/28/42 pixel sizes and Regular/Semibold;
-unsupported sizes are invalid. `Aero::Theme` follows compositor-provided
-appearance notifications, and apps cannot set system appearance. `TextField`
-edits bounded ASCII input, supports backspace/delete and left/right cursor
-movement, and substitutes unsupported printable input with `?`. Canvas clips
-are bounded to 16 nested rectangles; drawing clips before pixel writes and
-uses deterministic integer alpha blending. Text edits invalidate changed text
-and caret damage rather than repainting the whole field.
+`Layout` supports padding, spacing, minimum sizes, weighted flexible sizing,
+nested arrangement, and resize-aware relayout. `ScrollView` clips content,
+handles wheel input and a bounded vertical scrollbar; `ListView` holds up to 128
+items of 63 bytes each and renders only visible rows, with mouse/keyboard
+selection and appearance-aware focus/selection states. Both clamp offsets and
+hit-test through their viewport. `Aero::Font::System()` supports 14/28/42 pixel
+sizes and Regular/Semibold; unsupported sizes are invalid. `Aero::Theme` follows
+compositor-provided appearance notifications, and apps cannot set system
+appearance. `TextField` supports cursor placement, backspace/delete, Home/End,
+Left/Right, shift-selection, and horizontal scrolling. Editing accepts an
+ASCII subset; unsupported printable input becomes `?`, and full Unicode editing,
+shaping, and bidirectional text are not implemented. Canvas clips are bounded
+to 16 nested rectangles; drawing clips before pixel writes and uses deterministic
+integer alpha blending. Text edits invalidate changed text and caret damage
+rather than repainting the whole field.
 
 ## Window movement, resizing, and focus
 
@@ -285,7 +302,8 @@ lengths before changing state.
 | `REGISTER` / `REGISTERED` | app ↔ compositor | Establishes the private channel and app ID. The former reserved field now carries capability bits; zero remains valid for older Phase 9A clients. |
 | `CREATE` / `CREATED` | app ↔ compositor | Requests client dimensions; response supplies a compositor-assigned window ID. |
 | `PIXELS` | app → compositor | Window ID, flat pixel offset, and up to 60 XRGB8888 pixels. Each span must fit the current client buffer. |
-| `READY` | app → compositor | Marks the initial client image ready. |
+| `PIXEL_RUNS` | app → compositor | Bounded row-local run-length encoded XRGB spans; used only when smaller than raw pixels. |
+| `READY` | app → compositor | Completes initial presentation only after every client pixel has been verified as received. |
 | `FOCUS` | compositor → app | Reports whether the assigned window owns keyboard focus. |
 | `KEY` | compositor → app | Sends a keyboard usage and press state only to the focused app. |
 | `MOUSE` | compositor → app | Sends a hit-tested client-relative mouse event. |
@@ -293,6 +311,7 @@ lengths before changing state.
 | `RESIZE` / `RESIZE_ACK` | compositor ↔ app | Negotiated client resize. Each 16-byte payload carries version, dimensions, window ID, and a serial. |
 | `APPEARANCE_QUERY` / `APPEARANCE` | app ↔ compositor | Capability-gated read of the current mode and palette colors; fixed 36-byte response. |
 | `TITLE` | app → compositor | Capability-gated fixed 72-byte printable-ASCII title update. |
+| `RESIZE_REJECT` | app → compositor | Capability-gated response when the client cannot allocate the requested resized buffer. |
 
 `REGISTER` capability bit `AERO_CAP_RESIZE` (`0x00000001`) enables `RESIZE`.
 The app sends a matching `RESIZE_ACK` before sending pixels for the new
@@ -315,6 +334,29 @@ reserved data, and character range. This extension is additive to protocol v1;
 older clients keep their prior capability mask and messages unchanged. Title
 updates are accepted by the updated compositor only. No existing field was
 reinterpreted.
+
+`AERO_CAP_PIXEL_RUNS` (`0x00000008`) negotiates `PIXEL_RUNS`; decoded spans
+must stay inside one row and the current client buffer. `AERO_CAP_RESIZE_REJECT`
+(`0x00000010`) lets clients reject an unallocatable resize and retain the
+previous valid dimensions. Both are additive to protocol v1.
+
+Initial presentation uses an implicit commit barrier rather than another
+message round trip: the window remains hidden while bounded raw/run updates
+arrive. The compositor tracks exact pixel coverage, rejects duplicate `READY`
+or incomplete coverage, then composes the full client image with its rounded
+frame, shadow, controls, and current appearance into the bounded frame surface
+and submits it once. IPC and mouse input remain serviced in batches of at most
+eight messages per client and four input events per loop while the hidden image
+arrives. An interrupted or malformed client is removed without exposing its
+partial buffer. This guarantees coherent compositor presentation; it does not
+provide vertical-blank or physical scanout synchronization.
+
+Routine IPC sends use additive `IPC_SEND_BATCH`/`IPC_RECEIVE_BATCH` operations
+that atomically copy one through eight complete v1 records. The legacy
+single-message operations and 272-byte record are unchanged. Batches reduce
+syscall crossings while the compositor still yields to input after bounded
+work. Pixel run encoding further reduces payload bytes for repeated colors;
+high-entropy images can use raw spans instead.
 
 Each client may create one compositor-assigned window. The protocol carries no
 application pointers. The compositor masks the unused high byte of each XRGB

@@ -6,12 +6,11 @@
 #include <seyrix/ipc.h>
 #include <seyrix/libc.h>
 #include <seyrix/syscall.h>
+#include <seyrix/memory.h>
+#include <seyrix/trace.h>
 
 namespace Aero {
 
-static constexpr uint32_t WidgetHeapSize=16u*1024u;
-static uint8_t widget_heap[WidgetHeapSize] __attribute__((aligned(16)));
-static uint32_t widget_heap_used;
 static Application *active_application;
 Application::Allocation Application::allocations_[Application::AllocationLimit]{};
 uint8_t Application::allocation_count_;
@@ -33,15 +32,16 @@ static int32_t localY(const Widget *widget,int32_t absolute)
 Application::Application(uint16_t appId)
     : app_id_(appId),channel_(0),window_id_(0),window_(nullptr),focus_(nullptr),capture_(nullptr),
       hover_(nullptr),theme_(Theme::Light()),error_(Error::None),
-      registered_(false),connected_(false),running_(false),quit_requested_(false),focused_(false)
+      registered_(false),connected_(false),running_(false),quit_requested_(false),focused_(false),shift_left_(false),shift_right_(false),
+      event_dispatch_depth_(0)
 {
     if(active_application) { error_=Error::InvalidState; return; }
+    seyrix_trace("framework_init_begin");
     active_application=this;
-    widget_heap_used=0;
     allocation_count_=0;
-    for(uint8_t index=0;index<AllocationLimit;++index) { allocations_[index]={nullptr,nullptr,false}; }
-    for(uint32_t i=0;i<WidgetHeapSize;++i) { widget_heap[i]=0; }
+    for(uint8_t index=0;index<AllocationLimit;++index) { allocations_[index]={nullptr,nullptr,false,false}; }
     if(app_id_<AERO_APP_ONE || app_id_>AERO_APP_UI_DEMO) { error_=Error::InvalidState; }
+    seyrix_trace("framework_init");
 }
 
 Application::~Application()
@@ -54,7 +54,7 @@ Application::~Application()
     // before its parent and attached later.
     for(uint8_t index=0;index<allocation_count_;++index) {
         Allocation &entry=allocations_[index];
-        if(entry.active && entry.object && entry.destroy &&
+        if(entry.active && !entry.pending && entry.object && entry.destroy &&
            !static_cast<Widget *>(entry.object)->parent_) {
             destroyWidget(static_cast<Widget *>(entry.object));
         }
@@ -66,24 +66,24 @@ Application::~Application()
             destroyWidget(static_cast<Widget *>(entry.object));
         }
     }
-    if(active_application==this) { active_application=nullptr; widget_heap_used=0; allocation_count_=0; }
+    if(active_application==this) { active_application=nullptr; allocation_count_=0; }
 }
 
 void *Application::allocateWidget(uint32_t size,uint32_t alignment)
 {
     if(active_application!=this || !size || !alignment || alignment>16u ||
        (alignment&(alignment-1u))) { return nullptr; }
-    uint64_t aligned=((uint64_t)widget_heap_used+alignment-1u)&~((uint64_t)alignment-1u);
-    uint64_t end=aligned+size;
-    if(end>WidgetHeapSize || end<aligned) { return nullptr; }
-    widget_heap_used=(uint32_t)end;
-    return widget_heap+(uint32_t)aligned;
+    return seyrix_memory_allocate(size,alignment);
 }
 
 bool Application::trackWidget(void *object,void (*destroy)(void *))
 {
-    if(!object || !destroy || allocation_count_>=AllocationLimit) { return false; }
-    allocations_[allocation_count_++]={object,destroy,true};
+    if(!object || !destroy) { return false; }
+    for(uint8_t index=0;index<allocation_count_;++index) {
+        if(!allocations_[index].active) { allocations_[index]={object,destroy,true,false}; return true; }
+    }
+    if(allocation_count_>=AllocationLimit) { return false; }
+    allocations_[allocation_count_++]={object,destroy,true,false};
     return true;
 }
 
@@ -93,10 +93,52 @@ void Application::destroyWidget(Widget *widget)
     for(uint8_t index=allocation_count_;index>0;--index) {
         Allocation &entry=allocations_[index-1u];
         if(entry.active && entry.object==widget) {
+            if(event_dispatch_depth_) {
+                entry.pending=true;
+                clearInteractionTree(widget);
+                return;
+            }
             entry.active=false;
-            cancelInteractionTree(widget);
+            entry.pending=false;
+            clearInteractionTree(widget);
+            void *storage=entry.object;
             entry.destroy(entry.object);
+            seyrix_memory_free(storage);
             return;
+        }
+    }
+}
+
+bool Application::pendingDestruction(const Widget *widget) const
+{
+    for(const Widget *current=widget;current;current=current->parent_) {
+        for(uint8_t index=0;index<allocation_count_;++index) {
+            const Allocation &entry=allocations_[index];
+            if(entry.active && entry.pending && entry.object==current) { return true; }
+        }
+    }
+    return false;
+}
+
+void Application::clearInteractionTree(Widget *widget)
+{
+    if(!widget) { return; }
+    for(uint8_t index=0;index<widget->childCount();++index) {
+        clearInteractionTree(widget->childAt(index));
+    }
+    if(capture_==widget) { capture_=nullptr; }
+    if(hover_==widget) { hover_=nullptr; }
+    if(focus_==widget) { focus_->focused_=false; focus_=nullptr; }
+}
+
+void Application::drainPendingDestruction()
+{
+    if(event_dispatch_depth_) { return; }
+    for(uint8_t index=0;index<allocation_count_;++index) {
+        Allocation &entry=allocations_[index];
+        if(entry.active && entry.pending && entry.object) {
+            Widget *widget=static_cast<Widget *>(entry.object);
+            destroyWidget(widget);
         }
     }
 }
@@ -109,6 +151,9 @@ Window *Application::createWindow(const char *title,uint16_t width,uint16_t heig
     }
     Window *created=make<Window>(*this,title,width,height);
     if(!created) { return nullptr; }
+    if(!created->hasPixelBuffer()) {
+        destroyWidget(created); error_=Error::AllocationFailed; return nullptr;
+    }
     window_=created;
     created->attach(this,created,nullptr);
     created->setTreeWindow(created);
@@ -171,7 +216,7 @@ bool Application::connect()
     }
 
     struct aero_register registration={AERO_PROTOCOL_VERSION,app_id_,
-        AERO_CAP_RESIZE|AERO_CAP_APPEARANCE|AERO_CAP_TITLE};
+        AERO_CAP_RESIZE|AERO_CAP_APPEARANCE|AERO_CAP_TITLE|AERO_CAP_PIXEL_RUNS|AERO_CAP_RESIZE_REJECT};
     if(!send(AERO_MESSAGE_REGISTER,&registration,sizeof(registration))) { return false; }
     struct ipc_message message;
     if(!receive(message)) { return false; }
@@ -211,6 +256,7 @@ int Application::run()
         if(error_==Error::None) { error_=Error::WindowCreationFailed; }
         (void)ipc_close(channel_); channel_=0; connected_=false; return (int)error_;
     }
+    seyrix_trace("client_initial_render_complete");
     struct aero_ready ready={AERO_PROTOCOL_VERSION,0,window_id_};
     if(!send(AERO_MESSAGE_READY,&ready,sizeof(ready))) {
         (void)ipc_close(channel_); channel_=0; connected_=false; return (int)error_;
@@ -278,7 +324,8 @@ bool Application::dispatch(const struct ipc_message &message)
         struct aero_mouse mouse={}; memcpy(&mouse,message.data,sizeof(mouse));
         if(mouse.version!=AERO_PROTOCOL_VERSION || mouse.window_id!=window_id_ ||
            mouse.x < -4096 || mouse.y < -4096 || mouse.x > 4096 || mouse.y > 4096 ||
-           (mouse.type!=GFX_MOVE && mouse.type!=GFX_BUTTON)) {
+           (mouse.type!=GFX_MOVE && mouse.type!=GFX_BUTTON && mouse.type!=GFX_SCROLL) ||
+           (mouse.type==GFX_SCROLL && ((int32_t)mouse.value < -128 || (int32_t)mouse.value > 127))) {
             error_=Error::ProtocolError; return false;
         }
         dispatchPointer(mouse); return true;
@@ -312,8 +359,10 @@ bool Application::dispatch(const struct ipc_message &message)
 void Application::dispatchPointer(const struct aero_mouse &mouse)
 {
     if(mouse.type==GFX_BUTTON && mouse.code!=0u) { return; }
+    ++event_dispatch_depth_;
     PointerType type=PointerType::Move;
     if(mouse.type==GFX_BUTTON) { type=mouse.value ? PointerType::Press : PointerType::Release; }
+    else if(mouse.type==GFX_SCROLL) { type=PointerType::Scroll; }
     int32_t x=mouse.x,y=mouse.y;
     Widget *target=nullptr;
     if(type==PointerType::Release && capture_) { target=capture_; }
@@ -321,38 +370,56 @@ void Application::dispatchPointer(const struct aero_mouse &mouse)
     else { target=window_->findWidgetAt(x,y); }
 
     if(type==PointerType::Move && !capture_ && hover_ && hover_!=target) {
-        PointerEvent leave={PointerType::Move,localX(hover_,x),localY(hover_,y),mouse.buttons,0,false};
+        PointerEvent leave={PointerType::Move,localX(hover_,x),localY(hover_,y),mouse.buttons,0,0,false};
         if(hover_->isEnabled()) { (void)hover_->pointerEvent(leave); }
     }
     if(type==PointerType::Press) {
         if(target && target->isFocusable() && target->isEnabled()) { setFocus(target); }
         else { setFocus(nullptr); }
-        capture_=target;
     }
+    Widget *original=target;
+    bool handled=false;
     if(target) {
-        bool inside=target->contains(x,y);
-        PointerEvent event={type,localX(target,x),localY(target,y),mouse.buttons,
-            mouse.code,inside};
-        if(target->isEnabled()) { (void)target->pointerEvent(event); }
-        if(type==PointerType::Move && !capture_) { hover_=target; }
+        for(Widget *receiver=target;receiver;receiver=receiver->parent()) {
+            bool inside=receiver->contains(x,y);
+            PointerEvent event={type,localX(receiver,x),localY(receiver,y),mouse.buttons,
+                mouse.code,type==PointerType::Scroll ? static_cast<int32_t>(mouse.value) : 0,inside};
+            if(receiver->isEnabled()) { handled=receiver->pointerEvent(event); }
+            if(handled) { target=receiver; break; }
+        }
+        if(type==PointerType::Press) {
+            Widget *candidate=handled ? target : original;
+            capture_=pendingDestruction(candidate) ? nullptr : candidate;
+        }
+        if(type==PointerType::Move && !capture_) { hover_=pendingDestruction(target) ? nullptr : target; }
     }
     if(type==PointerType::Release) {
         capture_=nullptr;
         Widget *under=window_->findWidgetAt(x,y);
         if(hover_!=under && hover_) {
-            PointerEvent leave={PointerType::Move,localX(hover_,x),localY(hover_,y),mouse.buttons,0,false};
+            PointerEvent leave={PointerType::Move,localX(hover_,x),localY(hover_,y),mouse.buttons,0,0,false};
             if(hover_->isEnabled()) { (void)hover_->pointerEvent(leave); }
         }
         hover_=under;
     }
+    --event_dispatch_depth_;
+    drainPendingDestruction();
 }
 
 void Application::dispatchKey(const struct aero_key &key)
 {
+    if(key.usage==225u) { shift_left_=key.pressed!=0; }
+    if(key.usage==229u) { shift_right_=key.pressed!=0; }
     if(!key.pressed) { return; }
     if(key.usage==AERO_KEY_ESCAPE) { (void)quit(); return; }
     if(key.usage==AERO_KEY_TAB) { focusNext(); return; }
-    if(focus_ && focus_->isEnabled()) { (void)focus_->keyEvent({key.usage,true}); }
+    if(focus_ && focus_->isEnabled()) {
+        Widget *target=focus_;
+        ++event_dispatch_depth_;
+        (void)target->keyEvent({key.usage,true,shift_left_||shift_right_});
+        --event_dispatch_depth_;
+        drainPendingDestruction();
+    }
 }
 
 void Application::setFocus(Widget *widget)
@@ -381,7 +448,7 @@ void Application::cancelInteraction(Widget *widget)
 {
     if(!widget) { return; }
     if(capture_==widget) {
-        PointerEvent release={PointerType::Release,-1,-1,0,0,false};
+        PointerEvent release={PointerType::Release,-1,-1,0,0,0,false};
         if(widget->isEnabled()) { (void)widget->pointerEvent(release); }
         capture_=nullptr;
     }

@@ -7,6 +7,8 @@
 #include "font.hpp"
 #include "label.hpp"
 #include "layout.hpp"
+#include "listview.hpp"
+#include "scrollview.hpp"
 #include "textfield.hpp"
 #include "theme.hpp"
 #include "types.hpp"

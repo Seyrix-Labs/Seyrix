@@ -39,6 +39,8 @@ it. A child may explicitly move its inherited side to its own child later.
 | `spawn_ipc(path, argc, argv, handle)` | child PID; moves exactly one handle atomically |
 | `ipc_send(handle, const struct ipc_message *, flags)` | 0; one copied message enqueued |
 | `ipc_receive(handle, struct ipc_message *, flags)` | 0; one complete message copied and consumed |
+| `ipc_send_batch(handle, messages, count, flags)` | count; atomically enqueue 1–8 complete messages |
+| `ipc_receive_batch(handle, messages, capacity, flags)` | 1–8; consume available messages, up to capacity |
 | `ipc_close(handle)` | 0; side revoked and waiters woken |
 | `ipc_get_stats(struct ipc_stats *)` | 0; bounded global resource/traffic counters |
 
@@ -63,6 +65,15 @@ zero, and `length` may be 0 through 256. Type and payload are opaque to the kern
 Unused payload bytes are returned as zero. Always supply a full message record,
 even for a zero-length payload. No user pointers are passed as transport-owned
 storage. Pointer-valued application payloads confer no mapping or access rights.
+
+Batch operations are additive syscall 23 operations 6 and 7. Send copies and
+validates the complete bounded source array before queue mutation; it enqueues
+all records together when enough slots are available, otherwise it blocks or
+returns `-AGAIN` without enqueuing a prefix. Receive copies up to the requested
+capacity and consumes records only after all selected records copy successfully;
+an invalid later destination can leave earlier destination bytes written, but
+the queued messages remain available. The operations do not change the legacy
+single-message calls or record ABI. `IPC_NONBLOCK` applies to the whole batch.
 
 Limits: 16 global connected pairs, eight owned handles per process, eight queued
 messages per direction, eight blocked sender/receiver slots per side. Pool memory

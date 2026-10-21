@@ -20,6 +20,9 @@ static struct ipc_pair handles;
 static struct ipc_message message={.version=IPC_VERSION,.type=42,.length=IPC_PAYLOAD};
 static int64_t op(struct process *owner,uint64_t operation,uint64_t token,uint64_t ptr,uint64_t flags)
 { struct syscall_frame f={.rdi=operation,.rsi=token,.rdx=ptr,.r10=flags}; return ipc_syscall(&f,owner); }
+static int64_t batch_op(struct process *owner,uint64_t operation,uint64_t token,uint64_t ptr,
+                        uint64_t flags,uint64_t count)
+{ struct syscall_frame f={.rdi=operation,.rsi=token,.rdx=ptr,.r10=flags,.r8=count}; return ipc_syscall(&f,owner); }
 irq_state arch_irq_save(void) { return irq_depth++; }
 void arch_irq_restore(irq_state f) { irq_depth=(unsigned int)f; }
 uint64_t thread_current_id(void) { return current; }
@@ -51,6 +54,8 @@ void arch_syscall_block(void)
     if(action==9) { /* Reuse the same pool slot before the old operation resumes. */
         ipc_cleanup(&p);ipc_cleanup(&child);(void)op(&stranger,IPC_PAIR,0,0x400000,0);
     }
+    if(action==10) { (void)batch_op(&p,IPC_SEND_BATCH,handles.side[0],0x400100,IPC_NONBLOCK,2); }
+    if(action==11) { (void)batch_op(&child,IPC_RECEIVE_BATCH,handles.side[1],0x400500,IPC_NONBLOCK,IPC_DEPTH); }
 }
 #define CHECK(x) do { if(!(x)) { return __LINE__; } } while(0)
 static int setup(void)
@@ -124,6 +129,58 @@ __declspec(dllexport) int ipc_queue_test(void)
     CHECK(op(&child,IPC_RECEIVE,handles.side[1],0x400500,0)==0);
     CHECK(op(&child,IPC_RECEIVE,handles.side[1],0x400500,0)==-SEYRIX_ERR_PIPE);
     ipc_cleanup(&child);return 0;
+}
+__declspec(dllexport) int ipc_batch_test(void)
+{
+    static struct ipc_message messages[IPC_DEPTH],received[IPC_DEPTH];
+    CHECK(setup()==0);
+    for(unsigned int i=0;i<IPC_DEPTH;++i) {
+        messages[i]=(struct ipc_message){.version=IPC_VERSION,.type=100u+i,.length=1,.data={(uint8_t)i}};
+    }
+    CHECK(usercopy_to(0x400100,messages,sizeof(messages)));
+    CHECK(batch_op(&p,IPC_SEND_BATCH,handles.side[0],0x400100,0,0)==-SEYRIX_ERR_INVAL);
+    CHECK(batch_op(&p,IPC_SEND_BATCH,handles.side[0],0x400100,0,IPC_DEPTH+1u)==-SEYRIX_ERR_INVAL);
+    CHECK(batch_op(&p,IPC_SEND_BATCH,handles.side[0],UINT64_MAX,0,2)==-SEYRIX_ERR_FAULT);
+    messages[1].length=IPC_PAYLOAD+1u; CHECK(usercopy_to(0x400100,messages,3u*sizeof(messages[0])));
+    CHECK(batch_op(&p,IPC_SEND_BATCH,handles.side[0],0x400100,0,3)==-SEYRIX_ERR_INVAL);
+    struct ipc_stats stats; ipc_snapshot(&stats); CHECK(!stats.messages);
+    messages[1].length=1; CHECK(usercopy_to(0x400100,messages,IPC_DEPTH*sizeof(messages[0])));
+    CHECK(batch_op(&p,IPC_SEND_BATCH,handles.side[0],0x400100,0,3)==3);
+    CHECK(batch_op(&child,IPC_RECEIVE_BATCH,handles.side[1],UINT64_MAX,IPC_NONBLOCK,3)==-SEYRIX_ERR_FAULT);
+    CHECK(batch_op(&child,IPC_RECEIVE_BATCH,handles.side[1],0x401d00,IPC_NONBLOCK,3)==-SEYRIX_ERR_FAULT);
+    ipc_snapshot(&stats); CHECK(stats.messages==3);
+    CHECK(batch_op(&child,IPC_RECEIVE_BATCH,handles.side[1],0x400500,IPC_NONBLOCK,IPC_DEPTH)==3);
+    CHECK(usercopy_from(received,0x400500,3u*sizeof(received[0])));
+    for(unsigned int i=0;i<3;++i) {
+        CHECK(received[i].type==100u+i && received[i].length==1 && received[i].data[0]==i);
+        for(unsigned int byte=1;byte<IPC_PAYLOAD;++byte) { CHECK(received[i].data[byte]==0); }
+    }
+    for(unsigned int i=0;i<5;++i) {
+        message.type=i; CHECK(usercopy_to(0x400100,&message,sizeof(message)));
+        CHECK(op(&p,IPC_SEND,handles.side[0],0x400100,IPC_NONBLOCK)==0);
+    }
+    CHECK(batch_op(&p,IPC_SEND_BATCH,handles.side[0],0x400100,IPC_NONBLOCK,4)==-SEYRIX_ERR_AGAIN);
+    CHECK(batch_op(&child,IPC_RECEIVE_BATCH,handles.side[1],0x400500,IPC_NONBLOCK,3)==3);
+    CHECK(batch_op(&child,IPC_RECEIVE_BATCH,handles.side[1],0x400500,IPC_NONBLOCK,IPC_DEPTH)==2);
+    CHECK(batch_op(&child,IPC_RECEIVE_BATCH,handles.side[1],0x400500,IPC_NONBLOCK,1)==-SEYRIX_ERR_AGAIN);
+    CHECK(setup()==0); blocks=0;
+    messages[0]=(struct ipc_message){.version=IPC_VERSION,.type=200,.length=1,.data={1}};
+    messages[1]=(struct ipc_message){.version=IPC_VERSION,.type=201,.length=1,.data={2}};
+    CHECK(usercopy_to(0x400100,messages,2u*sizeof(messages[0])));
+    action=10;
+    CHECK(batch_op(&child,IPC_RECEIVE_BATCH,handles.side[1],0x400500,0,2)==2);
+    CHECK(blocks==1);
+    CHECK(setup()==0);
+    for(unsigned int i=0;i<5;++i) {
+        CHECK(usercopy_to(0x400100,&message,sizeof(message)));
+        CHECK(op(&p,IPC_SEND,handles.side[0],0x400100,IPC_NONBLOCK)==0);
+    }
+    blocks=0; action=11;
+    CHECK(batch_op(&p,IPC_SEND_BATCH,handles.side[0],0x400100,0,4)==4);
+    CHECK(blocks==1);
+    action=0; ipc_cleanup(&p); ipc_cleanup(&child); ipc_snapshot(&stats);
+    CHECK(!stats.endpoints && !stats.handles && !stats.messages && !stats.waiters);
+    return 0;
 }
 __declspec(dllexport) int ipc_block_test(void)
 {

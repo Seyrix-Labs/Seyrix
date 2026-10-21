@@ -12,6 +12,13 @@ static inline int64_t ipc_send(uint64_t handle,const struct ipc_message *message
 { return seyrix_syscall6(SEYRIX_SYS_IPC,IPC_SEND,handle,(uint64_t)message,flags,0,0); }
 static inline int64_t ipc_receive(uint64_t handle,struct ipc_message *message,unsigned int flags)
 { return seyrix_syscall6(SEYRIX_SYS_IPC,IPC_RECEIVE,handle,(uint64_t)message,flags,0,0); }
+/* Bounded all-or-nothing queue batches; legacy single-message calls are unchanged. */
+static inline int64_t ipc_send_batch(uint64_t handle,const struct ipc_message *messages,
+                                     unsigned int count,unsigned int flags)
+{ return seyrix_syscall6(SEYRIX_SYS_IPC,IPC_SEND_BATCH,handle,(uint64_t)messages,flags,count,0); }
+static inline int64_t ipc_receive_batch(uint64_t handle,struct ipc_message *messages,
+                                        unsigned int capacity,unsigned int flags)
+{ return seyrix_syscall6(SEYRIX_SYS_IPC,IPC_RECEIVE_BATCH,handle,(uint64_t)messages,flags,capacity,0); }
 static inline int64_t ipc_get_stats(struct ipc_stats *stats)
 { return seyrix_syscall6(SEYRIX_SYS_IPC,IPC_STATS,0,(uint64_t)stats,0,0,0); }
 /* Move this owned side only on successful spawn. Ordinary spawn inherits none. */

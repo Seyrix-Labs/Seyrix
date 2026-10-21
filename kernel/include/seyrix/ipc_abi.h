@@ -8,6 +8,8 @@
 #define IPC_SEND 3u
 #define IPC_RECEIVE 4u
 #define IPC_STATS 5u
+#define IPC_SEND_BATCH 6u
+#define IPC_RECEIVE_BATCH 7u
 #define IPC_NONBLOCK 1u
 #define IPC_VERSION 1u
 #define IPC_ENDPOINTS 16u

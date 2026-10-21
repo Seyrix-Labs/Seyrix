@@ -24,9 +24,10 @@ bool thread_wake_event(uint64_t id) { (void)id; return true; }
 bool thread_wake(uint64_t id) { (void)id; return true; }
 static void host_block_action(void);
 void arch_syscall_block(void) { host_block_action(); }
-static uint8_t ram[65536];
+static uint8_t ram[2u*1024u*1024u];
 static bool mode,available=true,fail_copy;
 static unsigned int presentations,restores;
+static unsigned int presented_width,presented_height;
 static uint32_t first;
 static int32_t dest_x,dest_y;
 void log_hex(const char *label,uint64_t value) { (void)label; (void)value; }
@@ -46,7 +47,7 @@ bool framebuffer_graphics_info(struct gfx_display *d)
 { *d=(struct gfx_display){1024,768,GFX_XRGB8888,GFX_WIDTH_MAX,GFX_HEIGHT_MAX,0}; return available; }
 void framebuffer_graphics_mode(bool enabled) { mode=enabled; restores+=!enabled; }
 void framebuffer_graphics_present(const uint32_t *p,unsigned int w,unsigned int h,int32_t x,int32_t y)
-{ (void)w;(void)h; ++presentations; first=p[0];dest_x=x;dest_y=y; }
+{ ++presentations;presented_width=w;presented_height=h;first=p[0];dest_x=x;dest_y=y; }
 static struct process p={.pid=11,.stdio=true,.capabilities=PROCESS_CAP_GRAPHICS},other={.pid=12,.stdio=true,.capabilities=PROCESS_CAP_GRAPHICS},third={.pid=13,.stdio=true},fourth={.pid=14,.stdio=true};
 static int64_t call(struct process *process,uint64_t op,uint64_t token,uint64_t argument)
 { struct syscall_frame f={.rdi=op,.rsi=token,.rdx=argument};return graphics_syscall(&f,process); }
@@ -208,8 +209,10 @@ char keyboard_translate(char c,bool shift,bool caps) { (void)shift;(void)caps;re
 char keyboard_navigation(unsigned int usage,bool shift) { (void)usage;(void)shift;return 0; }
 __declspec(dllexport) int graphics_hid_test(void)
 {
-    int8_t x=0,y=0;uint8_t buttons=0;uint8_t report[8]={7,128,127};
+    int8_t x=0,y=0,wheel=0;uint8_t buttons=0;uint8_t report[8]={7,128,127,0xfe};
     CHECK(hid_mouse_report(report,3,&x,&y,&buttons) && x==-128 && y==127 && buttons==7);
+    CHECK(hid_mouse_report_ex(report,4,&x,&y,&buttons,&wheel) && x==-128 && y==127 && buttons==7 && wheel==-2);
+    CHECK(hid_mouse_report_ex(report,3,&x,&y,&buttons,&wheel) && wheel==0);
     for(unsigned int size=0;size<9;++size) { CHECK(hid_mouse_report(report,size,&x,&y,&buttons)==(size>=3)); }
     report[0]=8;CHECK(!hid_mouse_report(report,3,&x,&y,&buttons));CHECK(!hid_mouse_report(0,3,&x,&y,&buttons));
     struct hid_keyboard k={{0}};uint8_t r[8]={2,0,20,20};
@@ -274,6 +277,26 @@ __declspec(dllexport) int graphics_latency_test(void)
     CHECK(call(&p,GFX_CURSOR_DONE,(uint64_t)next,0)==0);
     CHECK(call(&p,GFX_LATENCY_DIAGNOSTICS,(uint64_t)next,0x400300)==0);
     CHECK(usercopy_from(&latency,0x400300,sizeof(latency)) && latency.stages[GFX_STAGE_CURSOR].count==1);
+    CHECK(call(&p,GFX_RELEASE,(uint64_t)next,0)==0);
+    next=call(&p,GFX_ACQUIRE,0,0);CHECK(next>0);
+    struct gfx_surface frame={0x400100,300,129,1200,GFX_XRGB8888};
+    PUT(0x400000,frame);
+    CHECK(call(&p,GFX_CREATE,(uint64_t)next,0x400000)==-SEYRIX_ERR_INVAL);
+    for(unsigned int i=0;i<frame.width*frame.height;++i) {
+        uint32_t value=i==0 ? 0x654321u : 0x123456u;
+        for(unsigned int byte=0;byte<4;++byte) { ram[0x100u+i*4u+byte]=(uint8_t)(value>>(byte*8u)); }
+    }
+    int64_t frame_handle=call(&p,GFX_CREATE_FRAME,(uint64_t)next,0x400000);
+    CHECK(frame_handle>0);
+    struct gfx_present frame_present={(uint64_t)frame_handle,7,9};PUT(0x400040,frame_present);
+    unsigned int before_frame_presentations=presentations;
+    CHECK(call(&p,GFX_PRESENT,(uint64_t)next,0x400040)==0 && presentations==before_frame_presentations+1);
+    CHECK(presented_width==300 && presented_height==129 && first==0x654321u && dest_x==7 && dest_y==9);
+    CHECK(call(&p,GFX_DESTROY,(uint64_t)next,(uint64_t)frame_handle)==0);
+    frame.width=GFX_FRAME_WIDTH_MAX+1u;frame.height=1;frame.stride=frame.width*4u;PUT(0x400000,frame);
+    CHECK(call(&p,GFX_CREATE_FRAME,(uint64_t)next,0x400000)==-SEYRIX_ERR_INVAL);
+    frame.width=1;frame.height=GFX_FRAME_HEIGHT_MAX+1u;frame.stride=4;PUT(0x400000,frame);
+    CHECK(call(&p,GFX_CREATE_FRAME,(uint64_t)next,0x400000)==-SEYRIX_ERR_INVAL);
     CHECK(call(&p,GFX_RELEASE,(uint64_t)next,0)==0);
     return 0;
 }

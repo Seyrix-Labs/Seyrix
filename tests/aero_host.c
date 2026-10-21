@@ -41,8 +41,10 @@ static int setup_windows(void)
 {
     if(!aero_state_init(&state,1024,768)) { return __LINE__; }
     if(!aero_create_window(&state,0,1,320,180)) { return __LINE__; }
+    state.windows[0].ready=true;
     if(!aero_focus_window(&state,0)) { return __LINE__; }
     if(!aero_create_window(&state,1,2,320,180)) { return __LINE__; }
+    state.windows[1].ready=true;
     if(!aero_focus_window(&state,1)) { return __LINE__; }
     if(state.stacking[AERO_APP_COUNT-1]!=1 || state.focused!=1 || aero_hit_test(&state,230,140)!=1) { return __LINE__; }
     if(!aero_focus_window(&state,0) || aero_hit_test(&state,230,140)!=0) { return __LINE__; }
@@ -136,7 +138,7 @@ int aero_host_damage_composition_run(void)
     uint32_t total=(uint32_t)window->pixel_width*window->pixel_height;
     for(uint32_t i=0;i<total;++i) { window->pixels[i]=0x00123456u; }
     state.pointer_visible=true; state.pointer_x=50; state.pointer_y=68;
-    uint32_t full[AERO_TILE_WIDTH*AERO_TILE_HEIGHT];
+    static uint32_t full[AERO_COMPOSE_WIDTH_MAX*AERO_COMPOSE_HEIGHT_MAX];
     uint32_t exact[12u*14u];
     uint32_t x=49,y=64;
     aero_compose_base_tile(&state,0,64,AERO_TILE_WIDTH,AERO_TILE_HEIGHT,full);
@@ -151,6 +153,13 @@ int aero_host_damage_composition_run(void)
     for(uint32_t row=0;row<14;++row) {
         for(uint32_t column=0;column<12;++column) {
             CHECK(exact[row*12u+column]==full[row*AERO_TILE_WIDTH+(x+column)]);
+        }
+    }
+    aero_compose_base_tile(&state,0,0,AERO_COMPOSE_WIDTH_MAX,AERO_COMPOSE_HEIGHT_MAX,full);
+    aero_compose_base_tile(&state,(int32_t)x,(int32_t)y,12,14,exact);
+    for(uint32_t row=0;row<14;++row) {
+        for(uint32_t column=0;column<12;++column) {
+            CHECK(exact[row*12u+column]==full[(y+row)*AERO_COMPOSE_WIDTH_MAX+x+column]);
         }
     }
     return 0;
@@ -188,6 +197,102 @@ int aero_host_update_run(void)
     uint32_t trailing[2]={primary,primary};
     pixel_message(&bad,1,320*180-1,2,trailing);
     CHECK(!aero_apply_pixel_message(&state,0,&bad));
+    return 0;
+}
+
+#if defined(_WIN32)
+__declspec(dllexport)
+#endif
+int aero_host_initial_visibility_and_rle_run(void)
+{
+    CHECK(aero_state_init(&state,1024,768));
+    CHECK(aero_create_window(&state,0,1,320,180));
+    struct aero_window *window=&state.windows[0];
+    CHECK(!aero_initial_frame_complete(&state,0));
+    uint32_t offset=4u*320u+5u;
+    struct aero_pixel_run_update header={AERO_PROTOCOL_VERSION,0,window->id,offset,2,0};
+    struct aero_pixel_run runs[2]={{2,0,0x00112233u},{3,0,0x00445566u}};
+    struct ipc_message message={.version=IPC_VERSION,.type=AERO_MESSAGE_PIXEL_RUNS,
+        .length=AERO_PIXEL_HEADER_SIZE+2u*sizeof(runs[0])};
+    bytes_copy(message.data,&header,sizeof(header));
+    bytes_copy(message.data+AERO_PIXEL_HEADER_SIZE,runs,sizeof(runs));
+    CHECK(aero_apply_pixel_message(&state,0,&message));
+    CHECK(window->pixels[offset]==0x00112233u && window->pixels[offset+1u]==0x00112233u);
+    CHECK(window->pixels[offset+2u]==0x00445566u && window->pixels[offset+4u]==0x00445566u);
+    CHECK(window->frame_covered_pixels==5u && !aero_initial_frame_complete(&state,0));
+    struct ipc_message incomplete=message;
+    incomplete.data[AERO_PIXEL_HEADER_SIZE+sizeof(runs[0])+2u]=1;
+    CHECK(!aero_apply_pixel_message(&state,0,&incomplete));
+    CHECK(window->frame_covered_pixels==5u);
+
+    struct aero_metrics metrics=*aero_metrics_for(state.ui_scale);
+    int32_t sample_x=window->x+(int32_t)metrics.window_frame_x+20;
+    int32_t sample_y=window->y+(int32_t)metrics.window_title_height+20;
+    int32_t tile_x=(sample_x/(int32_t)AERO_TILE_WIDTH)*(int32_t)AERO_TILE_WIDTH;
+    int32_t tile_y=(sample_y/(int32_t)AERO_TILE_HEIGHT)*(int32_t)AERO_TILE_HEIGHT;
+    aero_compose_base_tile(&state,tile_x,tile_y,AERO_TILE_WIDTH,AERO_TILE_HEIGHT,tile);
+    CHECK(tile[(uint32_t)(sample_y-tile_y)*AERO_TILE_WIDTH+(uint32_t)(sample_x-tile_x)]==
+          (aero_palette_for(state.appearance)->desktop&0x00ffffffu));
+    uint32_t sample_offset=20u*window->pixel_width+20u;
+    window->pixels[sample_offset]=0x0000aa55u;
+    window->ready=true;
+    aero_compose_base_tile(&state,tile_x,tile_y,AERO_TILE_WIDTH,AERO_TILE_HEIGHT,tile);
+    CHECK(tile[(uint32_t)(sample_y-tile_y)*AERO_TILE_WIDTH+(uint32_t)(sample_x-tile_x)]==0x0000aa55u);
+
+    struct ipc_message bad=message;
+    bad.data[AERO_PIXEL_HEADER_SIZE+2u]=1;
+    CHECK(!aero_apply_pixel_message(&state,0,&bad));
+    bad=message; bad.length++;
+    CHECK(!aero_apply_pixel_message(&state,0,&bad));
+    header.offset=320u-1u; header.count=1;
+    runs[0]=(struct aero_pixel_run){2,0,0x00ffffffu};
+    message.length=AERO_PIXEL_HEADER_SIZE+sizeof(runs[0]);
+    bytes_copy(message.data,&header,sizeof(header));
+    bytes_copy(message.data+AERO_PIXEL_HEADER_SIZE,runs,sizeof(runs[0]));
+    CHECK(!aero_apply_pixel_message(&state,0,&message));
+    header.offset=UINT32_MAX; bytes_copy(message.data,&header,sizeof(header));
+    CHECK(!aero_apply_pixel_message(&state,0,&message));
+    header.offset=0; header.count=AERO_PIXEL_RUNS_MAX+1u; bytes_copy(message.data,&header,sizeof(header));
+    CHECK(!aero_apply_pixel_message(&state,0,&message));
+    return 0;
+}
+
+#if defined(_WIN32)
+__declspec(dllexport)
+#endif
+int aero_host_initial_frame_coverage_run(void)
+{
+    CHECK(aero_state_init(&state,512,384));
+    CHECK(aero_create_window(&state,0,1,8,2));
+    uint32_t colors[8]={1,2,3,4,5,6,7,8};
+    struct ipc_message raw;
+    pixel_message(&raw,1,0,8,colors);
+    CHECK(aero_apply_pixel_message(&state,0,&raw));
+    CHECK(state.windows[0].frame_covered_pixels==8u && !aero_initial_frame_complete(&state,0));
+    CHECK(aero_apply_pixel_message(&state,0,&raw));
+    CHECK(state.windows[0].frame_covered_pixels==8u && !aero_initial_frame_complete(&state,0));
+    pixel_message(&raw,1,8,8,colors);
+    CHECK(aero_apply_pixel_message(&state,0,&raw));
+    CHECK(aero_initial_frame_complete(&state,0));
+
+    CHECK(aero_create_window(&state,1,2,8,2));
+    struct aero_pixel_run_update header={AERO_PROTOCOL_VERSION,0,2,0,2,0};
+    struct aero_pixel_run runs[2]={{4,0,0x00112233u},{4,0,0x00445566u}};
+    struct ipc_message encoded={.version=IPC_VERSION,.type=AERO_MESSAGE_PIXEL_RUNS,
+        .length=AERO_PIXEL_HEADER_SIZE+2u*sizeof(runs[0])};
+    bytes_copy(encoded.data,&header,sizeof(header));
+    bytes_copy(encoded.data+AERO_PIXEL_HEADER_SIZE,runs,sizeof(runs));
+    CHECK(aero_apply_pixel_message(&state,1,&encoded));
+    CHECK(state.windows[1].frame_covered_pixels==8u && !aero_initial_frame_complete(&state,1));
+    CHECK(aero_apply_pixel_message(&state,1,&encoded));
+    CHECK(state.windows[1].frame_covered_pixels==8u && !aero_initial_frame_complete(&state,1));
+    header.offset=8; header.count=1;
+    runs[0]=(struct aero_pixel_run){8,0,0x00778899u};
+    encoded.length=AERO_PIXEL_HEADER_SIZE+sizeof(runs[0]);
+    bytes_copy(encoded.data,&header,sizeof(header));
+    bytes_copy(encoded.data+AERO_PIXEL_HEADER_SIZE,runs,sizeof(runs[0]));
+    CHECK(aero_apply_pixel_message(&state,1,&encoded));
+    CHECK(aero_initial_frame_complete(&state,1));
     return 0;
 }
 
@@ -365,6 +470,14 @@ int aero_host_resize_protocol_run(void)
     message.reserved=0; CHECK(aero_apply_resize_ack(&state,0,&message));
     CHECK(state.windows[0].pixel_width==400 && state.windows[0].pixel_height==200 && !state.windows[0].resize_pending);
     CHECK(!aero_begin_resize_request(&state,0,2,&request));
+    CHECK(aero_state_init(&state,1024,768));
+    CHECK(aero_create_window(&state,0,1,320,180));
+    int32_t saved_x=state.windows[0].x,saved_y=state.windows[0].y;
+    state.windows[0].width=400; state.windows[0].height=200;
+    CHECK(aero_begin_resize_request(&state,0,3,&request));
+    CHECK(aero_cancel_resize_request(&state,0,3));
+    CHECK(state.windows[0].width==320 && state.windows[0].height==180 &&
+          state.windows[0].x==saved_x && state.windows[0].y==saved_y);
     return 0;
 }
 

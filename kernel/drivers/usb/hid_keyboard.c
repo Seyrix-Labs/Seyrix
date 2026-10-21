@@ -43,8 +43,10 @@ bool hid_keyboard_events(struct hid_keyboard *k, const uint8_t *r, size_t size, 
 bool hid_keyboard_report(struct hid_keyboard *k,const uint8_t *r,size_t n,hid_emit emit,void *context)
 { return hid_keyboard_events(k,r,n,emit,0,context); }
 bool hid_mouse_report(const uint8_t *r,size_t n,int8_t *dx,int8_t *dy,uint8_t *buttons)
+{ int8_t wheel; return hid_mouse_report_ex(r,n,dx,dy,buttons,&wheel); }
+bool hid_mouse_report_ex(const uint8_t *r,size_t n,int8_t *dx,int8_t *dy,uint8_t *buttons,int8_t *wheel)
 {
     /* HID boot mouse defines a three-byte prefix; appended data is allowed. */
-    if (!r || n<3 || !dx || !dy || !buttons || (r[0]&0xf8)) { return false; }
-    *dx=(int8_t)r[1]; *dy=(int8_t)r[2]; *buttons=r[0]; return true;
+    if (!r || n<3 || !dx || !dy || !buttons || !wheel || (r[0]&0xf8)) { return false; }
+    *dx=(int8_t)r[1]; *dy=(int8_t)r[2]; *buttons=r[0]; *wheel=n>=4 ? (int8_t)r[3] : 0; return true;
 }

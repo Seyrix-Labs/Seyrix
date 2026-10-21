@@ -21,12 +21,31 @@ bool Container::addChild(Widget *child)
     if(!child || !application_ || child_count_>=ChildLimit || child==this ||
        child->application_!=application_ || child->parent_) { return false; }
     unsigned int depth=0;
-    for(const Container *parent=this;parent;parent=parent->parent()) { ++depth; }
+    for(const Container *parent=this;parent;parent=parent->parent()) {
+        if(static_cast<const Widget *>(parent)==child) { return false; }
+        ++depth;
+    }
     if(depth>=8u) { return false; }
     children_[child_count_++]=child;
     child->attach(application_,window_,this);
     child->setTreeWindow(window_);
     childChanged();
+    return true;
+}
+
+bool Container::removeChild(Widget *child)
+{
+    if(!child || !application_) { return false; }
+    uint8_t found=child_count_;
+    for(uint8_t index=0;index<child_count_;++index) {
+        if(children_[index]==child) { found=index; break; }
+    }
+    if(found==child_count_) { return false; }
+    for(uint8_t index=found;index+1u<child_count_;++index) { children_[index]=children_[index+1u]; }
+    children_[--child_count_]=nullptr;
+    child->attach(application_,window_,nullptr);
+    childChanged();
+    application_->destroyWidget(child);
     return true;
 }
 
@@ -43,11 +62,12 @@ void Container::paint(Canvas &canvas,int32_t absoluteX,int32_t absoluteY)
 {
     Rect own={absoluteX,absoluteY,bounds().width,bounds().height};
     if(!canvas.pushClip(own)) { return; }
+    Point offset=childOffset();
     for(uint8_t index=0;index<child_count_;++index) {
         Widget *child=children_[index];
         if(!child || !child->isVisible()) { continue; }
         Rect childBounds=child->bounds();
-        child->paintTree(canvas,absoluteX+childBounds.x,absoluteY+childBounds.y);
+        child->paintTree(canvas,absoluteX+offset.x+childBounds.x,absoluteY+offset.y+childBounds.y);
     }
     canvas.popClip();
 }

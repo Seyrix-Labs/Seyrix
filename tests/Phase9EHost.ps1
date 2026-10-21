@@ -11,7 +11,7 @@ foreach($source in @('userland/libc/string.c','userland/aero/render.c')) {
     $object=Join-Path $directory "$index.obj";++$index
     Invoke-Tool $tools.Clang ($cFlags+@('-c',"$script:Root/$source",'-o',$object));$objects+=$object
 }
-foreach($source in @('placement_new.cpp','theme.cpp','font.cpp','canvas.cpp','widget.cpp','container.cpp','layout.cpp','label.cpp','button.cpp','textfield.cpp','window.cpp','application.cpp')) {
+foreach($source in @('placement_new.cpp','theme.cpp','font.cpp','canvas.cpp','widget.cpp','container.cpp','layout.cpp','label.cpp','button.cpp','textfield.cpp','scrollview.cpp','listview.cpp','window.cpp','application.cpp')) {
     $object=Join-Path $directory "$index.obj";++$index
     Invoke-Tool $tools.Clang ($cppFlags+@('-c',"$script:Root/userland/libraries/aero-ui/src/$source",'-o',$object));$objects+=$object
 }

@@ -44,7 +44,7 @@ bool process_region_map(struct process *p, uint64_t address, uint64_t length, bo
             goto done;
         }
     }
-    p->region[p->regions++] = (struct user_region){address, length, writable}; ok = true;
+    p->region[p->regions++] = (struct user_region){address, length, writable, false}; ok = true;
 done:
     arch_irq_restore(flags); return ok;
 }
@@ -72,6 +72,47 @@ bool process_region_unmap(struct process *p, uint64_t address, uint64_t length)
     }
     p->region[region] = p->region[--p->regions];
     p->region[p->regions] = (struct user_region){0}; ok = true;
+done:
+    arch_irq_restore(flags); return ok;
+}
+bool process_region_allocate(struct process *p, uint64_t length, uint64_t *address)
+{
+    if (!address || !length || length > UINT64_MAX - (PAGE_SIZE - 1)) { return false; }
+    uint64_t rounded = (length + PAGE_SIZE - 1) & ~(uint64_t)(PAGE_SIZE - 1);
+    if (rounded > PROCESS_MAPS * (uint64_t)PAGE_SIZE) { return false; }
+    irq_state flags = arch_irq_save(); bool ok = false;
+    if (!mutable(p) || p->regions == PROCESS_REGIONS || rounded / PAGE_SIZE > PROCESS_MAPS - p->mappings) { goto done; }
+    /* Keep API allocations in a dedicated low user arena, away from the fixed stack. */
+    const uint64_t begin = UINT64_C(0x10000000), end = UINT64_C(0x60000000);
+    for (uint64_t candidate = begin; candidate <= end - rounded; candidate += PAGE_SIZE) {
+        bool free_span = true;
+        for (uint64_t page = candidate; page < candidate + rounded; page += PAGE_SIZE) {
+            struct page_mapping mapping;
+            if (vmm_user_query(p->cr3, page, &mapping)) {
+                free_span = false;
+                candidate = page;
+                break;
+            }
+        }
+        if (!free_span) { continue; }
+        if (!process_region_map(p, candidate, rounded, true)) { goto done; }
+        p->region[p->regions - 1u].reclaimable = true;
+        *address = candidate; ok = true; goto done;
+    }
+done:
+    arch_irq_restore(flags); return ok;
+}
+bool process_region_free(struct process *p, uint64_t address)
+{
+    irq_state flags = arch_irq_save(); bool ok = false;
+    if (!mutable(p) || !address || (address & (PAGE_SIZE - 1))) { goto done; }
+    for (unsigned int i = 0; i < p->regions; ++i) {
+        if (p->region[i].address == address && p->region[i].reclaimable) {
+            uint64_t length = p->region[i].length;
+            ok = process_region_unmap(p, address, length);
+            goto done;
+        }
+    }
 done:
     arch_irq_restore(flags); return ok;
 }

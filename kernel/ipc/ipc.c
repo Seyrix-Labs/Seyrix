@@ -138,41 +138,70 @@ int64_t ipc_syscall(struct syscall_frame *f,struct process *p)
 {
     /* Native entry holds IF clear; also guard direct host/kernel callers. */
     irq_state flags=arch_irq_save(); int64_t result=-SEYRIX_ERR_INVAL;
-    struct ipc_message message;
+    struct ipc_message messages[IPC_DEPTH];
+    bool sending=f->rdi==IPC_SEND || f->rdi==IPC_SEND_BATCH;
+    bool receiving=f->rdi==IPC_RECEIVE || f->rdi==IPC_RECEIVE_BATCH;
+    bool send_batch=f->rdi==IPC_SEND_BATCH,receive_batch=f->rdi==IPC_RECEIVE_BATCH;
+    unsigned int batch_count=1;
     if(!p || !p->pid || p->terminated || p->termination_pending) { result=-SEYRIX_ERR_ACCESS; goto done; }
     if(f->rdi==IPC_PAIR) { result=pair(p,f->rdx); goto done; }
     if(f->rdi==IPC_INHERITED) { result=ipc_owned(p,p->inherited_ipc) ? (int64_t)p->inherited_ipc : -SEYRIX_ERR_BADF; goto done; }
     if(f->rdi==IPC_STATS) { struct ipc_stats s; ipc_snapshot(&s); result=usercopy_to(f->rdx,&s,sizeof(s)) ? 0 : -SEYRIX_ERR_FAULT; goto done; }
-    if(f->rdi!=IPC_CLOSE && f->rdi!=IPC_SEND && f->rdi!=IPC_RECEIVE) { goto done; }
+    if(f->rdi!=IPC_CLOSE && !sending && !receiving) { goto done; }
     if(!lookup(p,f->rsi)) { result=-SEYRIX_ERR_BADF; goto done; }
     if(f->rdi==IPC_CLOSE) { close_handle(p,lookup(p,f->rsi)); result=0; goto done; }
     if(f->r10 & ~IPC_NONBLOCK) { goto done; }
-    if(f->rdi==IPC_SEND) {
-        if(!usercopy_from(&message,f->rdx,sizeof(message))) { result=-SEYRIX_ERR_FAULT; goto done; }
-        if(message.version!=IPC_VERSION || message.reserved || message.length>IPC_PAYLOAD) { goto done; }
-        /* Do not leak unused caller bytes through the fixed-size receive ABI. */
-        for(unsigned int i=message.length;i<IPC_PAYLOAD;++i) { message.data[i]=0; }
+    if(send_batch || receive_batch) {
+        if(!f->r8 || f->r8>IPC_DEPTH) { goto done; }
+        batch_count=(unsigned int)f->r8;
+        if(batch_count>(UINT64_MAX-f->rdx)/sizeof(struct ipc_message)) {
+            result=-SEYRIX_ERR_FAULT; goto done;
+        }
+    }
+    if(sending) {
+        size_t bytes=(size_t)batch_count*sizeof(struct ipc_message);
+        if(!usercopy_from(messages,f->rdx,bytes)) { result=-SEYRIX_ERR_FAULT; goto done; }
+        for(unsigned int index=0;index<batch_count;++index) {
+            if(messages[index].version!=IPC_VERSION || messages[index].reserved ||
+               messages[index].length>IPC_PAYLOAD) { goto done; }
+            /* Do not leak unused caller bytes through the fixed-size receive ABI. */
+            for(unsigned int i=messages[index].length;i<IPC_PAYLOAD;++i) { messages[index].data[i]=0; }
+        }
     }
     for(;;) {
         struct ipc_handle *h=lookup(p,f->rsi);
         if(!h) { result=-SEYRIX_ERR_BADF; break; }
         struct endpoint *e=&endpoints[h->endpoint]; unsigned int side=h->side,peer=side^1;
-        struct queue *q=&e->incoming[f->rdi==IPC_SEND ? peer : side];
-        if(f->rdi==IPC_SEND && !e->owner[peer]) { result=-SEYRIX_ERR_PIPE; break; }
-        if(f->rdi==IPC_SEND && q->count<IPC_DEPTH) {
-            q->message[(q->head+q->count)%IPC_DEPTH]=message; ++q->count; ++sends;
-            wake(e->receive_wait[peer]); result=0; break;
+        struct queue *q=&e->incoming[sending ? peer : side];
+        if(sending && !e->owner[peer]) { result=-SEYRIX_ERR_PIPE; break; }
+        if(sending && batch_count<=IPC_DEPTH-q->count) {
+            for(unsigned int index=0;index<batch_count;++index) {
+                q->message[(q->head+q->count)%IPC_DEPTH]=messages[index];
+                ++q->count; ++sends;
+            }
+            wake(e->receive_wait[peer]); result=send_batch ? (int64_t)batch_count : 0; break;
         }
-        if(f->rdi==IPC_RECEIVE && q->count) {
-            if(!usercopy_to(f->rdx,&q->message[q->head],sizeof(message))) { result=-SEYRIX_ERR_FAULT; break; }
-            q->message[q->head]=(struct ipc_message){0}; q->head=(q->head+1)%IPC_DEPTH; --q->count; ++receives;
-            wake(e->send_wait[peer]); result=0; break;
+        if(receiving && q->count) {
+            unsigned int count=q->count<batch_count ? q->count : batch_count;
+            bool copied=true;
+            for(unsigned int index=0;index<count;++index) {
+                uint64_t destination=f->rdx+(uint64_t)index*sizeof(struct ipc_message);
+                if(!usercopy_to(destination,&q->message[(q->head+index)%IPC_DEPTH],sizeof(struct ipc_message))) {
+                    copied=false; break;
+                }
+            }
+            if(!copied) { result=-SEYRIX_ERR_FAULT; break; }
+            for(unsigned int index=0;index<count;++index) {
+                q->message[q->head]=(struct ipc_message){0}; q->head=(q->head+1)%IPC_DEPTH; --q->count;
+            }
+            receives+=count;
+            wake(e->send_wait[peer]); result=receive_batch ? (int64_t)count : 0; break;
         }
         if(!e->owner[peer]) { result=-SEYRIX_ERR_PIPE; break; }
         if(f->r10 & IPC_NONBLOCK) { result=-SEYRIX_ERR_AGAIN; break; }
         uint64_t id=thread_current_id();
-        if(!register_waiter(f->rdi==IPC_SEND ? e->send_wait[side] : e->receive_wait[side],id)) { result=-SEYRIX_ERR_BUSY; break; }
-        if(f->rdi==IPC_SEND) { ++send_blocks; } else { ++receive_blocks; }
+        if(!register_waiter(sending ? e->send_wait[side] : e->receive_wait[side],id)) { result=-SEYRIX_ERR_BUSY; break; }
+        if(sending) { ++send_blocks; } else { ++receive_blocks; }
         /* Only bounded kernel data survives sleep. No endpoint pointer is used after wake. */
         arch_syscall_block(); remove_waiter(id);
     }

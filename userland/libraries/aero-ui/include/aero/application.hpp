@@ -2,6 +2,7 @@
 #define SEYRIX_AERO_UI_APPLICATION_HPP
 #include <stdint.h>
 #include <seyrix/ipc_abi.h>
+#include <seyrix/memory.h>
 #include "protocol.h"
 #include "detail/placement_new.hpp"
 #include "theme.hpp"
@@ -34,14 +35,14 @@ public:
         if(!storage) { error_=Error::AllocationFailed; return nullptr; }
         T *object=::new (storage) T(static_cast<Args&&>(args)...);
         if(!trackWidget(object,[](void *value) { static_cast<T *>(value)->~T(); })) {
-            object->~T(); error_=Error::AllocationFailed; return nullptr;
+            object->~T(); seyrix_memory_free(storage); error_=Error::AllocationFailed; return nullptr;
         }
         object->attach(this,window_,nullptr);
         return object;
     }
 
 private:
-    struct Allocation { void *object; void (*destroy)(void *); bool active; };
+    struct Allocation { void *object; void (*destroy)(void *); bool active,pending; };
     static constexpr uint8_t AllocationLimit=64;
     static Allocation allocations_[AllocationLimit];
     static uint8_t allocation_count_;
@@ -54,7 +55,8 @@ private:
     Widget *hover_;
     Theme theme_;
     Error error_;
-    bool registered_,connected_,running_,quit_requested_,focused_;
+    bool registered_,connected_,running_,quit_requested_,focused_,shift_left_,shift_right_;
+    uint8_t event_dispatch_depth_;
     bool connect();
     bool receive(struct ipc_message &message);
     bool receivePending(struct ipc_message &message,bool &available);
@@ -66,6 +68,9 @@ private:
     void destroyWidget(Widget *widget);
     void *allocateWidget(uint32_t size,uint32_t alignment);
     bool trackWidget(void *object,void (*destroy)(void *));
+    bool pendingDestruction(const Widget *widget) const;
+    void clearInteractionTree(Widget *widget);
+    void drainPendingDestruction();
     bool requestClose();
     void focusNext();
     void cancelInteraction(Widget *widget);

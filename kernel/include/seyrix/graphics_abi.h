@@ -23,6 +23,7 @@
 #define GFX_DIAGNOSTICS 11u
 #define GFX_FRAME_TIME 12u
 #define GFX_LATENCY_DIAGNOSTICS 13u
+#define GFX_CREATE_FRAME 18u
 #define GFX_EVENT_RECEIVED 14u
 #define GFX_CURSOR_DONE 15u
 #define GFX_STAGE_PARSE 0u
@@ -38,14 +39,20 @@
 #define GFX_LATENCY_STAGES 10u
 #define GFX_XRGB8888 1u
 #define GFX_SURFACES 4u
-#define GFX_WIDTH_MAX 128u
-#define GFX_HEIGHT_MAX 64u
+/* Existing surfaces remain bounded to routine damage tiles. The separate
+ * frame-surface operation permits one complete, precomposed Aero startup
+ * frame while keeping all other clients on the original limits. */
+#define GFX_WIDTH_MAX 256u
+#define GFX_HEIGHT_MAX 128u
+#define GFX_FRAME_WIDTH_MAX 768u
+#define GFX_FRAME_HEIGHT_MAX 512u
 #define GFX_QUEUE 128u
 #define GFX_KEY 1u
 #define GFX_MOVE 2u
 #define GFX_BUTTON 3u
 #define GFX_DISCONNECT 4u
 #define GFX_RESYNC 5u
+#define GFX_SCROLL 6u
 #define GFX_KEYBOARD 1u
 #define GFX_MOUSE 2u
 struct gfx_display { uint32_t width, height, format, surface_width, surface_height, reserved; };

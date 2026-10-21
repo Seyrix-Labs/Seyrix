@@ -234,6 +234,8 @@ int aero_shell_host_renderer_run(void)
         desktop.windows[0].pixels[i]=0x00ff0000u;
         desktop.windows[1].pixels[i]=0x000000ffu;
     }
+    /* Composition now honors the compositor's initial-frame visibility gate. */
+    desktop.windows[0].ready=true;desktop.windows[1].ready=true;
     CHECK(aero_focus_window(&desktop,1));
     aero_compose_tile(&desktop,64,48,32,32,pixels);
     uint32_t clipped_corner=pixels[12u*32u+16u];

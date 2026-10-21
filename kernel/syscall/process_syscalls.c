@@ -5,6 +5,7 @@
 #include <seyrix/usercopy.h>
 #include <seyrix/scheduler.h>
 #include <seyrix/sync.h>
+#include <seyrix/log.h>
 #ifdef SEYRIX_PHASE8A
 #include <seyrix/initramfs.h>
 #endif
@@ -62,6 +63,7 @@ int64_t native_syscall(struct syscall_frame *f, struct process *p)
     }
     struct process *child = process_create(); uint64_t entry;
     if (!child) { vfs_close(file); return -SEYRIX_ERR_NOMEM; }
+    log_hex("AERO_ELF_LOAD_BEGIN pid=",child->pid);
     /* Ordinary shell launches may request graphics through the existing
      * grant. IPC-spawned clients receive only their moved IPC handle. */
     child->capabilities = inherit ? 0 : p->capabilities & PROCESS_CAP_GRAPHICS;
@@ -72,6 +74,8 @@ int64_t native_syscall(struct syscall_frame *f, struct process *p)
     }
 #endif
     bool loaded = elf_load_file(child,file,&entry); vfs_close(file);
+    log_hex("AERO_ELF_LOAD_END pid=",child->pid);
+    log_hex("AERO_ELF_MAPPING_PAGES=",child->mappings);
     if (p->termination_pending || p->terminated) { loaded = false; }
     irq_state flags = arch_irq_save();
     bool authorized = !inherit || ipc_owned(p,f->r10);
@@ -81,6 +85,7 @@ int64_t native_syscall(struct syscall_frame *f, struct process *p)
     }
     if (thread) { child->parent_pid = p->pid; }
     uint64_t pid = child->pid;
+    if(thread) { log_hex("AERO_PROCESS_CREATED pid=",pid); }
     arch_irq_restore(flags);
     if (!loaded || !thread) {
         process_terminate(child); thread_reap(); process_reap();

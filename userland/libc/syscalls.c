@@ -1,6 +1,14 @@
 #include <seyrix/libc.h>
+#include <seyrix/memory.h>
 #include <seyrix/syscall.h>
 static int64_t call(uint64_t number,uint64_t a,uint64_t b,uint64_t c) { return seyrix_syscall6(number,a,b,c,0,0,0); }
+void *seyrix_region_allocate(size_t size)
+{
+    int64_t result=seyrix_syscall2(SEYRIX_SYS_MEMORY,SEYRIX_MEMORY_ALLOC,size);
+    return result>0 ? (void *)(uintptr_t)result : 0;
+}
+int64_t seyrix_region_free(void *base)
+{ return seyrix_syscall2(SEYRIX_SYS_MEMORY,SEYRIX_MEMORY_FREE,(uint64_t)(uintptr_t)base); }
 _Noreturn void exit(int status) { (void)call(SEYRIX_SYS_EXIT,(uint64_t)(int64_t)status,0,0); for (;;) { __asm__ volatile("ud2"); } }
 int64_t getpid(void) { return call(SEYRIX_SYS_GETPID,0,0,0); }
 int64_t open(const char *p) { return call(SEYRIX_SYS_OPEN,(uint64_t)p,0,0); }
