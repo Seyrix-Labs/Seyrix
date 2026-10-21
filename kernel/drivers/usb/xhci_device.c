@@ -402,6 +402,7 @@ static bool allocate_device(struct xhci_controller *c, struct xhci_device *d)
 static struct xhci_device *pointer_device;
 static void count_report(uint32_t *value) { if (*value != UINT32_MAX) { ++*value; } }
 #if SEYRIX_LOG_LEVEL >= 4
+static uint32_t mouse_trace_reports;
 static void trace_append(char *text,size_t *at,const char *value)
 {
     while (*value) { text[(*at)++]=*value++; }
@@ -411,12 +412,28 @@ static void trace_byte(char *text,size_t *at,uint8_t value)
     static const char digits[]="0123456789abcdef";
     text[(*at)++]=digits[value>>4]; text[(*at)++]=digits[value&15];
 }
-static void trace_hid_report(const struct xhci_device *d,int8_t dx,int8_t dy,uint8_t buttons,const uint8_t keyboard_report[8])
+static void trace_signed(char *text,size_t *at,int8_t value)
 {
-    char text[80]; size_t at=0;
+    int number=value;
+    if(number<0) { text[(*at)++]='-'; number=-number; }
+    else { text[(*at)++]='+'; }
+    bool hundreds=number>=100;
+    if(hundreds) { text[(*at)++]=(char)('0'+number/100); number%=100; }
+    if(number>=10 || hundreds) { text[(*at)++]=(char)('0'+number/10); }
+    text[(*at)++]=(char)('0'+number%10);
+}
+static void trace_hid_report(const struct xhci_device *d,int8_t dx,int8_t dy,
+                             uint8_t raw_x,uint8_t raw_y,uint8_t buttons,
+                             const uint8_t keyboard_report[8])
+{
+    char text[112]; size_t at=0;
     if (d->mouse) {
         trace_append(text,&at,"USB TRACE: HID mouse dx="); trace_byte(text,&at,(uint8_t)dx);
         trace_append(text,&at," dy="); trace_byte(text,&at,(uint8_t)dy);
+        trace_append(text,&at," raw_x="); trace_byte(text,&at,raw_x);
+        trace_append(text,&at," raw_y="); trace_byte(text,&at,raw_y);
+        trace_append(text,&at," signed=("); trace_signed(text,&at,dx);
+        text[at++]=','; trace_signed(text,&at,dy); text[at++]=')';
         trace_append(text,&at," buttons="); trace_byte(text,&at,buttons);
     } else {
         trace_append(text,&at,"USB TRACE: HID keyboard report:");
@@ -1718,6 +1735,7 @@ void xhci_report_event(struct xhci_controller *c, const struct xhci_trb *e)
         int8_t dx=0,dy=0,wheel=0; uint8_t buttons=0;
 #if SEYRIX_LOG_LEVEL >= SEYRIX_LOG_TRACE_VALUE
         uint8_t traced_keyboard_report[8];
+    uint8_t traced_mouse_x=0,traced_mouse_y=0;
 #endif
         if (d->mouse && remaining<=d->report_length && d->report_length-remaining>=3) {
             d->report_prefix=(uint32_t)d->report[0]<<16|(uint32_t)d->report[1]<<8|d->report[2];
@@ -1734,6 +1752,7 @@ void xhci_report_event(struct xhci_controller *c, const struct xhci_trb *e)
             }
 #if SEYRIX_LOG_LEVEL >= SEYRIX_LOG_TRACE_VALUE
             if (!d->mouse) { memcpy(traced_keyboard_report,d->report,sizeof(traced_keyboard_report)); }
+            else { traced_mouse_x=d->report[1]; traced_mouse_y=d->report[2]; }
 #endif
 #ifndef SEYRIX_AUTH_DIAGNOSTIC
             if (!c->reports) { xhci_debug("USB PHASE: first HID report.\n"); }
@@ -1745,7 +1764,10 @@ void xhci_report_event(struct xhci_controller *c, const struct xhci_trb *e)
         uint64_t finished=latency_time_ns();
         if(d->mouse && valid) { graphics_latency_sample(GFX_STAGE_REARM,finished-rearm); }
 #if SEYRIX_LOG_LEVEL >= SEYRIX_LOG_TRACE_VALUE
-        if (valid) { trace_hid_report(d,dx,dy,buttons,traced_keyboard_report); }
+        if (valid && (!d->mouse || ((dx || dy || buttons || wheel) && mouse_trace_reports<32u))) {
+            trace_hid_report(d,dx,dy,traced_mouse_x,traced_mouse_y,buttons,traced_keyboard_report);
+            if(d->mouse) { ++mouse_trace_reports; }
+        }
 #endif
         uint64_t elapsed=finished-report_start;
         if(elapsed>d->report_service_max_ns) { d->report_service_max_ns=elapsed; }

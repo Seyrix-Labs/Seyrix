@@ -48,7 +48,8 @@ static struct ipc_message client_message_batch[IPC_DEPTH];
 static uint64_t lease, output_surface, cursor_surface, next_window_id=1;
 static bool ready_reported, fatal_error, suppress_left_release;
 static int8_t client_pointer_capture=-1;
-static bool legacy_mode, perf_enabled, perf_in_input;
+static bool legacy_mode, perf_enabled, perf_in_input, mouse_diag_enabled;
+static unsigned int mouse_diag_events;
 
 enum aero_perf_route_class {
     AERO_PERF_DESKTOP_MOVE=0,
@@ -1074,6 +1075,15 @@ static void route_mouse(const struct gfx_event *event)
         struct aero_rect old_bounds; int gesture_slot=desktop.pointer_slot;
         bool had_bounds=gesture_slot>=0 && aero_window_bounds(&desktop,(unsigned int)gesture_slot,&old_bounds);
         bool changed=aero_pointer_move(&desktop,event->x,event->y,event->buttons);
+        if(mouse_diag_enabled && mouse_diag_events<32u) {
+            (void)print("AERO_MOUSE_TRACE: received_delta=(");
+            print_integer((int64_t)event->x-old_x); (void)putchar(',');
+            print_integer((int64_t)event->y-old_y); (void)print(") event=(");
+            print_integer(event->x); (void)putchar(','); print_integer(event->y);
+            (void)print(") cursor=("); print_integer(desktop.pointer_x);
+            (void)putchar(','); print_integer(desktop.pointer_y); (void)print(")\n");
+            ++mouse_diag_events;
+        }
         if(changed && had_bounds) {
             struct aero_rect next_bounds;
             if(aero_window_bounds(&desktop,(unsigned int)gesture_slot,&next_bounds)) {
@@ -1272,7 +1282,8 @@ int main(int argc,char **argv)
 {
     legacy_mode=argc==2 && !strcmp(argv[1],"--phase9b");
     perf_enabled=argc==2 && !strcmp(argv[1],"--perf");
-    if(argc>1 && !legacy_mode && !perf_enabled) { puts("AERO_ARGUMENT_INVALID"); exit(1); }
+    mouse_diag_enabled=argc==2 && !strcmp(argv[1],"--mouse-diag");
+    if(argc>1 && !legacy_mode && !perf_enabled && !mouse_diag_enabled) { puts("AERO_ARGUMENT_INVALID"); exit(1); }
     int64_t queried=gfx_query(&display);
     if(queried<0 || display.reserved || display.format!=GFX_XRGB8888 ||
        display.surface_width<AERO_TILE_WIDTH || display.surface_height<AERO_TILE_HEIGHT ||

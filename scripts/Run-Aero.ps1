@@ -16,7 +16,7 @@ $arguments = @(
     '-smp', '1',
     '-cdrom', $iso,
     '-boot', 'order=d',
-    '-display', 'sdl',
+    '-display', 'gtk,zoom-to-fit=on,keep-aspect-ratio=on',
     '-serial', 'stdio',
     '-monitor', 'none',
     '-no-reboot',
@@ -32,6 +32,7 @@ $displayArguments = foreach ($argument in $arguments) {
 }
 Write-Host ('QEMU command: & "{0}" {1}' -f $qemu, ($displayArguments -join ' '))
 Write-Host "QEMU accelerator: $Accel"
+Write-Host 'QEMU display: GTK with aspect ratio locked for uniform pointer scaling.'
 Write-Host 'At the Seyrix shell, enter: aerocomp'
 Write-Host 'Close QEMU or press Ctrl+C here to stop the session.'
 

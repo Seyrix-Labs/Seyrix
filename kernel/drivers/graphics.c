@@ -57,6 +57,35 @@ static int32_t pointer_x, pointer_y;
 static uint32_t pointer_buttons;
 static uint32_t mouse_reports, mouse_events, mouse_consumed;
 static void count_mouse(uint32_t *value) { if (*value!=UINT32_MAX) { ++*value; } }
+#if SEYRIX_LOG_LEVEL >= SEYRIX_LOG_TRACE_VALUE
+static uint32_t mouse_trace_events;
+static void mouse_trace_append(char *text,size_t *at,const char *value)
+{ while(*value) { text[(*at)++]=*value++; } }
+static void mouse_trace_signed(char *text,size_t *at,int32_t value)
+{
+    uint32_t magnitude;
+    if(value<0) { text[(*at)++]='-'; magnitude=(uint32_t)(-(int64_t)value); }
+    else { text[(*at)++]='+'; magnitude=(uint32_t)value; }
+    char digits[10]; unsigned int count=0;
+    do { digits[count++]=(char)('0'+magnitude%10u); magnitude/=10u; } while(magnitude);
+    while(count) { text[(*at)++]=digits[--count]; }
+}
+static void mouse_trace_unsigned(char *text,size_t *at,uint32_t value)
+{
+    char digits[10]; unsigned int count=0;
+    do { digits[count++]=(char)('0'+value%10u); value/=10u; } while(value);
+    while(count) { text[(*at)++]=digits[--count]; }
+}
+static void trace_kernel_mouse(int8_t dx,int8_t dy,int32_t x,int32_t y)
+{
+    char text[112]; size_t at=0;
+    mouse_trace_append(text,&at,"GFX TRACE: kernel event dx="); mouse_trace_signed(text,&at,dx);
+    mouse_trace_append(text,&at," dy="); mouse_trace_signed(text,&at,dy);
+    mouse_trace_append(text,&at," cursor=("); mouse_trace_unsigned(text,&at,(uint32_t)x);
+    text[at++]=','; mouse_trace_unsigned(text,&at,(uint32_t)y); text[at++]=')';
+    text[at++]='\n'; text[at]=0; log_trace(text);
+}
+#endif
 static void wake_waiter(uint64_t now)
 {
     if(waiter && thread_wake_event(waiter)) { wake_at=now; wake_timed=true; }
@@ -207,6 +236,11 @@ void graphics_mouse_wheel(int8_t dx, int8_t dy, uint8_t buttons, int8_t wheel)
         int32_t x=pointer_x+dx, y=pointer_y+dy;
         pointer_x=x<0 ? 0 : (uint32_t)x>=display.width ? (int32_t)display.width-1 : x;
         pointer_y=y<0 ? 0 : (uint32_t)y>=display.height ? (int32_t)display.height-1 : y;
+#if SEYRIX_LOG_LEVEL >= SEYRIX_LOG_TRACE_VALUE
+        if((dx || dy) && mouse_trace_events<32u) {
+            trace_kernel_mouse(dx,dy,pointer_x,pointer_y); ++mouse_trace_events;
+        }
+#endif
         if (dx || dy) { push(GFX_MOVE,0,0); }
         uint32_t changed=pointer_buttons^buttons; pointer_buttons=buttons;
         for (unsigned int i=0;i<3;++i) { if (changed&(1u<<i)) { push(GFX_BUTTON,i,(buttons>>i)&1u); } }

@@ -1,9 +1,9 @@
-param()
+param([ValidateSet('Error','Warn','Info','Debug','Trace')][string]$LogLevel='Info')
 . "$PSScriptRoot/Common.ps1"
 
 # The normal build remains the default boot image. This explicit profile adds
 # the compositor and native clients to the canonical ISO and initramfs paths.
-& "$PSScriptRoot/Build.ps1"
+& "$PSScriptRoot/Build.ps1" -LogLevel $LogLevel
 $apps=@(
     @{Name='graphicsdemo';Source='userland/apps/graphicsdemo/main.c'},
     @{Name='ipcserver';Source='userland/apps/ipcserver/main.c'},

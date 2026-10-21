@@ -163,6 +163,27 @@ __declspec(dllexport) int graphics_host_test(void)
         CHECK(call(&p,GFX_EVENT,(uint64_t)lease,0x400100)==1);CHECK(usercopy_from(&e,0x400100,sizeof(e)));
         CHECK(e.type==GFX_BUTTON && e.code==i && e.value==1 && e.buttons==7 && e.sequence>last);last=e.sequence;
     }
+    graphics_mouse(0,1,7);
+    CHECK(call(&p,GFX_EVENT,(uint64_t)lease,0x400100)==1 && usercopy_from(&e,0x400100,sizeof(e)));
+    CHECK(e.type==GFX_MOVE && e.x==639 && e.y==257);
+    graphics_mouse(0,-1,7);
+    CHECK(call(&p,GFX_EVENT,(uint64_t)lease,0x400100)==1 && usercopy_from(&e,0x400100,sizeof(e)));
+    CHECK(e.type==GFX_MOVE && e.x==639 && e.y==256);
+    graphics_mouse(1,0,7);
+    CHECK(call(&p,GFX_EVENT,(uint64_t)lease,0x400100)==1 && usercopy_from(&e,0x400100,sizeof(e)));
+    CHECK(e.type==GFX_MOVE && e.x==640 && e.y==256);
+    graphics_mouse(-1,0,7);
+    CHECK(call(&p,GFX_EVENT,(uint64_t)lease,0x400100)==1 && usercopy_from(&e,0x400100,sizeof(e)));
+    CHECK(e.type==GFX_MOVE && e.x==639 && e.y==256);
+    graphics_mouse(23,-19,7);
+    CHECK(call(&p,GFX_EVENT,(uint64_t)lease,0x400100)==1 && usercopy_from(&e,0x400100,sizeof(e)));
+    CHECK(e.type==GFX_MOVE && e.x==662 && e.y==237);
+    graphics_mouse(-23,19,7);
+    CHECK(call(&p,GFX_EVENT,(uint64_t)lease,0x400100)==1 && usercopy_from(&e,0x400100,sizeof(e)));
+    CHECK(e.type==GFX_MOVE && e.x==639 && e.y==256);
+    graphics_mouse_wheel(0,0,7,-2);
+    CHECK(call(&p,GFX_EVENT,(uint64_t)lease,0x400100)==1 && usercopy_from(&e,0x400100,sizeof(e)));
+    CHECK(e.type==GFX_SCROLL && e.value==(uint32_t)-2);
     for(unsigned int i=0;i<20;++i) { graphics_mouse(-128,127,7); }
     while(call(&p,GFX_EVENT,(uint64_t)lease,0x400100)==1) { CHECK(usercopy_from(&e,0x400100,sizeof(e))); CHECK(e.sequence>last);last=e.sequence; }
     CHECK(e.x==0 && e.y==767);
@@ -213,8 +234,20 @@ __declspec(dllexport) int graphics_hid_test(void)
     CHECK(hid_mouse_report(report,3,&x,&y,&buttons) && x==-128 && y==127 && buttons==7);
     CHECK(hid_mouse_report_ex(report,4,&x,&y,&buttons,&wheel) && x==-128 && y==127 && buttons==7 && wheel==-2);
     CHECK(hid_mouse_report_ex(report,3,&x,&y,&buttons,&wheel) && wheel==0);
+    report[0]=0;report[1]=1;report[2]=255;
+    CHECK(hid_mouse_report_ex(report,3,&x,&y,&buttons,&wheel) && x==1 && y==-1);
+    report[1]=255;report[2]=1;
+    CHECK(hid_mouse_report_ex(report,3,&x,&y,&buttons,&wheel) && x==-1 && y==1);
+    report[1]=1;report[2]=1;
+    CHECK(hid_mouse_report_ex(report,3,&x,&y,&buttons,&wheel) && x==1 && y==1);
+    report[1]=127;report[2]=127;
+    CHECK(hid_mouse_report_ex(report,3,&x,&y,&buttons,&wheel) && x==127 && y==127);
+    report[1]=128;report[2]=128;
+    CHECK(hid_mouse_report_ex(report,3,&x,&y,&buttons,&wheel) && x==-128 && y==-128);
     for(unsigned int size=0;size<9;++size) { CHECK(hid_mouse_report(report,size,&x,&y,&buttons)==(size>=3)); }
-    report[0]=8;CHECK(!hid_mouse_report(report,3,&x,&y,&buttons));CHECK(!hid_mouse_report(0,3,&x,&y,&buttons));
+    report[0]=8;int8_t old_x=x,old_y=y;uint8_t old_buttons=buttons;
+    CHECK(!hid_mouse_report(report,3,&x,&y,&buttons) && x==old_x && y==old_y && buttons==old_buttons);
+    CHECK(!hid_mouse_report(0,3,&x,&y,&buttons));
     struct hid_keyboard k={{0}};uint8_t r[8]={2,0,20,20};
     CHECK(hid_keyboard_events(&k,r,8,emit,key_emit,0) && key_count==2 && press_count==2);
     CHECK(hid_keyboard_events(&k,r,8,emit,key_emit,0) && key_count==2);

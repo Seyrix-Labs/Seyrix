@@ -421,3 +421,20 @@ ASCII-subset only; custom fonts, shaping, arbitrary font sizes, GPU
 acceleration, and hardware status APIs are not part of this phase. Real-time
 blur, user-selectable scale, Dock magnification, and minimize animations also
 remain out of scope.
+
+## QEMU pointer scaling
+
+`Run-Aero.ps1` uses the GTK display with zoom-to-fit and aspect-ratio locking.
+QEMU's SDL backend scales relative X and Y input independently by host-window
+and guest-surface dimensions. A resized SDL window with a different aspect
+ratio can therefore change pointer sensitivity by axis. Keep the GTK aspect
+ratio option enabled when testing relative USB mouse input. This affects the
+host-to-QEMU input conversion; Seyrix consumes signed boot-mouse deltas and
+moves the cursor in framebuffer pixels.
+
+For bounded pipeline diagnostics, build with
+`.\scripts\Build-Phase9A.ps1 -LogLevel Trace`, launch with
+`.\scripts\Run-Aero.ps1 -Accel whpx`, then run `aerocomp --mouse-diag` at the
+shell. The serial log records up to 32 non-idle raw HID reports and signed
+values, kernel deltas and cursor positions, and compositor event deltas and
+final cursor positions. Normal Info builds do not emit these diagnostics.
