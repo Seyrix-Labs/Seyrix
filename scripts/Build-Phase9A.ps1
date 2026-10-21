@@ -20,4 +20,6 @@ foreach($app in $apps) {
     & "$PSScriptRoot/Build-App.ps1" @buildArgs
 }
 & "$PSScriptRoot/New-Image.ps1" -Phase9A
+$identity=Write-Phase9ABuildIdentity -LogLevel $LogLevel
 Write-Host "Built the Aero demonstration image at $(Join-Path $script:Build 'seyrix.iso')."
+Write-Host "ISO SHA-256: $($identity.artifacts.iso.sha256)"

@@ -10,6 +10,9 @@ from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
 qemu, iso, accel, evidence = sys.argv[1:5]
+vcpus = int(sys.argv[5]) if len(sys.argv) > 5 else 1
+if vcpus not in (1, 2, 4):
+    raise SystemExit("VCPUS must be 1, 2, or 4")
 out = Path(evidence).resolve()
 out.mkdir(parents=True, exist_ok=True)
 serial = out / f"launch-{accel}-serial.log"
@@ -19,7 +22,7 @@ listener.bind(("127.0.0.1", 0))
 port = listener.getsockname()[1]
 listener.close()
 args = [
-    qemu, "-machine", "q35,i8042=off", "-accel", accel, "-m", "128", "-smp", "1",
+    qemu, "-machine", "q35,i8042=off", "-accel", accel, "-m", "128", "-smp", str(vcpus),
     "-cdrom", str(Path(iso).resolve()), "-boot", "order=d", "-display", "none",
     "-serial", f"file:{serial}", "-no-reboot", "-no-shutdown",
     "-device", "qemu-xhci,id=xhci", "-device", "usb-kbd,id=keys,bus=xhci.0,port=1",
@@ -31,7 +34,7 @@ proc = subprocess.Popen(args, stdout=qemu_log, stderr=qemu_log)
 sock = None
 stream = None
 result = {
-    "status": "RUNNING", "accelerator": accel, "ramMiB": 128,
+    "status": "RUNNING", "accelerator": accel, "vcpus": vcpus, "ramMiB": 128,
     "bootMode": "BIOS", "physicalDisksAttached": False,
     "clock": "host time.monotonic_ns; monotonic clock, sampled at QMP/serial observation",
     "clockResolutionNs": round(time.get_clock_info("monotonic").resolution * 1_000_000_000),

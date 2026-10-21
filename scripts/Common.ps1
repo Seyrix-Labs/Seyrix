@@ -81,3 +81,154 @@ function Get-UefiFirmware {
     }
     return @{ Code = [IO.Path]::GetFullPath($code); Vars = [IO.Path]::GetFullPath($vars) }
 }
+
+function Get-Phase9BuildSourceFingerprint {
+    $records = [Collections.Generic.List[string]]::new()
+    foreach ($scope in @('kernel','userland','scripts')) {
+        $scopeRoot = Join-Path $script:Root $scope
+        if (!(Test-Path -LiteralPath $scopeRoot -PathType Container)) {
+            throw "Missing Phase 9 build source directory: $scopeRoot"
+        }
+        foreach ($file in Get-ChildItem -LiteralPath $scopeRoot -File -Recurse -Force) {
+            if ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+            $relative = $file.FullName.Substring($script:Root.Length + 1).Replace('\','/')
+            $sha256 = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            $records.Add("$relative=$sha256")
+        }
+    }
+    $limineConfig = Join-Path $script:Root 'tools/limine.conf'
+    if (!(Test-Path -LiteralPath $limineConfig -PathType Leaf)) { throw "Missing Limine configuration: $limineConfig" }
+    $limineConfigHash = (Get-FileHash -LiteralPath $limineConfig -Algorithm SHA256).Hash.ToLowerInvariant()
+    $records.Add("tools/limine.conf=$limineConfigHash")
+    $records.Add("limine-commit=$script:LimineCommit")
+    $canonical = [Text.Encoding]::UTF8.GetBytes([string]::Join("`n", @($records | Sort-Object -CaseSensitive)))
+    $hasher = [Security.Cryptography.SHA256]::Create()
+    try {
+        return ([BitConverter]::ToString($hasher.ComputeHash($canonical))).Replace('-','').ToLowerInvariant()
+    } finally { $hasher.Dispose() }
+}
+
+function Get-Phase9BuildArtifactHashes {
+    $files = [ordered]@{
+        iso = 'seyrix.iso'
+        kernel = 'seyrix-kernel.elf'
+        initramfs = 'initramfs.sxr'
+        aerocomp = 'aerocomp.elf'
+        aeroUiDemo = 'aero-ui-demo.elf'
+    }
+    $artifacts = [ordered]@{}
+    foreach ($name in $files.Keys) {
+        $relative = [string]$files[$name]
+        $path = Join-Path $script:Build $relative
+        if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing Phase 9 build artifact: $path" }
+        $artifacts[$name] = [ordered]@{
+            path = $relative
+            sha256 = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+        }
+    }
+    return $artifacts
+}
+
+function Get-Phase9BuildIdentityId {
+    param(
+        [string]$Profile,
+        [string]$LogLevel,
+        [string]$SourceRevision,
+        [string]$SourceFingerprint,
+        [string]$LimineRevision,
+        [System.Collections.IDictionary]$Artifacts
+    )
+    $parts = [Collections.Generic.List[string]]::new()
+    foreach ($value in @('schema=1',"profile=$Profile","log-level=$LogLevel",("source-revision=$SourceRevision"),("source-fingerprint=$SourceFingerprint"),("limine-commit=$LimineRevision"))) {
+        $parts.Add($value)
+    }
+    foreach ($name in @('iso','kernel','initramfs','aerocomp','aeroUiDemo')) {
+        $parts.Add("artifact:$name=$($Artifacts[$name].sha256)")
+    }
+    $bytes = [Text.Encoding]::UTF8.GetBytes([string]::Join("`n",$parts))
+    $hasher = [Security.Cryptography.SHA256]::Create()
+    try {
+        return ([BitConverter]::ToString($hasher.ComputeHash($bytes))).Replace('-','').ToLowerInvariant()
+    } finally { $hasher.Dispose() }
+}
+
+function Write-Phase9ABuildIdentity {
+    param([ValidateSet('Error','Warn','Info','Debug','Trace')][string]$LogLevel)
+    $git = Find-Tool 'git.exe' 'SEYRIX_GIT'
+    $revision = & $git -C $script:Root rev-parse HEAD
+    if ($LASTEXITCODE -ne 0) { throw 'Could not read the source revision for the Phase 9 build identity.' }
+    $revision = ([string]$revision).Trim().ToLowerInvariant()
+    $fingerprint = Get-Phase9BuildSourceFingerprint
+    $artifacts = Get-Phase9BuildArtifactHashes
+    $manifest = [ordered]@{
+        schemaVersion = 1
+        profile = 'Phase9A'
+        logLevel = $LogLevel
+        sourceRevision = $revision
+        sourceFingerprint = $fingerprint
+        limineCommit = $script:LimineCommit
+        artifacts = $artifacts
+    }
+    $manifest.buildId = Get-Phase9BuildIdentityId -Profile $manifest.profile -LogLevel $manifest.logLevel -SourceRevision $manifest.sourceRevision -SourceFingerprint $manifest.sourceFingerprint -LimineRevision $manifest.limineCommit -Artifacts $manifest.artifacts
+    $manifestPath = Join-Path $script:Build 'seyrix.iso.build.json'
+    $temporaryPath = "$manifestPath.$([Guid]::NewGuid().ToString('N')).tmp"
+    try {
+        $json = $manifest | ConvertTo-Json -Depth 8
+        [IO.File]::WriteAllText($temporaryPath,$json,[Text.UTF8Encoding]::new($false))
+        if (Test-Path -LiteralPath $manifestPath -PathType Leaf) {
+            [IO.File]::Replace($temporaryPath,$manifestPath,$null,$true)
+        } else {
+            [IO.File]::Move($temporaryPath,$manifestPath)
+        }
+    } finally {
+        if (Test-Path -LiteralPath $temporaryPath -PathType Leaf) { Remove-Item -LiteralPath $temporaryPath -Force }
+    }
+    Write-Host ("Build identity: {0} (source {1}; log level {2})" -f $manifest.buildId,$manifest.sourceRevision,$manifest.logLevel)
+    return $manifest
+}
+
+function Assert-Phase9ABuildIdentity {
+    param([ValidateSet('Info')][string]$RequiredLogLevel='Info')
+    $manifestPath = Join-Path $script:Build 'seyrix.iso.build.json'
+    if (!(Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
+        throw "The Aero ISO has no build identity manifest. Run .\scripts\Build-Phase9A.ps1 -LogLevel $RequiredLogLevel first."
+    }
+    try {
+        $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+    } catch {
+        throw "The Aero ISO build identity manifest is unreadable. Rebuild with .\scripts\Build-Phase9A.ps1 -LogLevel $RequiredLogLevel."
+    }
+    if ($manifest.schemaVersion -ne 1 -or $manifest.profile -cne 'Phase9A') { throw 'The Aero ISO build identity has an unsupported schema or profile.' }
+    if ($manifest.logLevel -cne $RequiredLogLevel) {
+        throw "The Aero ISO uses log level '$($manifest.logLevel)'; the interactive launcher requires '$RequiredLogLevel'. Rebuild with .\scripts\Build-Phase9A.ps1 -LogLevel $RequiredLogLevel."
+    }
+    if ($manifest.limineCommit -cne $script:LimineCommit) { throw 'The Aero ISO build identity uses a different Limine revision.' }
+    if ($manifest.sourceRevision -cnotmatch '^[0-9a-f]{40,64}$' -or $manifest.sourceFingerprint -cnotmatch '^[0-9a-f]{64}$') { throw 'The Aero ISO build identity contains malformed source identifiers.' }
+    $currentFingerprint = Get-Phase9BuildSourceFingerprint
+    if ($manifest.sourceFingerprint -cne $currentFingerprint) {
+        throw "The Aero ISO was built from different kernel, userland, or build-script contents. Rebuild with .\scripts\Build-Phase9A.ps1 -LogLevel $RequiredLogLevel."
+    }
+    $expectedArtifacts = [ordered]@{
+        iso = 'seyrix.iso'
+        kernel = 'seyrix-kernel.elf'
+        initramfs = 'initramfs.sxr'
+        aerocomp = 'aerocomp.elf'
+        aeroUiDemo = 'aero-ui-demo.elf'
+    }
+    $artifacts = [ordered]@{}
+    foreach ($name in $expectedArtifacts.Keys) {
+        $relative = [string]$expectedArtifacts[$name]
+        $entry = $manifest.artifacts.PSObject.Properties[$name].Value
+        if (!$entry -or $entry.path -cne $relative -or $entry.sha256 -cnotmatch '^[0-9a-f]{64}$') {
+            throw "The Aero ISO build identity is missing or malformed for artifact '$name'."
+        }
+        $path = Join-Path $script:Build $relative
+        if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "The identified Aero artifact is missing: $path" }
+        $actualHash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($entry.sha256 -cne $actualHash) { throw "Aero artifact '$relative' no longer matches its build identity. Rebuild with .\scripts\Build-Phase9A.ps1 -LogLevel $RequiredLogLevel." }
+        $artifacts[$name] = [ordered]@{path=$relative;sha256=$actualHash}
+    }
+    $expectedId = Get-Phase9BuildIdentityId -Profile $manifest.profile -LogLevel $manifest.logLevel -SourceRevision $manifest.sourceRevision -SourceFingerprint $manifest.sourceFingerprint -LimineRevision $manifest.limineCommit -Artifacts $artifacts
+    if ($manifest.buildId -cne $expectedId) { throw 'The Aero ISO build identity checksum is invalid.' }
+    return $manifest
+}
