@@ -17,7 +17,7 @@
 /* Wait on a bounded set of owned IPC handles plus optional graphics input.
  * The legacy single-handle GFX_WAIT_IPC source remains unchanged. */
 #define GFX_WAIT_IPC_SET 4u
-#define GFX_WAIT_IPC_SET_MAX 2u
+#define GFX_WAIT_IPC_SET_MAX 3u
 #define GFX_CLOCK 9u
 #define GFX_RENDER_TIME 10u
 #define GFX_DIAGNOSTICS 11u
@@ -77,6 +77,6 @@ SEYRIX_GFX_STATIC_ASSERT(sizeof(struct gfx_display)==24, "Display ABI");
 SEYRIX_GFX_STATIC_ASSERT(sizeof(struct gfx_surface)==24, "Surface ABI");
 SEYRIX_GFX_STATIC_ASSERT(sizeof(struct gfx_present)==16, "Present ABI");
 SEYRIX_GFX_STATIC_ASSERT(sizeof(struct gfx_event)==40, "Event ABI");
-SEYRIX_GFX_STATIC_ASSERT(sizeof(struct gfx_ipc_wait_set)==24, "IPC wait set ABI");
+SEYRIX_GFX_STATIC_ASSERT(sizeof(struct gfx_ipc_wait_set)==32, "IPC wait set ABI");
 #undef SEYRIX_GFX_STATIC_ASSERT
 #endif

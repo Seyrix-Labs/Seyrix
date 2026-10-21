@@ -44,7 +44,7 @@ static int setup_windows(void)
     if(!aero_focus_window(&state,0)) { return __LINE__; }
     if(!aero_create_window(&state,1,2,320,180)) { return __LINE__; }
     if(!aero_focus_window(&state,1)) { return __LINE__; }
-    if(state.stacking[1]!=1 || state.focused!=1 || aero_hit_test(&state,230,140)!=1) { return __LINE__; }
+    if(state.stacking[AERO_APP_COUNT-1]!=1 || state.focused!=1 || aero_hit_test(&state,230,140)!=1) { return __LINE__; }
     if(!aero_focus_window(&state,0) || aero_hit_test(&state,230,140)!=0) { return __LINE__; }
     return 0;
 }
@@ -63,6 +63,96 @@ int aero_host_bounds_run(void)
     CHECK(aero_hit_test(&state,INT32_MIN,INT32_MIN)==-1);
     CHECK(aero_hit_test(&state,INT32_MAX,INT32_MAX)==-1);
     CHECK(aero_hit_test(&state,-1,100)==-1);
+    return 0;
+}
+
+#if defined(_WIN32)
+__declspec(dllexport)
+#endif
+int aero_host_damage_run(void)
+{
+    struct aero_rect result={0};
+    struct aero_rect a={10,20,30,40},b={25,5,50,30};
+    CHECK(aero_rect_union(&a,&b,&result));
+    CHECK(result.x==10 && result.y==5 && result.width==65 && result.height==55);
+    struct aero_rect disjoint={100,100,2,3};
+    CHECK(aero_rect_union(&a,&disjoint,&result));
+    CHECK(result.x==10 && result.y==20 && result.width==92 && result.height==83);
+    struct aero_rect negative={-5,-7,10,12},small={-2,-4,2,3};
+    CHECK(aero_rect_union(&negative,&small,&result));
+    CHECK(result.x==-5 && result.y==-7 && result.width==10 && result.height==12);
+    struct aero_rect invalid={0,0,0,1};
+    CHECK(!aero_rect_union(&a,&invalid,&result));
+    CHECK(!aero_rect_union(0,&b,&result) && !aero_rect_union(&a,&b,0));
+    struct aero_rect huge_left={INT32_MIN,0,UINT32_MAX,1};
+    struct aero_rect huge_right={INT32_MAX,0,UINT32_MAX,1};
+    result=(struct aero_rect){1,2,3,4};
+    CHECK(!aero_rect_union(&huge_left,&huge_right,&result));
+    CHECK(result.x==1 && result.y==2 && result.width==3 && result.height==4);
+    return 0;
+}
+
+#if defined(_WIN32)
+__declspec(dllexport)
+#endif
+int aero_host_three_window_stack_run(void)
+{
+    CHECK(aero_state_init(&state,1024,768));
+    for(unsigned int slot=0;slot<AERO_APP_COUNT;++slot) {
+        CHECK(aero_create_window(&state,slot,slot+1u,160,100));
+        state.windows[slot].x=80; state.windows[slot].y=80;
+    }
+    CHECK(aero_focus_window(&state,0));
+    CHECK(aero_focus_window(&state,2));
+    CHECK(aero_focus_window(&state,1));
+    CHECK(state.stacking[2]==1 && aero_hit_test(&state,100,90)==1);
+    bool present[AERO_APP_COUNT]={false};
+    for(unsigned int i=0;i<AERO_APP_COUNT;++i) {
+        CHECK(state.stacking[i]<AERO_APP_COUNT && !present[state.stacking[i]]);
+        present[state.stacking[i]]=true;
+    }
+    CHECK(aero_focus_window(&state,0));
+    CHECK(state.stacking[2]==0 && aero_hit_test(&state,100,90)==0);
+    aero_remove_window(&state,0);
+    CHECK(state.focused==1 && aero_hit_test(&state,100,90)==1);
+    for(unsigned int i=0;i<AERO_APP_COUNT;++i) {
+        CHECK(state.stacking[i]<AERO_APP_COUNT);
+        present[i]=false;
+    }
+    for(unsigned int i=0;i<AERO_APP_COUNT;++i) {
+        CHECK(!present[state.stacking[i]]);
+        present[state.stacking[i]]=true;
+    }
+    return 0;
+}
+
+#if defined(_WIN32)
+__declspec(dllexport)
+#endif
+int aero_host_damage_composition_run(void)
+{
+    CHECK(setup_windows()==0);
+    struct aero_window *window=&state.windows[0];
+    uint32_t total=(uint32_t)window->pixel_width*window->pixel_height;
+    for(uint32_t i=0;i<total;++i) { window->pixels[i]=0x00123456u; }
+    state.pointer_visible=true; state.pointer_x=50; state.pointer_y=68;
+    uint32_t full[AERO_TILE_WIDTH*AERO_TILE_HEIGHT];
+    uint32_t exact[12u*14u];
+    uint32_t x=49,y=64;
+    aero_compose_base_tile(&state,0,64,AERO_TILE_WIDTH,AERO_TILE_HEIGHT,full);
+    aero_compose_base_tile(&state,(int32_t)x,(int32_t)y,12,14,exact);
+    for(uint32_t row=0;row<14;++row) {
+        for(uint32_t column=0;column<12;++column) {
+            CHECK(exact[row*12u+column]==full[row*AERO_TILE_WIDTH+(x+column)]);
+        }
+    }
+    aero_compose_tile(&state,0,64,AERO_TILE_WIDTH,AERO_TILE_HEIGHT,full);
+    aero_compose_cursor_tile(&state,(int32_t)x,(int32_t)y,12,14,exact);
+    for(uint32_t row=0;row<14;++row) {
+        for(uint32_t column=0;column<12;++column) {
+            CHECK(exact[row*12u+column]==full[row*AERO_TILE_WIDTH+(x+column)]);
+        }
+    }
     return 0;
 }
 
@@ -224,7 +314,7 @@ int aero_host_controls_run(void)
     CHECK(aero_hit_test(&state,230,140)==0);
     CHECK(aero_next_focus(&state)==0);
     CHECK(aero_restore_minimized(&state)==1);
-    CHECK(!state.windows[1].minimized && state.focused==1 && state.stacking[1]==1);
+    CHECK(!state.windows[1].minimized && state.focused==1 && state.stacking[AERO_APP_COUNT-1]==1);
 
     int32_t old_x=state.windows[1].x,old_y=state.windows[1].y;
     uint16_t old_width=state.windows[1].width,old_height=state.windows[1].height;

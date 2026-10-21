@@ -1,3 +1,4 @@
+param([ValidateSet('tcg','whpx')][string]$Accel='tcg')
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/Common.ps1"
@@ -10,7 +11,7 @@ if (!(Test-Path -LiteralPath $iso -PathType Leaf)) {
 $qemu = Get-Qemu
 $arguments = @(
     '-machine', 'q35,i8042=off',
-    '-accel', 'tcg',
+    '-accel', $Accel,
     '-m', '128M',
     '-smp', '1',
     '-cdrom', $iso,
@@ -30,6 +31,7 @@ $displayArguments = foreach ($argument in $arguments) {
     else { $argument }
 }
 Write-Host ('QEMU command: & "{0}" {1}' -f $qemu, ($displayArguments -join ' '))
+Write-Host "QEMU accelerator: $Accel"
 Write-Host 'At the Seyrix shell, enter: aerocomp'
 Write-Host 'Close QEMU or press Ctrl+C here to stop the session.'
 

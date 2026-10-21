@@ -97,13 +97,16 @@ ipc_handle, sources, 0, 0)`. `GFX_WAIT_GRAPHICS` is bit 0 and
 graphics token or IPC handle must be zero.
 
 `gfx_wait_any_set(token, &set, sources)` extends the same operation to wait on
-up to two owned IPC receive handles atomically with optional graphics input.
+up to three owned IPC receive handles atomically with optional graphics input.
 Set `GFX_WAIT_IPC_SET` instead of `GFX_WAIT_IPC`; the argument is a
-`gfx_ipc_wait_set` with count 1–2, zero reserved fields, distinct nonzero
-handles, and zero unused entries. In this form result bit 0 is graphics, and
-result bits 1 and 2 identify IPC handles 0 and 1. The set selector itself is
-not a result bit. A drained disconnected peer is reported as ready in set mode
-so the caller can retire that channel while continuing to wait on the others;
+`gfx_ipc_wait_set` with count 1–3, zero reserved fields, and distinct nonzero
+handles. Existing two-handle callers retain their 24-byte prefix layout; the
+kernel reads only the counted handles, so they remain compatible with the
+three-handle extension. With count 1, the original unused second slot must
+remain zero. In this form result bit 0 is graphics, and
+result bits 1–3 identify IPC handles 0–2. The set selector itself is not a
+result bit. A drained disconnected peer is reported as ready in set mode so the
+caller can retire that channel while continuing to wait on the others;
 the legacy single-handle form retains its `-PIPE` result after queued messages
 drain.
 

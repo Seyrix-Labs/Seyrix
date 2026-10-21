@@ -78,6 +78,7 @@ int aero_next_focus(const struct aero_state *state);
 int aero_hit_test(const struct aero_state *state,int32_t x,int32_t y);
 bool aero_window_bounds(const struct aero_state *state,unsigned int slot,struct aero_rect *bounds);
 bool aero_window_damage_bounds(const struct aero_state *state,unsigned int slot,struct aero_rect *bounds);
+bool aero_rect_union(const struct aero_rect *left,const struct aero_rect *right,struct aero_rect *result);
 bool aero_minimize_window(struct aero_state *state,unsigned int slot);
 int aero_restore_minimized(struct aero_state *state);
 bool aero_restore_window(struct aero_state *state,unsigned int slot);
@@ -89,6 +90,7 @@ bool aero_begin_resize_request(struct aero_state *state,unsigned int slot,uint32
 bool aero_cancel_resize_request(struct aero_state *state,unsigned int slot,uint32_t serial);
 bool aero_apply_resize_ack(struct aero_state *state,unsigned int slot,const struct ipc_message *message);
 void aero_compose_tile(const struct aero_state *state,int32_t x,int32_t y,uint32_t width,uint32_t height,uint32_t *pixels);
+void aero_compose_base_tile(const struct aero_state *state,int32_t x,int32_t y,uint32_t width,uint32_t height,uint32_t *pixels);
 void aero_compose_cursor_tile(const struct aero_state *state,int32_t x,int32_t y,uint32_t width,uint32_t height,uint32_t *pixels);
 
 #endif

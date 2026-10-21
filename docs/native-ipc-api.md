@@ -47,9 +47,10 @@ Graphics applications that need one blocking loop for both inputs can call
 `<seyrix/graphics.h>`. It returns the ready-source bitmask and leaves both
 queues untouched; use `GFX_EVENT` and `IPC_RECEIVE` to consume data. The legacy
 form supports one IPC handle. `gfx_wait_any_set` uses the same syscall to
-atomically wait on graphics and up to two IPC handles; set-mode readiness bits
-identify each handle, and a disconnected drained channel is reported ready for
-cleanup. Validation and errors are documented in [the native graphics API](native-graphics-api.md).
+atomically wait on graphics and up to three IPC handles; set-mode readiness
+bits identify each handle, and a disconnected drained channel is reported
+ready for cleanup. Existing two-handle callers remain compatible. Validation
+and errors are documented in [the native graphics API](native-graphics-api.md).
 
 Both send and receive block by default. `IPC_NONBLOCK` (1) returns -AGAIN (11)
 on full/empty queues; other flag bits return -INVAL (22). A send source is copied

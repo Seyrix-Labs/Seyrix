@@ -77,16 +77,26 @@ static int64_t wait_any(struct syscall_frame *f,struct process *p)
         if(!f->rdx) { return -SEYRIX_ERR_INVAL; }
         ipc_handles[0]=f->rdx; ipc_count=1;
     } else if(wait_ipc_set) {
-        struct gfx_ipc_wait_set set;
+        struct { uint32_t count, reserved; } set;
+        uint64_t prefix_handles[2]={0};
         if(!f->rdx || !usercopy_from(&set,f->rdx,sizeof(set))) { return -SEYRIX_ERR_FAULT; }
         if(set.reserved || !set.count || set.count>GFX_WAIT_IPC_SET_MAX) { return -SEYRIX_ERR_INVAL; }
         ipc_count=set.count;
-        for(unsigned int i=0;i<GFX_WAIT_IPC_SET_MAX;++i) {
-            if(i<ipc_count) {
-                if(!set.handles[i]) { return -SEYRIX_ERR_INVAL; }
-                ipc_handles[i]=set.handles[i];
-                for(unsigned int j=0;j<i;++j) { if(ipc_handles[j]==ipc_handles[i]) { return -SEYRIX_ERR_INVAL; } }
-            } else if(set.handles[i]) { return -SEYRIX_ERR_INVAL; }
+        uint64_t prefix_address=f->rdx+sizeof(set);
+        if(prefix_address<f->rdx || !usercopy_from(prefix_handles,prefix_address,sizeof(prefix_handles))) {
+            return -SEYRIX_ERR_FAULT;
+        }
+        if(set.count==1 && prefix_handles[1]) { return -SEYRIX_ERR_INVAL; }
+        ipc_handles[0]=prefix_handles[0]; ipc_handles[1]=prefix_handles[1];
+        if(set.count==3) {
+            uint64_t third_address=prefix_address+sizeof(prefix_handles);
+            if(third_address<prefix_address || !usercopy_from(&ipc_handles[2],third_address,sizeof(ipc_handles[2]))) {
+                return -SEYRIX_ERR_FAULT;
+            }
+        }
+        for(unsigned int i=0;i<ipc_count;++i) {
+            if(!ipc_handles[i]) { return -SEYRIX_ERR_INVAL; }
+            for(unsigned int j=0;j<i;++j) { if(ipc_handles[j]==ipc_handles[i]) { return -SEYRIX_ERR_INVAL; } }
         }
     } else if(f->rdx) { return -SEYRIX_ERR_INVAL; }
     if(!wait_graphics && !ipc_count) { return -SEYRIX_ERR_INVAL; }

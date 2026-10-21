@@ -17,8 +17,8 @@ and syscall interfaces remain C.
 
 The shell starts `aerocomp` through the ordinary spawn path, which carries the
 existing graphics capability grant. The compositor queries the validated
-display format and dimensions, creates one 128×64 XRGB8888 output surface, and
-starts `/bin/aero-one` and `/bin/aero-two` with `spawn_ipc`.
+display format and dimensions, creates a 128×64 XRGB8888 output surface and a
+12×14 cursor-damage surface, and starts clients with `spawn_ipc`.
 
 Each child receives only its moved private IPC endpoint and no graphics
 capability. Both apps check that `gfx_acquire()` returns `-ACCESS`. Apps own
@@ -29,7 +29,7 @@ and state.
 
 The bounded application registry contains `/bin/aero-one`, `/bin/aero-two`, and
 `/bin/aero-ui-demo`.
-The compositor can run either or both clients, launch them on demand, focus or
+The compositor can run all three clients, launch them on demand, focus or
 restore a running client's window, close it cooperatively, reap it, and launch
 it again. Duplicate launch requests focus or restore the existing instance.
 The launcher is a shell-owned popup; apps cannot add or impersonate registry
@@ -93,15 +93,21 @@ it does not invert existing pixels. No settings database is used.
 
 `render.c` provides straight-alpha source-over blending, antialiased rounded
 rectangles and rounded clips, three bounded shadow layers, and text drawing.
-The output is still a single 128×64 XRGB8888 tile. Each damaged tile is painted
-from the desktop through visible windows bottom-to-top, then shell chrome and
-the cursor. Window movement and geometry changes redraw old and new bounds
-expanded by the maximum shadow extent. Client pixel messages accumulate a
-bounded batch of up to 64 IPC records and union their content damage before
-recomposition; client updates do not repaint an unchanged shadow. The idle
-event loop blocks on graphics and private IPC readiness. Fullscreen changes
-use a full-display damage pass. There is no framebuffer-sized allocation,
-GPU path, real-time blur, or measured FPS claim.
+The primary output remains a 128×64 XRGB8888 tile. Each tile is painted from
+the desktop through visible windows bottom-to-top, then shell chrome and one
+cursor overlay. Pointer motion restores the old 12×14 composition region and
+overlays the cursor in a 12×14 surface. Window movement and resize union the
+old and new bounds, expand once by the maximum shadow extent, and enqueue that
+damage in the same tile map. Client pixel messages accumulate at most eight IPC records per client
+per compositor pass, union content damage, and mark a bounded per-client tile
+map. The loop composes at most one queued damage tile before returning to input
+dispatch, so a large resize cannot hold the input loop while the whole window
+is redrawn. Geometry and client damage share a round-robin, deduplicated tile
+queue; client updates do not repaint an unchanged shadow. The idle event loop
+blocks on graphics and private IPC readiness. Fullscreen and appearance
+changes use full-display damage passes.
+There is no framebuffer-sized allocation, GPU path, real-time blur, or measured
+FPS claim.
 
 Window corners use a 9-pixel 1× radius and antialiased coverage. Rounded hit
 testing matches the visible frame. The three traffic lights keep their close,
@@ -318,16 +324,21 @@ affecting the compositor or other client.
 ## Blocking, lifecycle, and recovery
 
 The compositor uses `gfx_wait_any_set()` to atomically wait for graphics input
-or private app endpoints. It services ready client IPC before draining at most
-four graphics events per loop, so drawing traffic cannot starve input handling.
+or up to three private app endpoints. It processes at most eight messages from
+each ready endpoint before draining at most four graphics events per loop, so
+continuous client traffic cannot monopolize input handling. One queued damage
+tile is composed between input drains; when local damage remains, the loop
+polls ready IPC and input without blocking before composing the next tile.
 It blocks while idle rather than polling. Client sends are nonblocking so a
 stopped or full client queue cannot stall the compositor. Aero UI blocks on
 app IPC and dispatches up to eight queued messages before one redraw pass,
 coalescing widget damage within the existing bounded queue. Disconnected
-channels are retired after queued messages drain. No kernel wait-set or IPC ABI
-change was required.
+channels are retired after queued messages drain. The wait-set grew from two
+to three handles to match the three-client registry. The kernel reads only the
+counted handle prefix, so existing two-handle callers remain compatible and no
+syscall number or IPC protocol changed.
 
-After both clients exit, the compositor releases and reacquires the graphics
+After all clients exit, the compositor releases and reacquires the graphics
 lease, verifies all four surface slots and the `-NOSPC` limit, and checks that
 IPC endpoints, handles, queued messages, and waiters are reclaimed.
 
@@ -347,9 +358,10 @@ Aero-enabled ISO:
 ./scripts/Run-Aero.ps1
 ```
 
-The launcher prints its complete QEMU command and starts q35/TCG with the same
-xHCI controller, USB keyboard, and USB mouse used by the automated tests. At the
-Seyrix shell, enter `aerocomp` to start the desktop. If the ISO is missing, run
+The launcher prints its complete QEMU command and starts q35/TCG by default
+with the same xHCI controller, USB keyboard, and USB mouse used by the automated
+tests. To try Windows WHPX acceleration, pass `-Accel whpx`. At the Seyrix
+shell, enter `aerocomp` to start the desktop. If the ISO is missing, run
 `./scripts/Build-Phase9A.ps1` first.
 
 The runner executes Phase 9D's host regressions, production Aero UI framework

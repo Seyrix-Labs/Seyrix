@@ -43,7 +43,7 @@ bool aero_state_init(struct aero_state *state,uint32_t width,uint32_t height)
     clear_bytes(state,sizeof(*state));
     state->display_width=width; state->display_height=height;
     state->appearance=AERO_APPEARANCE_LIGHT; state->ui_scale=aero_scale_for_display(width);
-    state->stacking[0]=0; state->stacking[1]=1;
+    for(unsigned int i=0;i<AERO_APP_COUNT;++i) { state->stacking[i]=(uint8_t)i; }
     state->focused=-1; state->pointer_slot=-1; state->last_minimized=-1;
     state->pointer_x=(int32_t)(width/2); state->pointer_y=(int32_t)(height/2);
     return true;
@@ -161,10 +161,12 @@ bool aero_focus_window(struct aero_state *state,unsigned int slot)
 {
     if(!state || slot>=AERO_APP_COUNT || !state->windows[slot].created || state->windows[slot].minimized) { return false; }
     bool changed=state->focused!=(int8_t)slot || state->stacking[AERO_APP_COUNT-1]!=slot;
-    if(state->stacking[AERO_APP_COUNT-1]!=slot) {
-        uint8_t old_top=state->stacking[AERO_APP_COUNT-1];
-        state->stacking[AERO_APP_COUNT-1]=(uint8_t)slot;
-        state->stacking[0]=old_top;
+    unsigned int position=0;
+    while(position<AERO_APP_COUNT && state->stacking[position]!=slot) { ++position; }
+    if(position==AERO_APP_COUNT) { return false; }
+    if(position<AERO_APP_COUNT-1u) {
+        for(unsigned int i=position;i<AERO_APP_COUNT-1u;++i) { state->stacking[i]=state->stacking[i+1u]; }
+        state->stacking[AERO_APP_COUNT-1u]=(uint8_t)slot;
     }
     state->focused=(int8_t)slot;
     return changed;
@@ -201,6 +203,25 @@ bool aero_window_damage_bounds(const struct aero_state *state,unsigned int slot,
        bounds->width>UINT32_MAX-2u*extent || bounds->height>UINT32_MAX-2u*extent) { return false; }
     bounds->x-=(int32_t)extent; bounds->y-=(int32_t)extent;
     bounds->width+=2u*extent; bounds->height+=2u*extent;
+    return true;
+}
+
+bool aero_rect_union(const struct aero_rect *left,const struct aero_rect *right,struct aero_rect *result)
+{
+    if(!left || !right || !result || !left->width || !left->height || !right->width || !right->height) {
+        return false;
+    }
+    int64_t left_edge=left->x<right->x ? left->x : right->x;
+    int64_t top_edge=left->y<right->y ? left->y : right->y;
+    int64_t left_right=(int64_t)left->x+left->width;
+    int64_t right_right=(int64_t)right->x+right->width;
+    int64_t left_bottom=(int64_t)left->y+left->height;
+    int64_t right_bottom=(int64_t)right->y+right->height;
+    int64_t right_edge=left_right>right_right ? left_right : right_right;
+    int64_t bottom_edge=left_bottom>right_bottom ? left_bottom : right_bottom;
+    uint64_t width=(uint64_t)(right_edge-left_edge),height=(uint64_t)(bottom_edge-top_edge);
+    if(width>UINT32_MAX || height>UINT32_MAX) { return false; }
+    *result=(struct aero_rect){(int32_t)left_edge,(int32_t)top_edge,(uint32_t)width,(uint32_t)height};
     return true;
 }
 
@@ -512,14 +533,25 @@ static void draw_window(const struct aero_state *state,unsigned int slot,int32_t
     int64_t right=client_x+destination_width,bottom=client_y+destination_height;
     if(right>(int64_t)tx+width) { right=(int64_t)tx+width; }
     if(bottom>(int64_t)ty+height) { bottom=(int64_t)ty+height; }
-    for(int64_t row=top;row<bottom;++row) {
-        uint64_t dy=(uint64_t)(row-client_y);
-        uint32_t source_y=(uint32_t)(dy*window->pixel_height/destination_height);
-        for(int64_t column=left;column<right;++column) {
-            uint64_t dx=(uint64_t)(column-client_x);
-            uint32_t source_x=(uint32_t)(dx*window->pixel_width/destination_width);
-            uint32_t source=window->pixels[(uint64_t)source_y*window->pixel_width+source_x]&0x00ffffffu;
-            aero_put_pixel(&canvas,(int32_t)column,(int32_t)row,0xff000000u|source);
+    if(left<right && top<bottom) {
+        uint32_t source_columns[AERO_TILE_WIDTH];
+        uint32_t column_count=(uint32_t)(right-left);
+        for(uint32_t column=0;column<column_count;++column) {
+            uint64_t dx=(uint64_t)(left+(int64_t)column-client_x);
+            source_columns[column]=(uint32_t)(dx*window->pixel_width/destination_width);
+        }
+        for(int64_t row=top;row<bottom;++row) {
+            uint64_t dy=(uint64_t)(row-client_y);
+            uint32_t source_y=(uint32_t)(dy*window->pixel_height/destination_height);
+            uint64_t source_offset=(uint64_t)source_y*window->pixel_width;
+            uint64_t destination_offset=(uint64_t)(row-ty)*width+(uint64_t)(left-tx);
+            const uint32_t *source=window->pixels+source_offset;
+            uint32_t *destination=pixels+destination_offset;
+            /* The client area is inset far enough from the rounded outer corners;
+             * the intersections above keep these opaque writes inside this tile. */
+            for(uint32_t column=0;column<column_count;++column) {
+                destination[column]=source[source_columns[column]]&0x00ffffffu;
+            }
         }
     }
     aero_canvas_pop_clip(&canvas);
@@ -549,7 +581,8 @@ void aero_compose_cursor_tile(const struct aero_state *state,int32_t x,int32_t y
     }
 }
 
-void aero_compose_tile(const struct aero_state *state,int32_t x,int32_t y,uint32_t width,uint32_t height,uint32_t *pixels)
+void aero_compose_base_tile(const struct aero_state *state,int32_t x,int32_t y,
+                            uint32_t width,uint32_t height,uint32_t *pixels)
 {
     if(!pixels || width>AERO_TILE_WIDTH || height>AERO_TILE_HEIGHT) { return; }
     struct aero_canvas canvas;
@@ -558,5 +591,10 @@ void aero_compose_tile(const struct aero_state *state,int32_t x,int32_t y,uint32
     aero_fill_rect(&canvas,x,y,width,height,palette->desktop);
     if(!state) { return; }
     for(unsigned int i=0;i<AERO_APP_COUNT;++i) { draw_window(state,state->stacking[i],x,y,width,height,pixels); }
-    draw_cursor(state,x,y,width,height,pixels);
+}
+
+void aero_compose_tile(const struct aero_state *state,int32_t x,int32_t y,uint32_t width,uint32_t height,uint32_t *pixels)
+{
+    aero_compose_base_tile(state,x,y,width,height,pixels);
+    if(state) { draw_cursor(state,x,y,width,height,pixels); }
 }
