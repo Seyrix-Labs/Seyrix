@@ -34,6 +34,7 @@ static struct gfx_event queue[GFX_QUEUE];
 static unsigned int head, used;
 static uint64_t queued_at[GFX_QUEUE], waiter;
 static uint64_t coalesced, depth_max, age_max, present_count, present_pixels;
+static uint64_t present_bytes;
 static uint64_t present_max, render_max, report_last, interval_max, interval_min, intervals;
 static uint64_t frame_max;
 static struct latency_histogram stages[GFX_LATENCY_STAGES];
@@ -308,6 +309,7 @@ int64_t graphics_syscall(struct syscall_frame *f, struct process *p)
         mouse_reports=mouse_events=mouse_consumed=0;
         coalesced=depth_max=age_max=present_count=present_pixels=0;
         present_max=render_max=report_last=interval_max=intervals=waiter=0; interval_min=UINT64_MAX;
+        present_bytes=0;
         frame_max=0; wake_at=dequeue_at=consumed_at=0; wake_timed=consumed_mouse=false;
         for(unsigned int i=0;i<GFX_LATENCY_STAGES;++i) { stages[i]=(struct latency_histogram){0}; }
         pointer_x=(int32_t)display.width/2; pointer_y=(int32_t)display.height/2; pointer_buttons=0;
@@ -344,6 +346,7 @@ int64_t graphics_syscall(struct syscall_frame *f, struct process *p)
         return -SEYRIX_ERR_NOSPC;
     }
     if (f->rdi==GFX_CLOCK) { return (int64_t)latency_time_ns(); }
+    if (f->rdi==GFX_PRESENT_BYTES) { return (int64_t)present_bytes; }
     if (f->rdi==GFX_RENDER_TIME) { maximum(&render_max,f->rdx); graphics_latency_sample(GFX_STAGE_RENDER,f->rdx); return 0; }
     if (f->rdi==GFX_FRAME_TIME) { maximum(&frame_max,f->rdx); return 0; }
     if (f->rdi==GFX_DIAGNOSTICS) {
@@ -405,7 +408,9 @@ int64_t graphics_syscall(struct syscall_frame *f, struct process *p)
                 if (!usercopy_from(staging,s->buffer,(size_t)s->stride*s->height)) { return -SEYRIX_ERR_FAULT; }
                 uint64_t copied=latency_time_ns();
                 graphics_latency_sample(GFX_STAGE_COPY,copied-start);
-                framebuffer_graphics_present(staging,s->width,s->height,present.x,present.y);
+                uint64_t written=framebuffer_graphics_present(staging,s->width,s->height,present.x,present.y);
+                if(written>(uint64_t)INT64_MAX-present_bytes) { present_bytes=INT64_MAX; }
+                else { present_bytes+=written; }
                 graphics_latency_sample(GFX_STAGE_PRESENT,latency_time_ns()-copied);
                 ++present_count; present_pixels+=(uint64_t)s->width*s->height;
                 maximum(&present_max,latency_time_ns()-start); return 0;

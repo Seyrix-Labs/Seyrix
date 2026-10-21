@@ -24,6 +24,7 @@ Structures contain fixed-width integers, with no kernel or device pointers.
 | 14 EVENT_RECEIVED | Ignored | 0; mark software delivery after EVENT |
 | 15 CURSOR_DONE | Ignored | 0; mark completed cursor presentations |
 | 18 CREATE_FRAME | User pointer to 24-byte `gfx_surface` | Positive bounded frame-surface handle |
+| 19 PRESENT_BYTES | Ignored | Cumulative framebuffer bytes written during this lease, saturated at `INT64_MAX` |
 
 Only QUERY and ACQUIRE work without the calling PID's current token. Acquisition
 requires the existing process stdio capability, inherited through the native
@@ -43,8 +44,8 @@ Hardware 16/24/32-bit RGB masks remain private and presentation converts them.
 `gfx_surface` contains uint64_t buffer followed by uint32_t width, height,
 stride and format. The buffer is the application's private RAM, aligned to
 four bytes. `CREATE` remains limited to width 1–256 and height 1–128;
-`CREATE_FRAME` is separately limited to width 1–768 and height 1–512 for the
-compositor's complete initial-window snapshot. Both require stride=width*4 and
+`CREATE_FRAME` is separately limited to width 1–768 and height 1–512 for
+complete window snapshots and bounded horizontal damage batches. Both require stride=width*4 and
 XRGB8888. Creation validates arithmetic and the user address range but does not
 pin or map RAM. The app must retain the buffer until DESTROY; PRESENT
 revalidates and copies all backing bytes. A subsequently unmapped buffer returns
@@ -57,10 +58,16 @@ smaller surface limits.
 The whole surface is staged before drawing. Placement clips on all four edges,
 including extreme signed coordinates. Entirely outside placement succeeds
 without stores. The call completes before user code can modify its buffer on
-the supported single-vCPU machine. The compositor uses `CREATE_FRAME` only for
-one already-composed startup snapshot; it does not enlarge routine client tile
-surfaces. Presentation is not a synchronized frame swap, does not wait for
-vertical blank and may tear at physical scanout.
+the supported single-vCPU machine. Aero uses `CREATE_FRAME` for complete window
+snapshots and for a 512×128 buffer that coalesces adjacent routine damage tiles.
+Presentation is not a synchronized frame swap, does not wait for vertical blank
+and may tear at physical scanout.
+
+`PRESENT_BYTES` reports the exact number of destination bytes written by
+successful presentations in the current lease, after display-edge clipping
+and conversion to the boot framebuffer's 16-, 24-, or 32-bit format. It resets
+on each acquisition and does not include framebuffer writes outside graphics
+presentation.
 
 `gfx_pixel` and `gfx_rect` render into bounded tightly packed private buffers.
 They clip signed coordinates and use 64-bit extent arithmetic. The caller must

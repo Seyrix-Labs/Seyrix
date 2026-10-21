@@ -7,7 +7,7 @@
 #include <seyrix/graphics_abi.h>
 bool framebuffer_graphics_info(struct gfx_display *);
 void framebuffer_graphics_mode(bool);
-void framebuffer_graphics_present(const uint32_t *, unsigned int, unsigned int, int32_t, int32_t);
+uint64_t framebuffer_graphics_present(const uint32_t *, unsigned int, unsigned int, int32_t, int32_t);
 struct console_metrics { uint64_t bytes, reads, full_redraws, rows, cells, characters; };
 void framebuffer_console_write(const char *, size_t);
 void framebuffer_console_flush(void);

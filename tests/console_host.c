@@ -151,7 +151,7 @@ __declspec(dllexport) int console_host_graphics(void)
         struct gfx_display display;CHECK(framebuffer_graphics_info(&display) && display.width==16 && display.height==16);
         framebuffer_graphics_mode(true);framebuffer_console_write("X",1);
         for(size_t i=0;i<sizeof(aperture);++i) {CHECK(aperture[i]==0x5a);}
-        framebuffer_graphics_present(tile,4,4,-2,-2);
+        CHECK(framebuffer_graphics_present(tile,4,4,-2,-2)==4u*(bpp/8u));
         uint32_t packed=fb_pack(&screen,255,0,0);
         for(unsigned int y=0;y<16;++y) {
             for(unsigned int x=0;x<16;++x) {
@@ -162,7 +162,7 @@ __declspec(dllexport) int console_host_graphics(void)
             }
             for(unsigned int x=16*(bpp/8);x<pitch;++x) {CHECK(aperture[16+y*pitch+x]==0x5a);}
         }
-        framebuffer_graphics_present(tile,4,4,INT32_MIN,INT32_MAX);
+        CHECK(framebuffer_graphics_present(tile,4,4,INT32_MIN,INT32_MAX)==0);
         CHECK(aperture[16]==(uint8_t)packed);
         framebuffer_graphics_mode(false);CHECK(!graphics_mode && display_valid[0]);
         CHECK(console_model_cell(&console,0,0).character=='X');

@@ -823,8 +823,9 @@ void framebuffer_graphics_mode(bool enabled)
     }
     spin_unlock_irqrestore(&console_lock,f);
 }
-void framebuffer_graphics_present(const uint32_t *data,unsigned int width,unsigned int height,int32_t x,int32_t y)
+uint64_t framebuffer_graphics_present(const uint32_t *data,unsigned int width,unsigned int height,int32_t x,int32_t y)
 {
+    uint64_t written_bytes=0;
     irq_state f=spin_lock_irqsave(&console_lock);
     if (graphics_mode && width<=GFX_FRAME_WIDTH_MAX && height<=GFX_FRAME_HEIGHT_MAX) {
         graphics_writer=true;
@@ -867,6 +868,7 @@ void framebuffer_graphics_present(const uint32_t *data,unsigned int width,unsign
                 }
                 if(remaining&1u) { *destination=*source; }
                 metrics.bytes+=(uint64_t)column_count*4u;
+                written_bytes+=(uint64_t)column_count*4u;
             }
         } else {
             for (unsigned int row=0;row<height;++row) {
@@ -877,10 +879,12 @@ void framebuffer_graphics_present(const uint32_t *data,unsigned int width,unsign
                     if (dx<0 || (uint64_t)dx>=screen.width) { continue; }
                     uint32_t c=data[(uint64_t)row*width+column];
                     pixel((uint64_t)dx,(uint64_t)dy,fb_pack(&screen,(uint8_t)(c>>16),(uint8_t)(c>>8),(uint8_t)c));
+                    written_bytes+=screen.bpp/8u;
                 }
             }
         }
         graphics_writer=false; __asm__ volatile("sfence":::"memory");
     }
     spin_unlock_irqrestore(&console_lock,f);
+    return written_bytes;
 }

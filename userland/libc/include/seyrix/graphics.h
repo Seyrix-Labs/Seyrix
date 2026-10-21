@@ -17,6 +17,8 @@ static inline int64_t gfx_destroy(uint64_t token,uint64_t handle)
 { return gfx_call(GFX_DESTROY,token,handle); }
 static inline int64_t gfx_present(uint64_t token,uint64_t handle,int32_t x,int32_t y)
 { struct gfx_present p={handle,x,y}; return gfx_call(GFX_PRESENT,token,(uint64_t)&p); }
+static inline int64_t gfx_present_bytes(uint64_t token)
+{ return gfx_call(GFX_PRESENT_BYTES,token,0); }
 static inline int64_t gfx_event(uint64_t token,struct gfx_event *event)
 { return gfx_call(GFX_EVENT,token,(uint64_t)event); }
 /* Return GFX_WAIT_GRAPHICS, GFX_WAIT_IPC, or both; negative Seyrix error on

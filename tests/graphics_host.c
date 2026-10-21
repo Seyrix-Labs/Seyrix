@@ -46,8 +46,14 @@ bool usercopy_to(uint64_t dst,const void *src,size_t n)
 bool framebuffer_graphics_info(struct gfx_display *d)
 { *d=(struct gfx_display){1024,768,GFX_XRGB8888,GFX_WIDTH_MAX,GFX_HEIGHT_MAX,0}; return available; }
 void framebuffer_graphics_mode(bool enabled) { mode=enabled; restores+=!enabled; }
-void framebuffer_graphics_present(const uint32_t *p,unsigned int w,unsigned int h,int32_t x,int32_t y)
-{ ++presentations;presented_width=w;presented_height=h;first=p[0];dest_x=x;dest_y=y; }
+uint64_t framebuffer_graphics_present(const uint32_t *p,unsigned int w,unsigned int h,int32_t x,int32_t y)
+{
+    ++presentations;presented_width=w;presented_height=h;first=p[0];dest_x=x;dest_y=y;
+    int64_t left=x,right=(int64_t)x+w,top=y,bottom=(int64_t)y+h;
+    if(left<0) { left=0; } if(top<0) { top=0; }
+    if(right>1024) { right=1024; } if(bottom>768) { bottom=768; }
+    return left<right && top<bottom ? (uint64_t)(right-left)*(uint64_t)(bottom-top)*4u : 0;
+}
 static struct process p={.pid=11,.stdio=true,.capabilities=PROCESS_CAP_GRAPHICS},other={.pid=12,.stdio=true,.capabilities=PROCESS_CAP_GRAPHICS},third={.pid=13,.stdio=true},fourth={.pid=14,.stdio=true};
 static int64_t call(struct process *process,uint64_t op,uint64_t token,uint64_t argument)
 { struct syscall_frame f={.rdi=op,.rsi=token,.rdx=argument};return graphics_syscall(&f,process); }
@@ -148,7 +154,11 @@ __declspec(dllexport) int graphics_host_test(void)
     struct gfx_present present={handles[0],INT32_MIN,INT32_MAX};PUT(0x400040,present);
     ((uint32_t *)(void *)(ram+4096))[0]=0x123456;
     CHECK(call(&p,GFX_PRESENT,(uint64_t)lease,0x400040)==0 && presentations==1 && first==0x123456 && dest_x==INT32_MIN && dest_y==INT32_MAX);
-    fail_copy=true;CHECK(call(&p,GFX_PRESENT,(uint64_t)lease,0x400040)==-SEYRIX_ERR_FAULT && presentations==1);fail_copy=false;
+    CHECK(call(&p,GFX_PRESENT_BYTES,(uint64_t)lease,0)==0);
+    present.x=10;present.y=20;PUT(0x400040,present);
+    CHECK(call(&p,GFX_PRESENT,(uint64_t)lease,0x400040)==0 && presentations==2);
+    CHECK(call(&p,GFX_PRESENT_BYTES,(uint64_t)lease,0)==32768);
+    fail_copy=true;CHECK(call(&p,GFX_PRESENT,(uint64_t)lease,0x400040)==-SEYRIX_ERR_FAULT && presentations==2);fail_copy=false;
     CHECK(call(&p,GFX_DESTROY,(uint64_t)lease,handles[0])==0);
     CHECK(call(&p,GFX_PRESENT,(uint64_t)lease,0x400040)==-SEYRIX_ERR_BADF);
     PUT(0x400000,s);int64_t replacement=call(&p,GFX_CREATE,(uint64_t)lease,0x400000);CHECK(replacement>0 && (uint64_t)replacement!=handles[0]);
@@ -286,6 +296,7 @@ __declspec(dllexport) int graphics_latency_test(void)
     int64_t next=call(&p,GFX_ACQUIRE,0,0); CHECK(next>lease);
     CHECK(call(&p,GFX_DIAGNOSTICS,(uint64_t)next,0x400200)==0);
     CHECK(usercopy_from(&d,0x400200,sizeof(d)) && !d.coalesced && !d.dropped && !d.event_age_max_ns && !d.presentations);
+    CHECK(call(&p,GFX_PRESENT_BYTES,(uint64_t)next,0)==0);
     CHECK(call(&p,GFX_EVENT,(uint64_t)next,0x400100)==1);
     CHECK(usercopy_from(&e,0x400100,sizeof(e)) && e.type==GFX_RESYNC && !e.buttons && e.x==512);
     CHECK(call(&p,GFX_EVENT,(uint64_t)next,0x400100)==0);
