@@ -5,7 +5,7 @@
 #include "protocol.h"
 #include "appearance.h"
 
-#define AERO_APP_COUNT 2u
+#define AERO_APP_COUNT 3u
 #define AERO_TILE_WIDTH 128u
 #define AERO_TILE_HEIGHT 64u
 #define AERO_DISPLAY_WIDTH_MAX 4096u
@@ -22,6 +22,7 @@
 #define AERO_RESIZE_EDGE 5u
 #define AERO_CONTROL_SIZE 10u
 #define AERO_CONTROL_GAP 4u
+#define AERO_WINDOW_TITLE_CAPACITY 64u
 
 #define AERO_RESIZE_LEFT 1u
 #define AERO_RESIZE_RIGHT 2u
@@ -43,6 +44,7 @@ struct aero_window {
     uint16_t resize_width, resize_height;
     uint32_t resize_serial;
     bool created, ready, minimized, fullscreen, resize_pending;
+    char title[AERO_WINDOW_TITLE_CAPACITY];
     uint32_t pixels[AERO_CLIENT_PIXELS_MAX];
 };
 
@@ -68,6 +70,7 @@ bool aero_state_init(struct aero_state *state,uint32_t width,uint32_t height);
 bool aero_set_work_area(struct aero_state *state,uint16_t top,uint16_t bottom);
 bool aero_set_appearance(struct aero_state *state,uint8_t appearance);
 bool aero_create_window(struct aero_state *state,unsigned int slot,uint32_t id,uint16_t width,uint16_t height);
+bool aero_set_window_title(struct aero_state *state,unsigned int slot,const char *title,uint16_t length);
 void aero_remove_window(struct aero_state *state,unsigned int slot);
 bool aero_apply_pixel_message(struct aero_state *state,unsigned int slot,const struct ipc_message *message);
 bool aero_focus_window(struct aero_state *state,unsigned int slot);

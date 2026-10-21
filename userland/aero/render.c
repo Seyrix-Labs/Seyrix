@@ -9,8 +9,8 @@ static int64_t min_i64(int64_t a,int64_t b) { return a<b ? a : b; }
 bool aero_canvas_init(struct aero_canvas *canvas,uint32_t *pixels,uint32_t width,uint32_t height,
                       uint32_t stride,int32_t origin_x,int32_t origin_y)
 {
-    if(!canvas || !pixels || !width || !height || width>AERO_RENDER_TILE_WIDTH_MAX ||
-       height>AERO_RENDER_TILE_HEIGHT_MAX || stride<width) { return false; }
+    if(!canvas || !pixels || !width || !height || width>AERO_RENDER_WIDTH_MAX ||
+       height>AERO_RENDER_HEIGHT_MAX || stride<width) { return false; }
     *canvas=(struct aero_canvas){.pixels=pixels,.width=width,.height=height,.stride=stride,
         .origin_x=origin_x,.origin_y=origin_y};
     return true;
@@ -236,23 +236,38 @@ static const uint8_t *next_utf8(const uint8_t *text,uint32_t *codepoint)
     *codepoint=value; return text+count;
 }
 
-static unsigned int font_index(uint32_t codepoint)
+struct aero_glyph { const uint8_t *coverage,*advances; unsigned int index; };
+
+static struct aero_glyph font_glyph(uint32_t codepoint,uint8_t weight)
 {
-    return codepoint>=AERO_FONT_FIRST_CODEPOINT && codepoint<AERO_FONT_FIRST_CODEPOINT+AERO_FONT_ASCII_COUNT ?
-        (unsigned int)(codepoint-AERO_FONT_FIRST_CODEPOINT) : AERO_FONT_REPLACEMENT_INDEX;
+    if(codepoint>=AERO_FONT_FIRST_CODEPOINT &&
+       codepoint<AERO_FONT_FIRST_CODEPOINT+AERO_FONT_ASCII_COUNT) {
+        if(weight==AERO_FONT_WEIGHT_SEMIBOLD) {
+            return (struct aero_glyph){aero_inter_semibold_coverage_4bpp,aero_inter_semibold_advance,
+                (unsigned int)(codepoint-AERO_FONT_FIRST_CODEPOINT)};
+        }
+        return (struct aero_glyph){aero_inter_regular_coverage_4bpp,aero_inter_regular_advance,
+            (unsigned int)(codepoint-AERO_FONT_FIRST_CODEPOINT)};
+    }
+    unsigned int index=AERO_FONT_FALLBACK_REPLACEMENT_INDEX;
+    if(codepoint>=AERO_FONT_FALLBACK_LATIN1_FIRST &&
+       codepoint<AERO_FONT_FALLBACK_LATIN1_FIRST+AERO_FONT_FALLBACK_LATIN1_COUNT) {
+        index=AERO_FONT_ASCII_COUNT+(unsigned int)(codepoint-AERO_FONT_FALLBACK_LATIN1_FIRST);
+    }
+    return (struct aero_glyph){aero_noto_fallback_coverage_4bpp,aero_noto_fallback_advance,index};
 }
 
-static uint8_t font_sample(unsigned int glyph,int32_t x,int32_t y)
+static uint8_t font_sample(const struct aero_glyph *glyph,int32_t x,int32_t y)
 {
     if(x<0 || y<0 || x>=(int32_t)AERO_FONT_CELL_WIDTH || y>=(int32_t)AERO_FONT_CELL_HEIGHT) { return 0; }
-    uint64_t pixel=(uint64_t)glyph*AERO_FONT_CELL_WIDTH*AERO_FONT_CELL_HEIGHT+
+    uint64_t pixel=(uint64_t)glyph->index*AERO_FONT_CELL_WIDTH*AERO_FONT_CELL_HEIGHT+
         (uint64_t)(unsigned int)y*AERO_FONT_CELL_WIDTH+(unsigned int)x;
-    uint8_t packed=aero_font_coverage_4bpp[pixel/2u];
+    uint8_t packed=glyph->coverage[pixel/2u];
     uint8_t value=(pixel&1u) ? (packed&15u) : (packed>>4);
     return (uint8_t)(value*17u);
 }
 
-static uint8_t font_sample_scaled(unsigned int glyph,int32_t x,int32_t y,uint8_t scale)
+static uint8_t font_sample_scaled(const struct aero_glyph *glyph,int32_t x,int32_t y,uint8_t scale)
 {
     if(scale<=1) { return font_sample(glyph,x,y); }
     int32_t fx=((2*x+1)*128)/(int32_t)scale-128;
@@ -267,26 +282,29 @@ static uint8_t font_sample_scaled(unsigned int glyph,int32_t x,int32_t y,uint8_t
     return (uint8_t)((top*(256u-wy)+bottom*wy+128u)/256u);
 }
 
-static int32_t text_advance(unsigned int glyph,uint8_t scale)
-{
-    return (int32_t)aero_font_advance[glyph]*(scale ? scale : 1u);
-}
+static int32_t glyph_advance(const struct aero_glyph *glyph,uint8_t scale)
+{ return (int32_t)glyph->advances[glyph->index]*(scale ? scale : 1u); }
 
-int32_t aero_text_width(const char *utf8,uint8_t scale)
+int32_t aero_text_width_weight(const char *utf8,uint8_t scale,uint8_t weight)
 {
     if(!utf8) { return 0; }
     if(!scale) { scale=1; }
+    if(scale>3) { scale=3; }
     int64_t width=0; const uint8_t *at=(const uint8_t *)utf8;
     while(*at) {
         uint32_t codepoint=0; at=next_utf8(at,&codepoint);
-        width+=text_advance(font_index(codepoint),scale);
+        struct aero_glyph glyph=font_glyph(codepoint,weight);
+        width+=glyph_advance(&glyph,scale);
         if(width>INT32_MAX) { return INT32_MAX; }
     }
     return (int32_t)width;
 }
 
-int32_t aero_draw_text(struct aero_canvas *canvas,int32_t x,int32_t y,const char *utf8,
-                       uint32_t argb,uint8_t scale)
+int32_t aero_text_width(const char *utf8,uint8_t scale)
+{ return aero_text_width_weight(utf8,scale,AERO_FONT_WEIGHT_REGULAR); }
+
+int32_t aero_draw_text_weight(struct aero_canvas *canvas,int32_t x,int32_t y,const char *utf8,
+                              uint32_t argb,uint8_t scale,uint8_t weight)
 {
     if(!canvas || !utf8) { return x; }
     if(!scale) { scale=1; }
@@ -296,7 +314,7 @@ int32_t aero_draw_text(struct aero_canvas *canvas,int32_t x,int32_t y,const char
     int64_t cursor=x; const uint8_t *at=(const uint8_t *)utf8;
     while(*at) {
         uint32_t codepoint=0; at=next_utf8(at,&codepoint);
-        unsigned int glyph=font_index(codepoint);
+        struct aero_glyph glyph=font_glyph(codepoint,weight);
         int64_t glyph_width=(int64_t)AERO_FONT_CELL_WIDTH*scale;
         int64_t glyph_height=(int64_t)AERO_FONT_CELL_HEIGHT*scale;
         int64_t left=max_i64(cursor,clip_left),right=min_i64(cursor+glyph_width,clip_right);
@@ -306,12 +324,16 @@ int32_t aero_draw_text(struct aero_canvas *canvas,int32_t x,int32_t y,const char
             for(int64_t target_x=left;target_x<right;++target_x) {
                 if(target_x<INT32_MIN || target_x>INT32_MAX || target_y<INT32_MIN || target_y>INT32_MAX) { continue; }
                 uint32_t column=(uint32_t)(target_x-cursor);
-                uint8_t coverage=font_sample_scaled(glyph,(int32_t)column,(int32_t)row,scale);
+                uint8_t coverage=font_sample_scaled(&glyph,(int32_t)column,(int32_t)row,scale);
                 if(coverage) { put_coverage(canvas,(int32_t)target_x,(int32_t)target_y,argb,coverage); }
             }
         }
-        cursor+=text_advance(glyph,scale);
+        cursor+=glyph_advance(&glyph,scale);
         if(cursor>INT32_MAX) { return INT32_MAX; }
     }
     return (int32_t)cursor;
 }
+
+int32_t aero_draw_text(struct aero_canvas *canvas,int32_t x,int32_t y,const char *utf8,
+                       uint32_t argb,uint8_t scale)
+{ return aero_draw_text_weight(canvas,x,y,utf8,argb,scale,AERO_FONT_WEIGHT_REGULAR); }

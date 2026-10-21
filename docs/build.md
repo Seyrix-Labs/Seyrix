@@ -65,6 +65,40 @@ ISO builds pin volume and file timestamps to 2000-01-01 and use a stable,
 profile-specific GPT disk GUID, so identical inputs produce byte-identical ISO
 files without giving the separate profiles the same disk identity.
 
+## Aero native application workflow
+
+Build the Aero-enabled canonical ISO, which contains the C compositor, Aero UI
+C++ framework demo, and existing native C applications:
+
+```powershell
+.\scripts\Build-Phase9A.ps1
+.\tests\Phase9EHost.ps1
+.\tests\Phase9E.ps1 -HostOnly
+.\tests\Phase9E.ps1
+```
+
+`Phase9E.ps1` runs prior Phase 9D host regressions and production Aero UI host
+checks. Without `-HostOnly`, it rebuilds `build/seyrix.iso`, then runs BIOS
+QEMU at 64/128/256 MiB and UEFI QEMU at 128 MiB with QMP interaction and
+screenshots. It attaches no physical disks. Evidence is saved in
+`build/verification/phase9e/`.
+
+To build another native C++ Aero UI program, include `<aero/aero.hpp>` and use
+the framework's per-application widget factory, then link the library and C
+renderer through `Build-App.ps1 -AeroUi`:
+
+```powershell
+.\scripts\Build-App.ps1 -Source .\userland\apps\aero-ui-demo\main.cpp `
+  -Output .\build\aero-ui-demo.elf -AeroUi
+```
+
+To interact with the desktop, run the canonical ISO in the existing configured
+SDL/xHCI launcher and enter `aerocomp` at the Seyrix shell:
+
+```powershell
+.\scripts\Run-Aero.ps1
+```
+
 `Clean.ps1` is a dry run by default. It reports build-directory and volume free
 space, then lists only reproducible build outputs and the exact ISO staging
 directories it would remove. Add `-Apply` to receive a typed confirmation

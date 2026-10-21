@@ -71,7 +71,7 @@ bool aero_create_window(struct aero_state *state,unsigned int slot,uint32_t id,u
     uint32_t ow=(uint32_t)width+frame_width(state);
     uint32_t oh=(uint32_t)height+frame_height(state);
     if(ow>state->display_width || oh>state->display_height-state->work_top-state->work_bottom) { return false; }
-    int32_t x=slot ? 220 : 40,y=slot ? 120 : 40;
+    int32_t x=40+(int32_t)slot*180,y=40+(int32_t)slot*80;
     if((uint64_t)x+ow>state->display_width) { x=(int32_t)(state->display_width-ow); }
     if(y<(int32_t)state->work_top) { y=state->work_top; }
     if((uint64_t)y+oh>state->display_height-state->work_bottom) {
@@ -82,9 +82,30 @@ bool aero_create_window(struct aero_state *state,unsigned int slot,uint32_t id,u
     clear_bytes(window,sizeof(*window));
     window->id=id; window->width=width; window->height=height;
     window->pixel_width=width; window->pixel_height=height;
+    static const char *const default_titles[AERO_APP_COUNT]={"AERO ONE","AERO TWO","Aero UI Demo"};
+    const char *title=default_titles[slot];
+    uint32_t title_index=0;
+    while(title[title_index] && title_index<AERO_WINDOW_TITLE_CAPACITY-1u) {
+        window->title[title_index]=title[title_index]; ++title_index;
+    }
+    window->title[title_index]=0;
     window->x=x; window->y=y; window->created=true;
     uint32_t empty=aero_palette_for(state->appearance)->secondary&0x00ffffffu;
     for(uint32_t i=0;i<(uint32_t)width*height;++i) { window->pixels[i]=empty; }
+    return true;
+}
+
+bool aero_set_window_title(struct aero_state *state,unsigned int slot,const char *title,uint16_t length)
+{
+    if(!state || slot>=AERO_APP_COUNT || !state->windows[slot].created || !title ||
+       length>=AERO_WINDOW_TITLE_CAPACITY) { return false; }
+    struct aero_window *window=&state->windows[slot];
+    for(uint16_t i=0;i<length;++i) {
+        uint8_t character=(uint8_t)title[i];
+        if(character<0x20u || character>0x7eu) { return false; }
+        window->title[i]=(char)character;
+    }
+    window->title[length]=0;
     return true;
 }
 
@@ -462,11 +483,10 @@ static void draw_window(const struct aero_state *state,unsigned int slot,int32_t
                 bounds.width-2u,1u,palette->border);
         }
     }
-    const char *name=slot ? "AERO 2" : "AERO 1";
     int32_t title_y=bounds.y+((int32_t)metrics->window_title_height-
         (int32_t)(AERO_FONT_CELL_HEIGHT*metrics->scale))/2;
-    (void)aero_draw_text(&canvas,bounds.x+(int32_t)(8u*metrics->scale),title_y,name,
-        palette->text,metrics->scale);
+    (void)aero_draw_text_weight(&canvas,bounds.x+(int32_t)(8u*metrics->scale),title_y,window->title,
+        palette->text,metrics->scale,AERO_FONT_WEIGHT_SEMIBOLD);
     int32_t control_step=metrics->control_step;
     int32_t control_margin=(int32_t)metrics->window_radius+2*(int32_t)metrics->scale;
     int32_t controls_x=bounds.x+(int32_t)bounds.width-

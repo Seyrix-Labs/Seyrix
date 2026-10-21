@@ -66,11 +66,17 @@ struct gfx_latency_diagnostics {
     uint64_t resolution_ns, tsc_hz;
     struct gfx_latency_stage stages[GFX_LATENCY_STAGES];
 };
-_Static_assert(sizeof(struct gfx_latency_diagnostics)==336, "Latency diagnostic ABI");
-_Static_assert(sizeof(struct gfx_diagnostics)==104, "Diagnostic ABI");
-_Static_assert(sizeof(struct gfx_display)==24, "Display ABI");
-_Static_assert(sizeof(struct gfx_surface)==24, "Surface ABI");
-_Static_assert(sizeof(struct gfx_present)==16, "Present ABI");
-_Static_assert(sizeof(struct gfx_event)==40, "Event ABI");
-_Static_assert(sizeof(struct gfx_ipc_wait_set)==24, "IPC wait set ABI");
+#ifdef __cplusplus
+#define SEYRIX_GFX_STATIC_ASSERT static_assert
+#else
+#define SEYRIX_GFX_STATIC_ASSERT _Static_assert
+#endif
+SEYRIX_GFX_STATIC_ASSERT(sizeof(struct gfx_latency_diagnostics)==336, "Latency diagnostic ABI");
+SEYRIX_GFX_STATIC_ASSERT(sizeof(struct gfx_diagnostics)==104, "Diagnostic ABI");
+SEYRIX_GFX_STATIC_ASSERT(sizeof(struct gfx_display)==24, "Display ABI");
+SEYRIX_GFX_STATIC_ASSERT(sizeof(struct gfx_surface)==24, "Surface ABI");
+SEYRIX_GFX_STATIC_ASSERT(sizeof(struct gfx_present)==16, "Present ABI");
+SEYRIX_GFX_STATIC_ASSERT(sizeof(struct gfx_event)==40, "Event ABI");
+SEYRIX_GFX_STATIC_ASSERT(sizeof(struct gfx_ipc_wait_set)==24, "IPC wait set ABI");
+#undef SEYRIX_GFX_STATIC_ASSERT
 #endif

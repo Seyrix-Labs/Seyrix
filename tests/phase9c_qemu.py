@@ -155,7 +155,10 @@ def wait_pixel(x,y,expected,label,timeout=12):
         image=take(label)
         last=pixel(image,x,y)
         if near(last,expected): return image
-        (out/result['screenshots'].pop()).unlink(missing_ok=True)
+        if time.monotonic()+.15<deadline:
+            (out/result['screenshots'].pop()).unlink(missing_ok=True)
+        else:
+            break
         time.sleep(.12)
     raise AssertionError(f'pixel {(x,y)} expected {expected}, observed {last}')
 
@@ -168,6 +171,44 @@ def wait_same(x,y,baseline,label,timeout=12):
         (out/result['screenshots'].pop()).unlink(missing_ok=True)
         time.sleep(.12)
     raise AssertionError(f'pixel {(x,y)} expected baseline {expected}, observed {last}')
+
+def ink_count(image,x0,y0,x1,y1):
+    return sum(1 for y in range(y0,y1) for x in range(x0,x1)
+               if pixel(image,x,y)[0]<150 and pixel(image,x,y)[1]<170 and pixel(image,x,y)[2]<180)
+
+def region_equal(left,right,x,y,width,height):
+    return all(pixel(left,px,py)==pixel(right,px,py)
+               for py in range(y,y+height) for px in range(x,x+width))
+
+def wait_region_change(baseline,box,label,timeout=12):
+    x,y,width,height=box
+    deadline=time.monotonic()+timeout
+    while time.monotonic()<deadline:
+        image=take(label)
+        if not region_equal(baseline,image,x,y,width,height): return image
+        (out/result['screenshots'].pop()).unlink(missing_ok=True)
+        time.sleep(.12)
+    raise AssertionError(f'region {box} did not change after {label}')
+
+def wait_region_equal(baseline,box,label,timeout=12):
+    x,y,width,height=box
+    deadline=time.monotonic()+timeout
+    while time.monotonic()<deadline:
+        image=take(label)
+        if region_equal(baseline,image,x,y,width,height): return image
+        (out/result['screenshots'].pop()).unlink(missing_ok=True)
+        time.sleep(.12)
+    raise AssertionError(f'region {box} did not settle to its baseline after {label}')
+
+def wait_no_ink(box,label,timeout=15):
+    x0,y0,x1,y1=box
+    deadline=time.monotonic()+timeout
+    while time.monotonic()<deadline:
+        image=take(label)
+        if ink_count(image,x0,y0,x1,y1)==0: return image
+        (out/result['screenshots'].pop()).unlink(missing_ok=True)
+        time.sleep(.12)
+    raise AssertionError(f'text region {box} did not clear after {label}')
 
 try:
     command('qmp_capabilities')
@@ -209,13 +250,13 @@ try:
     expect(light_again,500,0,light_menu)
     assert pixel(light_again,640,788)==light_dock,('Light Dock did not restore',pixel(light_again,640,788),light_dock)
 
-    click(590,760)
-    launcher=wait_pixel(780,340,(237,241,245),'launcher-open')
+    click(568,760)
+    launcher=wait_pixel(780,340,(200,221,242),'launcher-open')
     click(550,366)
     wait('AERO_APP_READY id=1',1,60)
     one=wait_pixel(50,70,(115,199,231),'one-launched')
     expect(one,200,48,(238,245,251))
-    expect(one,640,789,(40,123,209))
+    expect(one,616,789,(40,123,209))
     click(25,10);click(30,110)
     wait('AERO_APPEARANCE DARK',2,20)
     one_dark=take('window-dark-mode')
@@ -227,13 +268,13 @@ try:
     one=take('window-light-mode-restored')
     expect(one,200,48,(238,245,251))
     expect(one,50,70,(115,199,231))
-    click(638,760)
+    click(616,760)
     assert serial_text().count('AERO_APP_LAUNCH id=1')==1,'duplicate launch'
 
     click(343,48)
     minimized=wait_pixel(50,70,light_desktop,'one-minimized')
     expect_same(minimized,1200,400,initial)
-    click(638,760)
+    click(616,760)
     wait_pixel(50,70,(115,199,231),'one-dock-restored')
 
     drag(100,50,140,80)
@@ -257,30 +298,72 @@ try:
     expect(dismissed,90,100,(115,199,231))
 
     send_key('meta_l-l')
-    wait_pixel(780,340,(237,241,245),'shortcut-launcher')
+    wait_pixel(780,340,(200,221,242),'shortcut-launcher')
     send_key('down');send_key('ret')
     wait('AERO_APP_READY id=2',1,60)
     two=wait_pixel(500,250,(212,154,55),'two-launched')
-    expect(two,686,789,(40,123,209))
+    expect(two,664,789,(40,123,209))
     send_key('f12')
     wait('AERO_APP_EXIT id=2 status=134',1,30)
-    crashed=wait_same(686,789,initial,'two-crash-cleanup')
+    crashed=wait_same(664,789,initial,'two-crash-cleanup')
     expect(crashed,90,100,(115,199,231))
 
-    click(686,760)
+    click(664,760)
     wait('AERO_APP_READY id=2',2,60)
     assert serial_text().count('AERO_APP_LAUNCH id=2')==2
     click(230,10);click(225,89)
     wait('AERO_APP_EXIT id=2 status=0',1,30)
-    wait_same(686,789,initial,'two-closed')
+    wait_same(664,789,initial,'two-closed')
     click(414,78)
     wait('AERO_APP_EXIT id=1 status=0',1,30)
     wait_same(640,789,initial,'one-closed')
-    click(638,760)
+    click(616,760)
     wait('AERO_APP_READY id=1',2,60)
     assert serial_text().count('AERO_APP_LAUNCH id=1')==2
     click(334,48)
     wait('AERO_APP_EXIT id=1 status=0',2,30)
+    click(712,760)
+    wait('AERO_APP_READY id=3',1,90)
+    demo=take('aero-ui-demo-light')
+    expect(demo,1020,260,(253,254,254))
+    assert ink_count(demo,405,200,530,218)>=100,'Inter window title is not visible'
+    assert ink_count(demo,416,228,550,260)>=12,'Inter demo heading is not visible'
+    expect(demo,449,408,(40,123,209))
+
+    click(25,10);click(30,110)
+    wait('AERO_APPEARANCE DARK',3,20)
+    demo_dark=wait_pixel(1020,572,(37,45,56),'aero-ui-demo-dark',45)
+    expect(demo_dark,1020,260,(37,45,56))
+    expect(demo_dark,449,408,(98,169,245))
+    click(25,10);click(30,110)
+    wait('AERO_APPEARANCE LIGHT',3,20)
+    demo=wait_pixel(1020,572,(253,254,254),'aero-ui-demo-light-restored',45)
+    expect(demo,1020,260,(253,254,254))
+
+    click(450,320)
+    field_before_type=take('aero-ui-demo-field-focused')
+    send_key('a');send_key('b');send_key('c')
+    typed=wait_region_change(field_before_type,(422,310,100,18),'aero-ui-demo-keyboard-input',30)
+    assert ink_count(typed,422,310,500,328)>=4,'keyboard input did not render in the text field'
+    drag(490,360,770,500)
+    released_outside=wait_pixel(430,350,(237,241,245),'aero-ui-demo-release-outside',30)
+    wait_region_equal(typed,(416,274,520,24),'aero-ui-demo-release-kept-label',30)
+    move_mouse_to(490,360)
+    wait_region_change(released_outside,(420,346,130,26),'aero-ui-demo-update-hover',15)
+    before_update=take('aero-ui-demo-before-update')
+    click(490,360)
+    changed=wait_region_change(before_update,(416,274,520,24),'aero-ui-demo-updated-label',30)
+    assert ink_count(changed,416,274,900,294)>0,'updated label text is missing'
+    click(640,360)
+    cleared=wait_no_ink((422,310,500,328),'aero-ui-demo-cleared-field',30)
+
+    drag(1046,400,1006,400)
+    resized=wait_pixel(1020,260,(232,238,245),'aero-ui-demo-resized')
+    expect(resized,449,408,(40,123,209))
+    send_key('esc')
+    wait('AERO_APP_EXIT id=3 status=0',1,30)
+    demo_closed=take('aero-ui-demo-closed')
+    expect(demo_closed,900,250,(232,238,245))
     click(25,10);click(30,89)
     wait('AERO_GRAPHICS_CLEANUP PASS',1,30)
     wait('AERO_IPC_CLEANUP PASS',1,30)

@@ -229,6 +229,7 @@ static const struct aero_icon icons[AERO_ICON_COUNT]={
     {AERO_ICON_SOURCE_WIDTH,AERO_ICON_SOURCE_HEIGHT,icon_0},
     {AERO_ICON_SOURCE_WIDTH,AERO_ICON_SOURCE_HEIGHT,icon_1},
     {AERO_ICON_SOURCE_WIDTH,AERO_ICON_SOURCE_HEIGHT,icon_2},
+    {AERO_ICON_SOURCE_WIDTH,AERO_ICON_SOURCE_HEIGHT,icon_2},
 };
 
 const struct aero_icon *aero_icon_get(enum aero_icon_id id)

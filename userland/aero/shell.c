@@ -21,7 +21,8 @@ struct aero_rect aero_shell_dock_rect(const struct aero_state *state)
     if(!state) { return (struct aero_rect){0}; }
     const struct aero_metrics *metrics=aero_metrics_for(state->ui_scale);
     uint32_t gap=metrics->dock_gap,icon=metrics->dock_icon;
-    uint32_t width=3u*icon+4u*gap,height=metrics->dock_height;
+    uint32_t icon_count=AERO_APP_COUNT+1u;
+    uint32_t width=icon_count*icon+(icon_count+1u)*gap,height=metrics->dock_height;
     if(width>state->display_width) { width=state->display_width; }
     if(height>state->display_height) { height=state->display_height; }
     uint32_t margin=scaled(6u,metrics);
@@ -62,7 +63,7 @@ struct aero_rect aero_shell_launcher_rect(const struct aero_state *state)
     if(!state) { return (struct aero_rect){0}; }
     const struct aero_metrics *metrics=aero_metrics_for(state->ui_scale);
     uint32_t margin=scaled(16u,metrics);
-    uint32_t width=scaled(360u,metrics),height=scaled(190u,metrics);
+    uint32_t width=scaled(360u,metrics),height=scaled(225u,metrics);
     uint32_t available_width=state->display_width>margin ? state->display_width-margin : state->display_width;
     uint32_t available_height=state->display_height>margin ? state->display_height-margin : state->display_height;
     if(width>available_width) { width=available_width; }
@@ -114,7 +115,7 @@ struct aero_shell_hit aero_shell_hit_test(const struct aero_shell *shell,const s
     if(shell->menu_open) { return (struct aero_shell_hit){AERO_SHELL_OUTSIDE,0}; }
     struct aero_rect dock=aero_shell_dock_rect(state);
     if(contains(dock,x,y)) {
-        for(unsigned int i=0;i<3;++i) {
+        for(unsigned int i=0;i<AERO_APP_COUNT+1u;++i) {
             if(contains(dock_icon(state,i),x,y)) { return (struct aero_shell_hit){AERO_SHELL_DOCK,(uint8_t)i}; }
         }
         return (struct aero_shell_hit){AERO_SHELL_CHROME,0};
@@ -205,10 +206,10 @@ static void shell_text(struct aero_canvas *canvas,const struct aero_metrics *met
                        const char *text,uint32_t color)
 {
     int32_t top=y+(int32_t)(metrics->scale==1 ? 2 : 4)*metrics->scale;
-    (void)aero_draw_text(canvas,x,top,text,color,metrics->scale);
+    (void)aero_draw_text_weight(canvas,x,top,text,color,metrics->scale,AERO_FONT_WEIGHT_SEMIBOLD);
 }
 
-static const char *const app_names[AERO_APP_COUNT]={"AERO ONE","AERO TWO"};
+static const char *const app_names[AERO_APP_COUNT]={"AERO ONE","AERO TWO","AERO UI DEMO"};
 static const char *const system_items[3]={"OPEN LAUNCHER","FOCUS DESKTOP","EXIT AERO"};
 static const char *const app_items[3]={"FOCUS ONE","FOCUS TWO","CLOSE ACTIVE"};
 static const char *const window_items[3]={"MINIMIZE","RESTORE","NEXT WINDOW"};
@@ -232,8 +233,10 @@ static void draw_bar(const struct aero_shell *shell,const struct aero_state *sta
     shell_text(canvas,metrics,(int32_t)scaled(96u,metrics),0,active,palette->text);
     shell_text(canvas,metrics,(int32_t)scaled(216u,metrics),0,"APP",palette->text);
     shell_text(canvas,metrics,(int32_t)scaled(278u,metrics),0,"WINDOW",palette->text);
-    unsigned int running=shell->running[0]+shell->running[1];
-    const char *status=running==2 ? "2 RUNNING" : running==1 ? "1 RUNNING" : "0 RUNNING";
+    unsigned int running=0;
+    for(unsigned int i=0;i<AERO_APP_COUNT;++i) { running+=shell->running[i]; }
+    const char *status=running>=3 ? "3 RUNNING" : running==2 ? "2 RUNNING" :
+        running==1 ? "1 RUNNING" : "0 RUNNING";
     uint32_t status_width=scaled(90u,metrics);
     if(state->display_width>=status_width) {
         shell_text(canvas,metrics,(int32_t)(state->display_width-status_width),0,status,palette->muted);
@@ -253,12 +256,13 @@ static void draw_dock(const struct aero_shell *shell,const struct aero_state *st
         aero_fill_round_rect(canvas,dock.x+1,dock.y+1,dock.width-2u,dock.height-2u,
             scaled(17u,metrics),palette->dock);
     }
-    for(unsigned int i=0;i<3;++i) {
+    for(unsigned int i=0;i<AERO_APP_COUNT+1u;++i) {
         struct aero_rect hit=dock_icon(state,i);
         if(shell->dock_hover==(int8_t)i) {
             aero_fill_round_rect(canvas,hit.x,hit.y,hit.width,hit.height,scaled(12u,metrics),palette->hover);
         }
-        enum aero_icon_id id=i==0 ? AERO_ICON_LAUNCHER : i==1 ? AERO_ICON_APP_ONE : AERO_ICON_APP_TWO;
+        enum aero_icon_id id=i==0 ? AERO_ICON_LAUNCHER :
+            i==1 ? AERO_ICON_APP_ONE : i==2 ? AERO_ICON_APP_TWO : AERO_ICON_APP_UI_DEMO;
         const struct aero_icon *icon=aero_icon_get(id);
         uint32_t image=scaled(30u,metrics);
         int32_t image_x=hit.x+(int32_t)(hit.width-image)/2;
@@ -332,7 +336,8 @@ static void draw_launcher(const struct aero_shell *shell,const struct aero_state
                 row_width,row_height,scaled(8u,metrics),
                 shell->launcher_selected==(int8_t)i ? palette->hover : shell_alpha(palette->window,100));
         }
-        enum aero_icon_id id=i ? AERO_ICON_APP_TWO : AERO_ICON_APP_ONE;
+        enum aero_icon_id id=i==0 ? AERO_ICON_APP_ONE :
+            i==1 ? AERO_ICON_APP_TWO : AERO_ICON_APP_UI_DEMO;
         uint32_t image=scaled(26u,metrics);
         aero_draw_icon(canvas,aero_icon_get(id),box.x+(int32_t)scaled(22u,metrics),
             row+(int32_t)scaled(5u,metrics),image,image);

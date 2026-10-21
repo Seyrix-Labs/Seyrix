@@ -5,9 +5,11 @@
 
 #define AERO_ICON_SOURCE_WIDTH 24u
 #define AERO_ICON_SOURCE_HEIGHT 24u
-#define AERO_ICON_COUNT 3u
+#define AERO_ICON_COUNT 4u
 
-enum aero_icon_id { AERO_ICON_LAUNCHER=0, AERO_ICON_APP_ONE=1, AERO_ICON_APP_TWO=2 };
+enum aero_icon_id {
+    AERO_ICON_LAUNCHER=0, AERO_ICON_APP_ONE=1, AERO_ICON_APP_TWO=2, AERO_ICON_APP_UI_DEMO=3
+};
 
 /* Immutable, trusted 24x24 straight-alpha 0xAARRGGBB pixels. */
 struct aero_icon {
