@@ -7,5 +7,18 @@ foreach ($source in @('kernel/core/string.c','kernel/memory/pmm.c','kernel/memor
     $objects+=$object
 }
 Invoke-Tool $tools.Lld (@('-flavor','link','/dll','/noentry','/nodefaultlib',"/out:$script:Build/virtio_gpu_driver_host.dll")+$objects)
+
+$displayObjects=@()
+$displayFlags=$flags+@('-DSEYRIX_VGPU_DISPLAY_CORE_HOST_TEST')
+foreach ($source in @('kernel/core/string.c','kernel/memory/pmm.c','kernel/memory/dma.c','kernel/drivers/virtio_gpu_protocol.c','kernel/drivers/virtio_gpu.c','kernel/drivers/display.c','tests/virtio_gpu_driver_host.c')) {
+    $object=Join-Path $script:Build ('virtio_gpu_display_host_'+($source -replace '[/\\.]','_')+'.obj')
+    Invoke-Tool $tools.Clang ($displayFlags+@('-c',"$script:Root/$source",'-o',$object))
+    $displayObjects+=$object
+}
+Invoke-Tool $tools.Lld (@('-flavor','link','/dll','/noentry','/nodefaultlib',"/out:$script:Build/virtio_gpu_display_host.dll")+$displayObjects)
+
 $python=if ($env:SEYRIX_PYTHON) {$env:SEYRIX_PYTHON} else {Join-Path $env:USERPROFILE '.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe'}
 Invoke-Tool $python @("$PSScriptRoot/virtio_gpu_driver_host.py")
+foreach ($scenario in @('normal-teardown','held-late-completion','bad-fence','bad-used-id','double-completion','process-exit-during-attach')) {
+    Invoke-Tool $python @("$PSScriptRoot/virtio_gpu_driver_host.py",'display-core',$scenario)
+}

@@ -902,6 +902,13 @@ static int64_t backend_quiesce_session(void *context, uint64_t session_handle)
     return 0;
 }
 
+static const struct display_backend_ops gpu_backend_ops = {
+    .validate_mode = backend_validate_mode,
+    .prepare_buffer = backend_prepare_buffer,
+    .submit = backend_submit,
+    .quiesce_session = backend_quiesce_session
+};
+
 #ifdef SEYRIX_VGPU_HOST_TEST
 void virtio_gpu_driver_host_begin(volatile struct vgpu_common_cfg *common,
                                   volatile uint8_t *notify,
@@ -948,6 +955,40 @@ int64_t virtio_gpu_driver_host_submit(const struct display_submit_request *reque
 int64_t virtio_gpu_driver_host_quiesce(uint64_t session_handle)
 { return backend_quiesce_session(&gpu, session_handle); }
 
+#ifdef SEYRIX_VGPU_DISPLAY_CORE_HOST_TEST
+bool virtio_gpu_driver_host_register_display(uint64_t *output_handle)
+{
+    if (!output_handle) { return false; }
+    struct display_device_spec device = {
+        .stable_id = UINT64_C(0x5647505500000042),
+        .capabilities = DISPLAY_CAP_COPY_SUBMIT,
+        .backend_type = DISPLAY_BACKEND_VIRTIO_GPU,
+        .name = "VirtIO-GPU host fault fixture"
+    };
+    if (display_register_device(&device, &gpu_backend_ops, &gpu, &gpu.device_handle)) {
+        return false;
+    }
+    struct display_output_spec output = {
+        .stable_id = device.stable_id ^ 1u,
+        .capabilities = DISPLAY_CAP_COPY_SUBMIT,
+        .mode_count = 1,
+        .modes = {{
+            .width = gpu.width,
+            .height = gpu.height,
+            .stride = gpu.stride,
+            .format = DISPLAY_FORMAT_XRGB8888,
+            .refresh_num = 0,
+            .refresh_den = 0
+        }}
+    };
+    if (display_register_output(gpu.device_handle, &output, &gpu.output_handle)) {
+        return false;
+    }
+    *output_handle = gpu.output_handle;
+    return true;
+}
+#endif
+
 void virtio_gpu_driver_host_snapshot(struct virtio_gpu_driver_host_snapshot *snapshot)
 {
     if (!snapshot) { return; }
@@ -962,7 +1003,9 @@ void virtio_gpu_driver_host_snapshot(struct virtio_gpu_driver_host_snapshot *sna
         .resource_count = gpu.resource_count,
         .ring_physical = gpu.ring_dma.physical,
         .command_physical = gpu.command_dma.physical,
-        .response_physical = gpu.response_dma.physical
+        .response_physical = gpu.response_dma.physical,
+        .backing_first_physical = gpu.backing_dma.count ?
+                                  gpu.backing_entries[0].physical_address : 0
     };
 }
 #endif
@@ -1029,13 +1072,7 @@ bool virtio_gpu_test_boot(void)
         .backend_type = DISPLAY_BACKEND_VIRTIO_GPU,
         .name = "VirtIO-GPU 2D"
     };
-    static const struct display_backend_ops ops = {
-        .validate_mode = backend_validate_mode,
-        .prepare_buffer = backend_prepare_buffer,
-        .submit = backend_submit,
-        .quiesce_session = backend_quiesce_session
-    };
-    if (display_register_device(&device, &ops, &gpu, &gpu.device_handle)) {
+    if (display_register_device(&device, &gpu_backend_ops, &gpu, &gpu.device_handle)) {
         (void)gpu_quiesce(0);
         return false;
     }

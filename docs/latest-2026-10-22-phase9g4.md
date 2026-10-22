@@ -95,11 +95,29 @@ The VirtIO-GPU backend now tracks explicit discovery, validation, acquisition, i
 
 During host-harness bring-up, one test run faulted because the fake notify pointer was present in the test cache but not the mapped PCI capability entry consumed by production queue setup. The fixture was corrected to populate that mapping; the complete driver host suite then passed. No physical GPU or PCI device was accessed.
 
-An independent read-only M4 fault-path review found no reset-timeout or partial queue-allocation cleanup blocker. It also confirmed that this milestone does not yet inject late/invalid backing completions or route teardown through Display Core process cleanup; those cases remain M5 work. The fragmentation case is exercised directly through the host PMM and production queue allocator.
+An independent read-only M4 fault-path review found no reset-timeout or partial queue-allocation cleanup blocker. It also confirmed that M4 did not yet inject late/invalid backing completions or route teardown through Display Core process cleanup; those cases are covered by M5. The fragmentation case is exercised directly through the host PMM and production queue allocator.
 
-## Remaining milestones and risks
+## M5 — teardown, stale completions, and uncertain DMA
 
-- **M5:** Extend deterministic fault injection for stale completions, process teardown, and uncertain DMA. Verify that no possibly device-accessible page is freed early.
-- **M6:** Run the full BIOS/UEFI QEMU and host regression suite, production build/link audits, confirm the canonical production ISO was not replaced by GPU test output, and finalize this report with all executed tests, memory policy, limitations, and remaining risks.
+The deterministic host harness now compiles the production VirtIO-GPU driver, protocol, PMM, DMA code, and Display Core together. The scenarios enter through Display Core mode/session/buffer/copy/present APIs and use its process cleanup and reap paths. Each fault scenario runs in a fresh Python process to start with clean driver, PMM, and DMA state. These are software fault-model results; they do not establish device behavior, bus-master quiescence, or IOMMU isolation on physical hardware.
+
+The suite passed normal process teardown and five injected failures: a held attach completion delivered after the caller timed out; a bad fence; an invalid used-ring ID; duplicate used-ring completion; and process exit while attach was outstanding. Checks assert the expected uncertain Display Core result, stale completion rejection, unchanged PMM free count after late/duplicate completion, pinned and quarantined ownership counts, and no reclamation after attempted frees. Reset timeout then leaves the queue published, PCI bus mastering enabled, and all 39 control/backing pages pinned and quarantined. A duplicate late queue entry after failed reap also leaves command count and allocation accounting unchanged. It is written into retained quarantined memory; the failed backend has no active completion poll path, so the test does not claim an active driver consumes or rejects that duplicate. The free probes exercise PMM's deferred-free behavior on pinned pages; final pin and free-count checks verify those pages remain retained during the failed-reap path. Normal teardown resets the backend, disables bus mastering, releases all control/backing pages, and returns the PMM to its exact baseline.
+
+M5 verification actually run:
+
+- `tests/VirtioGpuDriverHost.ps1` — PASS for M4 allocation rollback at 0/1/34 free frames, fragmented command allocation, normal backend teardown, reset-timeout quarantine, and all six Display Core process scenarios above.
+- `tests/DisplayHost.ps1`, `tests/DmaHost.ps1`, and `tests/VirtioGpuProtocolHost.ps1` — PASS.
+- `scripts/Build.ps1 -BootCheckpoint 0` — PASS with production warning-as-error kernel build, excluding host-only hooks.
+- `git diff --check` — PASS; Git emitted only line-ending normalization warnings for newly added host harness changes.
+
+During harness bring-up, the first combined link lacked host-only scheduler/interrupt stubs; these were added to the harness. A 4 MiB fixture could not retain the production 8 MiB PMM reserve while running Display Core, so the fixture was increased to 9 MiB and the suite passed. A separate experimental 16 MiB fixture process terminated with an access violation before producing an assertion; it was discarded and is not treated as product evidence. The final 9 MiB fixture passes all scenarios. No hardware or production code change was made to work around these harness issues.
+
+The fault model confirms the tested code does not prematurely release uncertain DMA pages. Without verified device reset and PCI bus-master disable, Display Core reap deliberately fails and backing, ring, command, and response pages remain quarantined for the rest of the boot. There is no recovery/reuse mechanism for these quarantined pages. No verified IOMMU is present, and this host model cannot prove real hardware has stopped accessing memory. Those are explicit limitations, not successful isolation claims.
+
+An independent read-only M5 delta review found no current-code safety blocker. It confirmed that the duplicate Display Core completion uses the original identifiers and sequence and is rejected as stale. It also called out the bounded coverage above: duplicate late used-ring memory writes are checked after quarantine, not consumed by an active driver, and the host model does not establish real-device behavior.
+
+## Remaining milestone
+
+- **M6:** Run BIOS and UEFI QEMU TCG verification, host regressions, production build/link audits, confirm the canonical production ISO remains separate from GPU test output, and finalize this report with actual test results, failures, memory accounting, limitations, and risks.
 
 Display ABI v1 remains unchanged. Limine framebuffer, Aero, GFX, USB, storage, and process behavior remain compatibility requirements. There is no verified IOMMU, no physical GPU backend, and no Phase 9G.5 work or Aero/VirtIO-GPU integration in this phase. Any unresolved DMA-lifetime, PCI-resource, memory-safety, or ABI-compatibility issue blocks the next milestone.
