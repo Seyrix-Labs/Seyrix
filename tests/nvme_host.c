@@ -86,13 +86,13 @@ bool dma_alloc_pages(struct dma_region *r,unsigned int count)
 }
 bool dma_release(struct dma_region *r) { if (!r->physical || r->quarantined) { return false; } released_pages+=r->pages; *r=(struct dma_region){0}; return true; }
 void dma_quarantine(struct dma_region *r) { r->quarantined=true; quarantined_pages+=r->pages; }
-bool pci_get_bar(struct pci_device d,unsigned int i,struct pci_bar *bar) { (void)d; (void)i; if (!firmware_quiet) { return false; } *bar=(struct pci_bar){.base=0xf0000000,.size=sizeof(registers),.wide=true}; return true; }
+bool pci_probe_bar_size(struct pci_device d,unsigned int i,struct pci_bar *bar) { (void)d; (void)i; if (!firmware_quiet) { return false; } *bar=(struct pci_bar){.base=0xf0000000,.size=sizeof(registers),.assigned=true,.size_known=true,.wide=true}; return true; }
 bool pci_interrupt_quiesce(struct pci_device d) { (void)d; firmware_quiet=true; return true; }
 uint32_t pci_read(struct pci_device d,uint8_t at) { (void)d; (void)at; return 0; }
 void pci_command(struct pci_device d,uint16_t command_value) { (void)d; (void)command_value; }
-bool pci_map_bar(struct pci_device d,unsigned int i,uint64_t offset,uint64_t bytes,uint64_t va,struct pci_mapping *m)
+bool pci_map_bar(struct pci_device d,unsigned int i,const struct pci_bar *bar,uint64_t offset,uint64_t bytes,uint64_t va,struct pci_mapping *m)
 {
-    (void)d; (void)i; (void)offset; (void)va; *m=(struct pci_mapping){.pointer=registers,.active=true,.length=bytes}; return true;
+    (void)d; (void)offset; (void)va; if (i || !bar->size_known) { return false; } *m=(struct pci_mapping){.pointer=registers,.active=true,.length=bytes}; return true;
 }
 bool pci_unmap_bar(struct pci_mapping *m) { m->active=false; return true; }
 bool pci_request_interrupt_ex(struct pci_device d,irq_handler handler_fn,void *context,unsigned int allowed,const struct pci_mmio_range *ranges,unsigned int count,struct pci_irq **out)

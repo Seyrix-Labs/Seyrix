@@ -70,13 +70,13 @@ void dma_quarantine(struct dma_region *r) { if (!r->quarantined) { quarantined+=
 bool pci_interrupt_quiesce(struct pci_device d) { (void)d; return true; }
 uint32_t pci_read(struct pci_device d,uint8_t at) { (void)d; (void)at; return 0; }
 void pci_command(struct pci_device d,uint16_t v) { (void)d; (void)v; }
-bool pci_get_bar(struct pci_device d,unsigned int i,struct pci_bar *b)
-{ (void)d; if (i>5) { return false; } *b=(struct pci_bar){.base=0xf0000000,.size=65536}; return true; }
+bool pci_probe_bar_size(struct pci_device d,unsigned int i,struct pci_bar *b)
+{ (void)d; if (i>5) { return false; } *b=(struct pci_bar){.base=0xf0000000,.size=65536,.assigned=true,.size_known=true}; return true; }
 bool pci_config_read8(struct pci_device d,unsigned int at,uint8_t *v) { (void)d; if (at>255) { return false; } *v=config[at]; return true; }
 bool pci_config_read16(struct pci_device d,unsigned int at,uint16_t *v) { (void)d; if (at>254) { return false; } *v=config[at]|(uint16_t)config[at+1]<<8; return true; }
 bool pci_config_read32(struct pci_device d,unsigned int at,uint32_t *v) { (void)d; if (at>252) { return false; } *v=0; for (unsigned int i=0;i<4;++i) { *v|=(uint32_t)config[at+i]<<(i*8); } return true; }
-bool pci_map_bar(struct pci_device d,unsigned int bar,uint64_t off,uint64_t len,uint64_t va,struct pci_mapping *m)
-{ (void)d; (void)bar; (void)va; unsigned int i=(unsigned int)(off/4096); if (i>3 || fault==14 || (fault>=42 && fault<=44 && i==fault-41)) { return false; } ++mapping_live; *m=(struct pci_mapping){.pointer=regs[i],.active=true,.length=len}; return true; }
+bool pci_map_bar(struct pci_device d,unsigned int bar,const struct pci_bar *resource,uint64_t off,uint64_t len,uint64_t va,struct pci_mapping *m)
+{ (void)d; (void)va; if (bar>5 || !resource->size_known) { return false; } unsigned int i=(unsigned int)(off/4096); if (i>3 || fault==14 || (fault>=42 && fault<=44 && i==fault-41)) { return false; } ++mapping_live; *m=(struct pci_mapping){.pointer=regs[i],.active=true,.length=len}; return true; }
 bool pci_unmap_bar(struct pci_mapping *m) { if (owned) { unsafe=true; } --mapping_live; m->active=false; return true; }
 bool pci_request_interrupt_ex(struct pci_device d,irq_handler h,void *c,unsigned int allowed,const struct pci_mmio_range *r,unsigned int n,struct pci_irq **out)
 { (void)d; (void)h; (void)c; (void)allowed; (void)r; (void)n; if (fault==15) { return false; } handle.mode=mode; ++irq_live; *out=&handle; return true; }
@@ -120,7 +120,7 @@ static void prepare(void)
 __declspec(dllexport) unsigned int virtio_host_fault(void) { return fault; }
 __declspec(dllexport) int virtio_host_validate(void)
 {
-    uint64_t n; struct vblk_desc desc[3]; struct pci_bar bar={.base=0xf0000000,.size=4096}; struct vblk_cap cap={.length=56};
+    uint64_t n; struct vblk_desc desc[3]; struct pci_bar bar={.base=0xf0000000,.size=4096,.assigned=true,.size_known=true}; struct vblk_cap cap={.length=56};
     CHECK(vblk_cap_valid(&bar,&cap,1)); cap.offset=4090; CHECK(!vblk_cap_valid(&bar,&cap,1));
     bar.io=true; cap.offset=0; CHECK(!vblk_cap_valid(&bar,&cap,1)); bar.io=false;
     bar.base=UINT64_MAX-4095; CHECK(!vblk_cap_valid(&bar,&cap,1)); bar.base=0xf0000000;

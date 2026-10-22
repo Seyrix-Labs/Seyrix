@@ -5,7 +5,13 @@
 #include <seyrix/acpi.h>
 #include <seyrix/irq.h>
 enum pci_backend { PCI_CONFIG_NONE, PCI_CONFIG_LEGACY, PCI_CONFIG_ECAM };
-struct pci_bar { uint64_t base, size; bool wide, io, prefetchable; };
+/* Passive discovery can report the currently assigned base and BAR type, but
+ * it cannot know the implemented size without an active configuration write.
+ * An unassigned zero base does not establish that no BAR is implemented. */
+struct pci_bar {
+    uint64_t base, size;
+    bool assigned, size_known, wide, io, prefetchable, upper_half;
+};
 struct pci_device {
     uint8_t bus, device, function;
     uint16_t segment, vendor_id, device_id;
@@ -32,8 +38,11 @@ void pci_write(struct pci_device device, uint8_t offset, uint32_t value);
 void pci_enumerate(pci_visit visit, void *context);
 bool pci_decode_mmio_bar(uint32_t low, uint32_t high, uint32_t mask_low,
                          uint32_t mask_high, struct pci_bar *bar);
-bool pci_mmio_bar(struct pci_device device, unsigned int index, struct pci_bar *bar);
-bool pci_get_bar(struct pci_device device, unsigned int index, struct pci_bar *bar);
+/* ACTIVE probe: temporarily disables I/O and memory decode and writes BAR
+ * sizing masks. Call only during authorized device initialization with bus
+ * mastering already disabled. */
+bool pci_probe_mmio_bar_size(struct pci_device device, unsigned int index, struct pci_bar *bar);
+bool pci_probe_bar_size(struct pci_device device, unsigned int index, struct pci_bar *bar);
 void pci_command(struct pci_device device, uint16_t command);
 bool pci_message_capabilities(const uint32_t config[64], uint8_t *msi, uint8_t *msix);
 bool pci_probe_capabilities(struct pci_device device, uint8_t *msi, uint8_t *msix);

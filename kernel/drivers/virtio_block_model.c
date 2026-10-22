@@ -2,7 +2,8 @@
 bool vblk_cap_valid(const struct pci_bar *b,const struct vblk_cap *c,unsigned int type)
 {
     unsigned int minimum=type==1 ? 56 : type==2 ? 2 : type==3 ? 1 : 8;
-    if (!b || !c || type<1 || type>4 || c->bar>5 || b->io || !b->base || !b->size ||
+    if (!b || !c || type<1 || type>4 || c->bar>5 || b->io || !b->assigned ||
+        !b->size_known || !b->base || !b->size ||
         c->length<minimum || c->length>65536 || c->offset>b->size || c->length>b->size-c->offset ||
         b->base>UINT64_MAX-b->size || ((type==1 || type==4) && (c->offset&3)) || (type==2 && (c->offset&1))) { return false; }
     return true;

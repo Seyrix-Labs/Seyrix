@@ -39,10 +39,15 @@ static bool scan_bus(uint16_t segment, uint8_t bus, bool seen[256], pci_visit vi
                 bar->io=(low & 1)!=0; bar->prefetchable=!bar->io && (low & 8)!=0;
                 bar->base=low & (bar->io ? ~3u : ~15u);
                 if (!bar->io && ((low>>1)&3)==2) {
+                    bar->wide=true;
                     if (i+1==bar_count) { bar->base=0; continue; }
-                    bar->wide=true; bar->base|=(uint64_t)pci_read(d,(uint8_t)(20+4*i))<<32;
-                    d.bars[++i]=(struct pci_bar){0};
+                    bar->base|=(uint64_t)pci_read(d,(uint8_t)(20+4*i))<<32;
+                    bar->upper_half=false;
+                    d.bars[++i]=(struct pci_bar){.upper_half=true};
                 } else if (!bar->io && ((low>>1)&3)) { bar->base=0; }
+                bar->assigned=bar->base!=0;
+                /* Passive enumeration deliberately leaves size unknown. */
+                bar->size=0; bar->size_known=false;
             }
             if (!visit(d,cls,context)) { return false; }
             if (cls>>8==0x0604 && (d.header_type & 127)==1) {
@@ -103,9 +108,10 @@ bool pci_decode_mmio_bar(uint32_t low, uint32_t high, uint32_t ml, uint32_t mh, 
     if (!base || !size || (size & (size-1)) || (base & (size-1)) ||
         size < 16 || size-1 > UINT64_C(0x000fffffffffffff) ||
         base > UINT64_C(0x000fffffffffffff) - (size-1)) { return false; }
-    *bar = (struct pci_bar){.base=base,.size=size,.wide=wide,.prefetchable=(low & 8)!=0}; return true;
+    *bar = (struct pci_bar){.base=base,.size=size,.assigned=true,.size_known=true,
+                            .wide=wide,.prefetchable=(low & 8)!=0}; return true;
 }
-bool pci_mmio_bar(struct pci_device d, unsigned int index, struct pci_bar *bar)
+bool pci_probe_mmio_bar_size(struct pci_device d, unsigned int index, struct pci_bar *bar)
 {
     if (index >= ((((pci_read(d,12) >> 16) & 127)==1) ? 2u : 6u) || ((pci_read(d,12) >> 16) & 127)>1) { return false; }
     /* Reject an index that is the upper half of a preceding wide BAR. */
@@ -117,17 +123,25 @@ bool pci_mmio_bar(struct pci_device d, unsigned int index, struct pci_bar *bar)
     }
     uint8_t offset = (uint8_t)(16+4*index);
     uint32_t low = pci_read(d,offset); bool wide = ((low >> 1) & 3) == 2;
-    if ((low & 1) || (wide && index+1 >= ((((pci_read(d,12)>>16)&127)==1) ? 2u : 6u))) { return false; }
+    if ((low==UINT32_MAX) || !low || (low & 1) ||
+        (wide && index+1 >= ((((pci_read(d,12)>>16)&127)==1) ? 2u : 6u))) { return false; }
     irq_state flags = arch_irq_save();
-    uint16_t command = (uint16_t)pci_read(d,4);
+    uint16_t command;
+    if (!pci_config_read16(d,4,&command) || (command & 4u)) { arch_irq_restore(flags); return false; }
     uint32_t high = wide ? pci_read(d,(uint8_t)(offset+4)) : 0;
-    pci_command(d,(uint16_t)(command & ~7u));
-    pci_write(d,offset,UINT32_MAX);
-    if (wide) { pci_write(d,(uint8_t)(offset+4),UINT32_MAX); }
-    uint32_t ml = pci_read(d,offset), mh = wide ? pci_read(d,(uint8_t)(offset+4)) : 0;
-    pci_write(d,offset,low);
-    if (wide) { pci_write(d,(uint8_t)(offset+4),high); }
-    pci_command(d,command); arch_irq_restore(flags);
+    uint32_t ml=0, mh=0;
+    bool command_disabled=!(command & 3u) || pci_config_write16(d,4,(uint16_t)(command & ~3u));
+    bool probe_written=command_disabled && pci_config_write32(d,offset,UINT32_MAX);
+    if (probe_written && wide) { probe_written=pci_config_write32(d,(unsigned int)offset+4,UINT32_MAX); }
+    if (probe_written) {
+        probe_written=pci_config_read32(d,offset,&ml) &&
+                      (!wide || pci_config_read32(d,(unsigned int)offset+4,&mh));
+    }
+    bool bar_restored=pci_config_write32(d,offset,low);
+    if (wide) { bar_restored=pci_config_write32(d,(unsigned int)offset+4,high) && bar_restored; }
+    bool command_restored=!(command & 3u) || pci_config_write16(d,4,command);
+    arch_irq_restore(flags);
+    if (!probe_written || !bar_restored || !command_restored) { return false; }
     return pci_decode_mmio_bar(low,high,ml,mh,bar);
 }
 void pci_self_test(void)
@@ -197,7 +211,7 @@ bool pci_probe_capabilities(struct pci_device d, uint8_t *msi, uint8_t *msix)
     for (unsigned int i=0;i<64;++i) { if (!pci_config_read32(d,i*4,&config[i])) { return false; } }
     return pci_message_capabilities(config,msi,msix);
 }
-bool pci_get_bar(struct pci_device d, unsigned int index, struct pci_bar *bar)
+bool pci_probe_bar_size(struct pci_device d, unsigned int index, struct pci_bar *bar)
 {
     if (!bar || index>=((((pci_read(d,12)>>16) & 127)==1) ? 2u : 6u) || ((pci_read(d,12)>>16) & 127)>1) { return false; }
     for (unsigned int i=0;i<index;++i) {
@@ -205,13 +219,21 @@ bool pci_get_bar(struct pci_device d, unsigned int index, struct pci_bar *bar)
         if (!(low & 1) && ((low>>1)&3)==2 && ++i==index) { return false; }
     }
     uint8_t at=(uint8_t)(16+index*4); uint32_t low=pci_read(d,at);
-    if (!(low & 1)) { return pci_mmio_bar(d,index,bar); }
-    irq_state flags=arch_irq_save(); uint16_t command=(uint16_t)pci_read(d,4);
-    pci_command(d,(uint16_t)(command & ~7u)); pci_write(d,at,UINT32_MAX);
-    uint32_t mask=pci_read(d,at); pci_write(d,at,low); pci_command(d,command); arch_irq_restore(flags);
+    if (low==UINT32_MAX || !low) { return false; }
+    if (!(low & 1)) { return pci_probe_mmio_bar_size(d,index,bar); }
+    irq_state flags=arch_irq_save(); uint16_t command;
+    if (!pci_config_read16(d,4,&command) || (command & 4u)) { arch_irq_restore(flags); return false; }
+    uint32_t mask=0;
+    bool command_disabled=!(command & 3u) || pci_config_write16(d,4,(uint16_t)(command & ~3u));
+    bool probe_written=command_disabled && pci_config_write32(d,at,UINT32_MAX);
+    if (probe_written) { probe_written=pci_config_read32(d,at,&mask); }
+    bool bar_restored=pci_config_write32(d,at,low);
+    bool command_restored=!(command & 3u) || pci_config_write16(d,4,command);
+    arch_irq_restore(flags);
+    if (!probe_written || !bar_restored || !command_restored) { return false; }
     uint32_t size=~(mask & ~3u)+1, base=low & ~3u;
     if (!base || !size || (size & (size-1)) || (base & (size-1)) || base>UINT32_MAX-(size-1)) { return false; }
-    *bar=(struct pci_bar){.base=base,.size=size,.io=true}; return true;
+    *bar=(struct pci_bar){.base=base,.size=size,.assigned=true,.size_known=true,.io=true}; return true;
 }
 
 bool pci_find_capability(struct pci_device d, uint8_t id, uint8_t *location)
@@ -231,8 +253,9 @@ bool pci_find_capability(struct pci_device d, uint8_t id, uint8_t *location)
 
 bool pci_bar_region(const struct pci_bar *bar,unsigned int bir,uint64_t offset,uint64_t bytes,uint64_t *physical)
 {
-    if (!bar || !physical || bir>=6 || bar->io || !bar->base || !bytes ||
-        !bar->size || bar->size>UINT64_MAX-bar->base || offset>bar->size || bytes>bar->size-offset) { return false; }
+    if (!bar || !physical || bir>=6 || bar->io || !bar->assigned || !bar->size_known ||
+        !bar->base || !bytes || !bar->size || bar->size>UINT64_MAX-bar->base ||
+        offset>bar->size || bytes>bar->size-offset) { return false; }
     *physical=bar->base+offset; return true;
 }
 

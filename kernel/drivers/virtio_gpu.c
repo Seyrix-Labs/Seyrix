@@ -28,6 +28,7 @@
 
 struct virtio_gpu_state {
     struct pci_device pci;
+    struct pci_bar bars[6];
     struct vgpu_pci_cap caps[5];
     uint32_t notify_multiplier;
     struct pci_mapping mappings[5];
@@ -47,8 +48,8 @@ struct virtio_gpu_state {
     uint32_t resources[VGPU_SCRATCH_RESOURCE_COUNT];
     uint32_t resource_count, active_resource_id;
     uint64_t active_buffer_handle, session_handle, device_handle, output_handle;
-    bool pci_command_changed, status_accessible, queue_published;
-    bool feature_edid, running, failed;
+    bool pci_command_saved, pci_command_changed, status_accessible, queue_published;
+    bool bar_valid[6], feature_edid, running, failed;
 };
 
 static struct virtio_gpu_state gpu;
@@ -152,10 +153,12 @@ static bool parse_pci_capabilities(struct virtio_gpu_state *state)
                         pci_config_read8(state->pci, (unsigned int)at + 5, &cap_id) &&
                         pci_config_read32(state->pci, (unsigned int)at + 8, &offset) &&
                         pci_config_read32(state->pci, (unsigned int)at + 12, &region_length)) {
-                        struct pci_bar pci_bar;
-                        bool region_supported = pci_get_bar(state->pci, bar, &pci_bar) &&
-                            !pci_bar.io && offset <= pci_bar.size &&
-                            region_length <= pci_bar.size - offset;
+                        if (!state->bar_valid[bar]) {
+                            state->bar_valid[bar]=pci_probe_bar_size(state->pci,bar,&state->bars[bar]);
+                        }
+                        const struct pci_bar *pci_bar=&state->bars[bar];
+                        bool region_supported = state->bar_valid[bar] && !pci_bar->io &&
+                            offset <= pci_bar->size && region_length <= pci_bar->size - offset;
                         if (region_supported && type == VGPU_PCI_CAP_NOTIFY) {
                             region_supported = pci_config_read32(
                                 state->pci, (unsigned int)at + 16, &notify_multiplier);
@@ -190,15 +193,30 @@ static bool parse_pci_capabilities(struct virtio_gpu_state *state)
     return true;
 }
 
+static bool disable_bus_master_for_probe(struct virtio_gpu_state *state)
+{
+    uint16_t command;
+    if (!pci_config_read16(state->pci,4,&command)) { return false; }
+    state->original_pci_command=command;
+    state->pci_command_saved=true;
+    if (!(command & PCI_COMMAND_BUS_MASTER)) { return true; }
+    /* The isolated QEMU test path owns this device before active BAR sizing.
+     * Clear inherited mastering and verify it stayed clear. */
+    state->pci_command_changed=true;
+    uint16_t verify;
+    if (!pci_config_write16(state->pci,4,(uint16_t)(command & ~PCI_COMMAND_BUS_MASTER)) ||
+        !pci_config_read16(state->pci,4,&verify) || (verify & PCI_COMMAND_BUS_MASTER)) { return false; }
+    return true;
+}
+
 static bool map_cap(struct virtio_gpu_state *state, uint32_t type)
 {
     const struct vgpu_pci_cap *cap = &state->caps[type];
-    struct pci_bar bar;
-    if (!pci_get_bar(state->pci, cap->bar, &bar) || bar.io ||
-        cap->offset > bar.size || cap->length > bar.size - cap->offset) { return false; }
+    if (cap->bar>=6 || !state->bar_valid[cap->bar]) { return false; }
+    const struct pci_bar *bar=&state->bars[cap->bar];
+    if (bar->io || cap->offset > bar->size || cap->length > bar->size - cap->offset) { return false; }
     uint64_t virtual_base = VGPU_MMIO_BASE + (uint64_t)type * VGPU_MMIO_STRIDE;
-    if (!pci_map_bar(state->pci, cap->bar, cap->offset, cap->length,
-                     virtual_base, &state->mappings[type])) {
+    if (!pci_map_bar(state->pci,cap->bar,bar,cap->offset,cap->length,virtual_base,&state->mappings[type])) {
         return false;
     }
     return true;
@@ -649,7 +667,10 @@ static bool negotiate_and_start(struct virtio_gpu_state *state)
 {
     uint16_t command;
     if (!pci_config_read16(state->pci, 4, &command)) { return false; }
-    state->original_pci_command = command;
+    if (!state->pci_command_saved) {
+        state->original_pci_command=command;
+        state->pci_command_saved=true;
+    }
     uint16_t enabled = (uint16_t)(command | PCI_COMMAND_MEMORY | PCI_COMMAND_BUS_MASTER |
                                   PCI_COMMAND_INTX_DISABLE);
     if (!pci_config_write16(state->pci, 4, enabled)) { return false; }
@@ -709,8 +730,13 @@ static bool initialize_output(struct virtio_gpu_state *state, uint32_t *edid_rea
 static bool unmap_regions(struct virtio_gpu_state *state)
 {
     bool ok = true;
-    for (uint32_t type = VGPU_PCI_CAP_COMMON; type <= VGPU_PCI_CAP_DEVICE; ++type) {
-        if (state->mappings[type].active && !pci_unmap_bar(&state->mappings[type])) { ok = false; }
+    /* Release borrowed subrange views before mappings that own the leaf PTEs. */
+    for (unsigned int borrowed=1; borrowed<=2; ++borrowed) {
+        for (uint32_t type = VGPU_PCI_CAP_COMMON; type <= VGPU_PCI_CAP_DEVICE; ++type) {
+            struct pci_mapping *mapping=&state->mappings[type];
+            if (mapping->active && mapping->borrowed==(borrowed==1) &&
+                !pci_unmap_bar(mapping)) { ok = false; }
+        }
     }
     if (ok) {
         state->common = 0; state->notify = 0; state->isr = 0; state->device_config = 0;
@@ -795,6 +821,11 @@ bool virtio_gpu_test_boot(void)
     pci_enumerate(find_gpu, &gpu);
     if (gpu.failed || !gpu.pci.vendor_id) {
         log_text("VirtIO-GPU test profile failed PCI discovery.\n");
+        (void)gpu_quiesce(0);
+        return false;
+    }
+    if (!disable_bus_master_for_probe(&gpu)) {
+        log_text("VirtIO-GPU test profile could not disable inherited PCI bus mastering.\n");
         (void)gpu_quiesce(0);
         return false;
     }

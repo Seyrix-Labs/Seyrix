@@ -42,12 +42,12 @@ static bool control(struct pci_irq *h,uint8_t at,uint16_t clear,uint16_t set)
     return pci_config_read16(h->pci,at+2u,&value) &&
         pci_config_write16(h->pci,at+2u,(uint16_t)((value & ~clear)|set));
 }
-static bool region(struct pci_irq *h,uint32_t locator,uint64_t bytes,uint64_t *physical)
+static bool region(struct pci_irq *h,uint32_t locator,uint64_t bytes,
+                   struct pci_bar *bar,uint64_t *physical)
 {
-    struct pci_bar bar;
-    if (!pci_get_bar(h->pci,locator & 7,&bar) || bar.io) { return false; }
+    if (!bar || !pci_probe_bar_size(h->pci,locator & 7,bar) || bar->io) { return false; }
     uint64_t offset=locator & ~7u;
-    return pci_bar_region(&bar,locator & 7,offset,bytes,physical);
+    return pci_bar_region(bar,locator & 7,offset,bytes,physical);
 }
 static void unmap(struct pci_irq *h)
 {
@@ -59,16 +59,18 @@ static bool msix_prepare(struct pci_irq *h,unsigned int index)
     uint32_t header=pci_read(h->pci,h->msix);
     unsigned int entries=((header>>16)&0x7ff)+1;
     uint64_t table,pba,bytes=entries*16u,pba_bytes=((entries+63u)/64u)*8u;
-    if (!region(h,pci_read(h->pci,(uint8_t)(h->msix+4)),bytes,&table) ||
-        !region(h,pci_read(h->pci,(uint8_t)(h->msix+8)),pba_bytes,&pba) ||
+    uint32_t table_locator=pci_read(h->pci,(uint8_t)(h->msix+4));
+    uint32_t pba_locator=pci_read(h->pci,(uint8_t)(h->msix+8));
+    struct pci_bar table_bar,pba_bar;
+    if (!region(h,table_locator,bytes,&table_bar,&table) ||
+        !region(h,pba_locator,pba_bytes,&pba_bar,&pba) ||
         (table<pba+pba_bytes && pba<table+bytes)) { return false; }
     for (unsigned int i=0;i<h->excluded_count;++i) {
         uint64_t base=h->excluded[i].base,end=base+h->excluded[i].length;
         if ((table<end && base<table+bytes) || (pba<end && base<pba+pba_bytes)) { return false; }
     }
-    uint32_t locator=pci_read(h->pci,(uint8_t)(h->msix+4));
     h->map_base=TABLE_VA+index*UINT64_C(0x10000);
-    if (!pci_map_bar(h->pci,locator & 7,locator & ~7u,bytes,h->map_base,&h->table_mapping)) { return false; }
+    if (!pci_map_bar(h->pci,table_locator & 7,&table_bar,table_locator & ~7u,bytes,h->map_base,&h->table_mapping)) { return false; }
     h->table=(volatile uint32_t *)h->table_mapping.pointer;
     for (unsigned int i=0;i<entries;++i) { h->table[i*4+3]|=1; }
     for (unsigned int i=0;i<entries;++i) { if (!(h->table[i*4+3]&1)) { unmap(h); return false; } }

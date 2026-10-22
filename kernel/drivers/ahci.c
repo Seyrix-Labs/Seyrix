@@ -361,11 +361,11 @@ static bool initialize(struct hba *h)
     /* Quiesce inherited messages and DMA before generic BAR size probing. */
     pci_command(h->pci,(uint16_t)((pci_read(h->pci,4)|0x400u)&~4u));
     if (!pci_interrupt_quiesce(h->pci) || (h->pci.header_type&127)!=0 ||
-        !pci_get_bar(h->pci,5,&h->bar) || h->bar.io || h->bar.wide || h->bar.prefetchable ||
+        !pci_probe_bar_size(h->pci,5,&h->bar) || h->bar.io || h->bar.wide || h->bar.prefetchable ||
         !h->bar.base || (h->bar.base&0x3ff) || h->bar.size<0x180) { return false; }
     pci_command(h->pci,(uint16_t)((pci_read(h->pci,4)|0x402u)&~4u));
     h->init_stage="ABAR MMIO mapping failed";
-    if (!pci_map_bar(h->pci,5,0,h->bar.size<0x1100 ? h->bar.size : 0x1100,AHCI_MMIO+h->index*0x10000,&h->mapping)) { return false; }
+    if (!pci_map_bar(h->pci,5,&h->bar,0,h->bar.size<0x1100 ? h->bar.size : 0x1100,AHCI_MMIO+h->index*0x10000,&h->mapping)) { return false; }
     /* GHC is accessible while AE is clear. Select AHCI before reading the
      * remaining register interface, without resetting before BIOS handoff. */
     h->init_stage="AHCI enable failed or inherited HBA reset active";

@@ -12,11 +12,12 @@
 #define QUEUE 8u
 #define MMIO UINT64_C(0xffffffffaf000000)
 struct vblk {
-    struct pci_device pci; struct vblk_cap cap[4]; struct pci_mapping map[4]; struct pci_irq *irq;
+    struct pci_device pci; struct vblk_cap cap[4]; struct pci_bar bars[6];
+    struct pci_mapping map[4]; struct pci_irq *irq;
     struct dma_region ring,request,bounce; struct block_device *block;
     uint64_t blocks,features,notify,waiter,deadline; uint32_t sector,expected;
     uint16_t available,used; enum block_result result;
-    bool present,ready,failed,stopping,cleaned,quiesced,busy,outstanding,done;
+    bool bar_valid[6],present,ready,failed,stopping,cleaned,quiesced,busy,outstanding,done;
 };
 static struct vblk devices[DEVICES];
 static bool initialized;
@@ -159,7 +160,16 @@ static void cleanup(struct vblk *d)
     arch_irq_restore(f);
     struct dma_region *regions[]={&d->ring,&d->request,&d->bounce};
     for (unsigned int i=0;i<3;++i) { if (regions[i]->address) { if (quiet) { (void)dma_release(regions[i]); } else { dma_quarantine(regions[i]); } } }
-    if (quiet) { for (unsigned int i=0;i<4;++i) { if (d->map[i].active) { (void)pci_unmap_bar(&d->map[i]); } } }
+    if (quiet) {
+        /* Several VirtIO capabilities may share a BAR page. Drop borrowed
+         * views before the mapping that owns those PTEs. */
+        for (unsigned int borrowed=1;borrowed<=2;++borrowed) {
+            for (unsigned int i=0;i<4;++i) {
+                if (d->map[i].active && d->map[i].borrowed==(borrowed==1) &&
+                    !pci_unmap_bar(&d->map[i])) { quiet=false; }
+            }
+        }
+    }
     d->failed=true; d->cleaned=true;d->quiesced=quiet;
     log_text(quiet ? "VirtIO resources: quiesced and released.\n" : "VirtIO resources: quarantined.\n");
 }
@@ -176,9 +186,14 @@ static bool capabilities(struct vblk *d)
                 !pci_config_read8(d->pci,at+3,&type) || !pci_config_read8(d->pci,at+4,&bar)) { return false; }
             body=len;
             if (type>=1 && type<=4) {
-                struct vblk_cap c={.bar=bar}; struct pci_bar b;
+                struct vblk_cap c={.bar=bar};
                 if (found[type-1] || !pci_config_read32(d->pci,at+8,&c.offset) || !pci_config_read32(d->pci,at+12,&c.length) ||
-                    !pci_get_bar(d->pci,bar,&b) || !vblk_cap_valid(&b,&c,type)) { return false; }
+                    bar>=6) { return false; }
+                if (!d->bar_valid[bar]) {
+                    if (!pci_probe_bar_size(d->pci,bar,&d->bars[bar])) { return false; }
+                    d->bar_valid[bar]=true;
+                }
+                if (!vblk_cap_valid(&d->bars[bar],&c,type)) { return false; }
                 if (type==2 && (len<20 || !pci_config_read32(d->pci,at+16,&c.multiplier))) { return false; }
                 d->cap[type-1]=c; found[type-1]=true;
             }
@@ -212,9 +227,10 @@ static bool setup(struct vblk *d,unsigned int index)
     if (!capabilities(d)) { return false; }
     struct pci_mmio_range excluded[4];
     for (unsigned int i=0;i<4;++i) {
-        struct vblk_cap *c=&d->cap[i]; struct pci_bar b;
-        if (!pci_get_bar(d->pci,c->bar,&b) || !pci_map_bar(d->pci,c->bar,c->offset,c->length,MMIO+index*0x80000u+i*0x20000u,&d->map[i])) { return false; }
-        excluded[i]=(struct pci_mmio_range){b.base+c->offset,c->length};
+        struct vblk_cap *c=&d->cap[i];
+        if (c->bar>=6 || !d->bar_valid[c->bar] ||
+            !pci_map_bar(d->pci,c->bar,&d->bars[c->bar],c->offset,c->length,MMIO+index*0x80000u+i*0x20000u,&d->map[i])) { return false; }
+        excluded[i]=(struct pci_mmio_range){d->bars[c->bar].base+c->offset,c->length};
     }
     if (!reset(d)) { return false; }
     R8(d,0,20)=1; R8(d,0,20)=3;

@@ -264,10 +264,10 @@ static bool initialize(struct controller *c)
     if (!pci_interrupt_quiesce(c->pci)) { return false; }
     checkpoint(c,"inherited controller quiesce","OK");
     checkpoint(c,"BAR mapping","BEGIN");
-    if (!pci_get_bar(c->pci,0,&c->bar) ||
+    if (!pci_probe_bar_size(c->pci,0,&c->bar) ||
         c->bar.io || !c->bar.base || (c->bar.base&4095) || c->bar.size<0x1008) { return false; }
     pci_command(c->pci,(uint16_t)((pci_read(c->pci,4)|0x402u)&~4u));
-    if (!pci_map_bar(c->pci,0,0,4096,MMIO+c->index*0x100000,&c->mapping)) { return false; }
+    if (!pci_map_bar(c->pci,0,&c->bar,0,4096,MMIO+c->index*0x100000,&c->mapping)) { return false; }
     checkpoint(c,"BAR mapping","OK initial window");
     checkpoint(c,"CAP/VS validation","BEGIN");
     uint64_t cap=*(volatile uint64_t *)c->mapping.pointer; c->version=rd(c,8);
@@ -276,7 +276,7 @@ static bool initialize(struct controller *c)
     checkpoint(c,"BAR mapping doorbells","BEGIN");
     uint64_t length=0x1000+4ull*c->caps.stride;
     if (length>c->bar.size || length>0x80000) { return false; }
-    if (!pci_unmap_bar(&c->mapping) || !pci_map_bar(c->pci,0,0,length,MMIO+c->index*0x100000,&c->mapping)) { return false; }
+    if (!pci_unmap_bar(&c->mapping) || !pci_map_bar(c->pci,0,&c->bar,0,length,MMIO+c->index*0x100000,&c->mapping)) { return false; }
     checkpoint(c,"BAR mapping doorbells","OK");
     log_hex("NVMe PCI segment: ",c->pci.segment); log_hex("NVMe PCI BDF: ",((uint64_t)c->pci.bus<<8)|((uint64_t)c->pci.device<<3)|c->pci.function);
     log_hex("NVMe version: ",c->version); log_hex("NVMe CAP: ",cap);

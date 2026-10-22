@@ -508,10 +508,16 @@ unchanged UsbKeyboard.ps1 provides the latter. See phase6b2-report.md for result
 
 `tests/Pci.ps1` compiles the production generic PCI/IRQ sources into a CRT-free
 Windows DLL, using controlled configuration, allocator and MMIO boundaries.
-It programs an MSI-X table starting eight bytes before a 4 KiB boundary, verifies
-both table pages and the entry masks/data, and checks independent dispatch and
-rollback while a second owner remains live. These are model fixtures; runtime
-BAR page-crossing/NX checks and real USB MSI-X delivery are verified separately.
+It verifies that passive enumeration performs zero configuration writes and
+reports assigned BAR bases with unknown sizes; the separate active sizing API
+is exercised against a mock mask and restores the original BAR/command values.
+It also programs an MSI-X table starting eight bytes before a 4 KiB boundary,
+verifies both table pages and the entry masks/data, and checks independent
+dispatch and rollback while a second owner remains live. These are model
+fixtures; runtime BAR mapping overlap/range/NX checks and real USB MSI-X
+delivery are verified separately. The same script builds `pci_mapping.c` against
+a deterministic VMM mock to exercise bounds, RAM/physical/virtual overlap,
+borrow-token lifetime, successful rollback, and failed-rollback quarantine.
 
 ## Phase 6B.3
 

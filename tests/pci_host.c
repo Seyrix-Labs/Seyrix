@@ -10,6 +10,8 @@ void boot_checkpoint(enum boot_stage stage, enum boot_event event) { (void)stage
 static uint32_t config[2][64];
 __attribute__((aligned(4096))) static uint32_t tables[2][2048];
 static unsigned int mapped_pages, calls[2];
+static unsigned int config_writes, passive_count;
+static struct pci_device passive_devices[2];
 static bool map_failure, enable_failure;
 struct slot { const void *owner; irq_handler handler; void *context; bool masked, published, reserved; };
 static struct slot slots[256];
@@ -28,6 +30,7 @@ enum pci_backend pci_config_backend(struct pci_device d) { (void)d; return PCI_C
 static bool access(struct pci_device d,unsigned int offset,unsigned int width,uint32_t *value,bool write)
 {
     if (d.device>=2 || offset>=256 || width>256-offset || (offset & (width-1))) { return false; }
+    if (write) { ++config_writes; }
     if (write && enable_failure && d.device==0 && offset==0x42 && (*value & 0x8000)) { return false; }
     if (write && width==4 && offset==16 && *value==UINT32_MAX) { config[d.device][4]=0xffffe000; return true; }
     uint8_t *bytes=(uint8_t *)config[d.device];
@@ -45,8 +48,9 @@ WRITE(16)
 WRITE(32)
 uint32_t pci_read(struct pci_device d,uint8_t o) { uint32_t value=UINT32_MAX; (void)pci_config_read32(d,o,&value); return value; }
 void pci_write(struct pci_device d,uint8_t o,uint32_t v) { (void)pci_config_write32(d,o,v); }
-bool pci_map_bar(struct pci_device d,unsigned int index,uint64_t offset,uint64_t length,uint64_t va,struct pci_mapping *m)
+bool pci_map_bar(struct pci_device d,unsigned int index,const struct pci_bar *bar,uint64_t offset,uint64_t length,uint64_t va,struct pci_mapping *m)
 {
+    (void)bar;
     if (map_failure || d.device>=2 || index || offset>8192 || length>8192-offset) { return false; }
     uint64_t pages=((offset & 4095)+length+4095)/4096;
     *m=(struct pci_mapping){.base=va,.length=length,.pages=pages,.active=true,
@@ -89,15 +93,51 @@ static void handler(void *context) { ++*(unsigned int *)context; }
 static void invoke(unsigned int v)
 { if (!slots[v].masked && slots[v].handler) { slots[v].handler(slots[v].context); } }
 #define CHECK(value) do { if (!(value)) { return __LINE__; } } while (0)
+static bool passive_visit(struct pci_device device,uint32_t class_code,void *context)
+{
+    (void)class_code; (void)context;
+    if (passive_count>=2) { return false; }
+    passive_devices[passive_count++]=device;
+    return true;
+}
 __declspec(dllexport) int validate_pci(void)
 {
     for (unsigned int i=0;i<2;++i) {
-        config[i][0]=0x12345678; config[i][1]=(1u<<20)|7;
+        config[i][0]=0x12345678; config[i][1]=(1u<<20)|3;
         config[i][4]=0x100000+i*0x100000;
         config[i][13]=0x40; config[i][16]=17u|(1u<<16); /* two entries */
         config[i][17]=0xff8; config[i][18]=0x1f00;
     }
     struct pci_device da={.device=0},db={.device=1}; struct pci_irq *a,*b,*failed;
+    config_writes=0; passive_count=0;
+    pci_enumerate(passive_visit,0);
+    CHECK(passive_count==2 && config_writes==0);
+    CHECK(passive_devices[0].bars[0].assigned && passive_devices[0].bars[0].base==0x100000);
+    CHECK(!passive_devices[0].bars[0].size_known && passive_devices[0].bars[0].size==0);
+    CHECK(passive_devices[1].bars[0].assigned && !passive_devices[1].bars[0].size_known);
+    config[0][13]=0x41; config_writes=0; passive_count=0;
+    pci_enumerate(passive_visit,0);
+    CHECK(passive_count==2 && !passive_devices[0].capabilities_valid && config_writes==0);
+    config[0][13]=0x40;
+    config[0][1]|=4; config_writes=0;
+    struct pci_bar sized;
+    CHECK(!pci_probe_bar_size(passive_devices[0],0,&sized) && config_writes==0);
+    config[0][1]&=~4u;
+    config_writes=0;
+    CHECK(pci_probe_bar_size(passive_devices[0],0,&sized));
+    CHECK(sized.assigned && sized.size_known && sized.base==0x100000 && sized.size==0x2000);
+    CHECK(config_writes>0 && config[0][4]==0x100000 && (config[0][1]&0xffff)==3);
+
+    config[0][9]=4; /* A malformed 64-bit BAR in the final slot has no upper half. */
+    config_writes=0; passive_count=0;
+    pci_enumerate(passive_visit,0);
+    CHECK(passive_count==2 && config_writes==0);
+    CHECK(passive_devices[0].bars[5].wide && !passive_devices[0].bars[5].assigned &&
+          !passive_devices[0].bars[5].size_known);
+    config[0][9]=0;
+    passive_count=0; pci_enumerate(passive_visit,0);
+
+    config_writes=0;
     CHECK(pci_request_interrupt(da,handler,&calls[0],PCI_IRQ_MSIX,&a));
     CHECK(pci_request_interrupt(db,handler,&calls[1],PCI_IRQ_MSIX,&b));
     CHECK(mapped_pages==4); /* each actual programmed table crosses a page */

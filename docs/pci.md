@@ -1,10 +1,12 @@
 # PCI configuration and device services
 
 The kernel-only `seyrix/pci.h` identifies a function by segment, bus, device and
-function. Enumeration also records vendor/device IDs, class/subclass/prog-if,
-header type, BAR addresses/types, capability validity/locations and the selected
-configuration backend. BAR sizes are obtained explicitly, rather than probing
-all devices during discovery. Nothing in this interface is exposed to userspace.
+function. Passive enumeration records vendor/device IDs, class/subclass/prog-if,
+header type, already-assigned BAR bases/types, capability validity/locations,
+and the selected configuration backend. It performs no PCI configuration
+writes. A zero BAR base is reported as unassigned; passive discovery cannot
+determine whether that register implements a resource, and every discovered
+BAR size remains unknown. Nothing in this interface is exposed to userspace.
 
 `pci_config_read8/16/32` and `pci_config_write8/16/32` return success separately
 from the value. They reject invalid BDFs, alignment and boundary-spanning accesses.
@@ -21,16 +23,36 @@ Segments remain distinct. Phase6B.3 also starts enumeration at validated ACPI
 root bus numbers, including segment-zero roots without MCFG. Nonzero segments
 still require ECAM configuration access.
 
-BAR metadata distinguishes I/O, 32-bit MMIO, 64-bit MMIO and prefetchability.
-`pci_get_bar`/`pci_mmio_bar` size assigned BARs with IF disabled and decoding/mastering
-temporarily disabled, restoring original BAR halves and command. Command writes
-use 16-bit access so W1C status is never echoed. Upper-half indices, incomplete
-wide pairs, reserved types, bad masks, misalignment and overflow are rejected.
-Type-zero and type-one headers use their appropriate BAR counts.
-`pci_bar_region` validates subranges and BIRs; `pci_map_bar` maps complete covering
-pages supervisor-only, NX and uncached, including a range crossing a page boundary.
-RAM/kernel/framebuffer aliasing is rejected. `pci_unmap_bar` releases leaf mappings;
-active architecture page tables remain owned permanently by VMM.
+BAR metadata distinguishes I/O, 32-bit MMIO, 64-bit MMIO, upper halves, current
+assignment, and whether a size is known. `pci_probe_bar_size` and
+`pci_probe_mmio_bar_size` are explicitly active operations: they temporarily
+disable I/O and memory decode, write BAR sizing masks, restore BAR halves and
+the command value, and refuse to run while bus mastering is enabled. They are
+only for an authorized device-initialization path; they are not used by passive
+enumeration. Command writes use 16-bit access so W1C status is never echoed.
+Upper-half indices, incomplete wide pairs, reserved types, bad masks,
+misalignment and overflow are rejected. Type-zero and type-one headers use
+their appropriate BAR counts.
+
+`pci_bar_region` accepts only a size-known resource and validates subranges and
+BIRs. `pci_map_bar` takes both the enumerated device and the BAR descriptor
+produced by active sizing. It checks the descriptor's assignment and known-size
+fields and matches its base/type against the passive BDF entry; it performs no
+configuration writes. It rejects unknown sizes, out-of-range subranges, RAM
+aliases, unrelated physical page overlap, and virtual mapping
+overlap before mapping complete covering pages supervisor-only, NX and
+uncached. Page rounding must remain inside the BAR resource, so sub-page BARs
+that would expose adjacent bytes are rejected. A request contained in an
+existing mapping of the same BDF and BAR returns a borrowed pointer without
+creating a second virtual alias; the parent
+cannot be unmapped while borrowed views remain. Borrow views carry unique
+generation-checked release tokens, so a copied stale handle cannot release a
+different live borrow. `pci_unmap_bar` releases leaf mappings. If an unmap
+fails partway through, the full interval remains reserved so another mapping
+cannot alias residual PTEs; active architecture page tables remain owned
+permanently by VMM. If mapping rollback itself cannot prove that all leaf PTEs
+were removed, the full interval is quarantined permanently and the uncertain
+leaf count is reported conservatively.
 
 Conventional capabilities are validated before locating MSI, MSI-X or PCIe.
 The status bit gates traversal. Alignment/range checks and a 64-bit occupied-body

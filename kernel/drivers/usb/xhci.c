@@ -496,8 +496,8 @@ static bool map_mmio(struct xhci_controller *c, unsigned int index)
 #if SEYRIX_USB_FAULT == 1
     (void)c; (void)index; return false;
 #else
-    if (!pci_mmio_bar(c->pci,0,&c->bar) || c->bar.size < 4096 || c->bar.size > UINT64_C(0x100000) || (c->bar.base & 4095)) { return false; }
-    bool ok=pci_map_bar(c->pci,0,0,c->bar.size,MMIO_BASE+index*UINT64_C(0x200000),&c->bar_mapping);
+    if (!pci_probe_mmio_bar_size(c->pci,0,&c->bar) || c->bar.size < 4096 || c->bar.size > UINT64_C(0x100000) || (c->bar.base & 4095)) { return false; }
+    bool ok=pci_map_bar(c->pci,0,&c->bar,0,c->bar.size,MMIO_BASE+index*UINT64_C(0x200000),&c->bar_mapping);
     c->mmio=c->bar_mapping.pointer;
     c->mapping_pages=c->bar_mapping.table_frames;
     return ok;

@@ -6,4 +6,4 @@ library.validate_pci.restype = ctypes.c_int
 line = library.validate_pci()
 if line:
     raise SystemExit(f'PCI host validation failed at pci_host.c:{line}')
-print('PASS: production PCI MSI-X page-crossing programming, dual dispatch, mapping/function-mask rollback and vector recovery.')
+print('PASS: passive PCI discovery performs zero config writes; active BAR sizing rejects bus mastering and restores config; MSI-X page crossing, dispatch, rollback and vector recovery.')

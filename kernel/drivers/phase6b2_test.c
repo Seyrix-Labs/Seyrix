@@ -30,17 +30,8 @@ static bool inspect(struct pci_device d,uint32_t cls,void *context)
     }
     if ((d.header_type & 127)==1) { ++bridges; }
     if (d.header_type & 128) { ++multifunction; }
-    /* Cache-line size/latency timer: write the existing value, verify all four
-     * adjacent bytes. Never write command/status, BARs, BIST or DMA registers. */
-    require(pci_config_read32(d,12,&a));
-    require(pci_config_write8(d,12,(uint8_t)a) && pci_config_read32(d,12,&b) && a==b);
-    require(pci_config_write16(d,12,(uint16_t)a) && pci_config_read32(d,12,&b) && a==b);
-    /* Conventional devices commonly implement an unassigned interrupt-line
-     * dword; preserve its complete value, including the read-only pin bytes. */
-    if ((d.header_type & 127)==0) {
-        require(pci_config_read32(d,0x3c,&a));
-        require(pci_config_write32(d,0x3c,a) && pci_config_read32(d,0x3c,&b) && a==b);
-    }
+    /* Passive enumeration must stay read-only. Config writes are exercised by
+     * the separate active IRQ and BAR initialization fixtures below. */
     uint8_t msi,msix; require(pci_probe_capabilities(d,&msi,&msix));
     require(msi==d.msi_cap && msix==d.msix_cap);
     if (cls==0x0c0330 && found<2) { devices[found++]=d; }
@@ -68,7 +59,7 @@ static struct pci_device fixture_reset(void)
     for (unsigned int i=0;i<6;++i) { masks[i]=0; }
     for (unsigned int i=0;i<6;++i) {
         struct pci_bar bar;
-        if (pci_get_bar(devices[0],i,&bar)) {
+        if (pci_probe_bar_size(devices[0],i,&bar)) {
             uint64_t mask=~(bar.size-1); masks[i]=(uint32_t)mask|(fixture[4+i]&15);
             if (bar.wide) { masks[i+1]=(uint32_t)(mask>>32); ++i; }
         }
@@ -87,8 +78,8 @@ static void rejected(struct pci_device d,unsigned int mode)
 }
 static void interrupt_fixtures(void)
 {
-    struct pci_device d=fixture_reset(); struct pci_bar bar; require(pci_get_bar(d,0,&bar));
-    fixture[9]=4; require(!pci_get_bar(d,5,&bar));
+    struct pci_device d=fixture_reset(); struct pci_bar bar; require(pci_probe_bar_size(d,0,&bar));
+    fixture[9]=4; require(!pci_probe_bar_size(d,5,&bar));
     d=fixture_reset(); uint8_t at=d.msix_cap; require(at);
     fixture[(at+4)/4]=(uint32_t)devices[0].bars[0].base; /* far beyond BAR length */
     rejected(d,PCI_IRQ_MSIX);
@@ -128,12 +119,31 @@ static void interrupt_fixtures(void)
     require(count && count<159); rejected(devices[0],PCI_IRQ_MSIX);
     for (unsigned int i=0;i<count;++i) { require(irq_release_vector(list[i],&pool_owner)); }
     struct pci_mapping mapping={0}; uint64_t before=pmm_free_count();
-    require(pci_map_bar(devices[0],0,4092,32,UINT64_C(0xffffffffad010000),&mapping));
+    struct pci_bar unknown=devices[0].bars[0];
+    require(unknown.assigned && !unknown.size_known && !unknown.size);
+    struct pci_mapping rejected_mapping={0};
+    require(!pci_map_bar(devices[0],0,&unknown,0,4096,UINT64_C(0xffffffffad010000),&rejected_mapping));
+    struct pci_bar map_bar; require(pci_probe_bar_size(devices[0],0,&map_bar));
+    require(pci_map_bar(devices[0],0,&map_bar,4092,32,UINT64_C(0xffffffffad010000),&mapping));
     require(mapping.pages==2 && pci_bar_mapping_pages()==2);
+    struct pci_mapping borrowed={0};
+    require(pci_map_bar(devices[0],0,&map_bar,4092,32,UINT64_C(0xffffffffad020000),&borrowed));
+    require(borrowed.active && borrowed.borrowed && !borrowed.pages && borrowed.pointer==mapping.pointer);
+    struct pci_mapping stale_borrow=borrowed;
+    require(!pci_unmap_bar(&mapping) && pci_bar_mapping_pages()==2);
+    struct pci_device other_device=devices[0]; ++other_device.device;
+    require(!pci_map_bar(other_device,0,&map_bar,4092,32,UINT64_C(0xffffffffad030000),&rejected_mapping));
+    require(!pci_map_bar(devices[0],0,&map_bar,map_bar.size-8,16,UINT64_C(0xffffffffad030000),&rejected_mapping));
+    if (map_bar.size>=UINT64_C(0x3000)) {
+        require(!pci_map_bar(devices[0],0,&map_bar,8192,4096,UINT64_C(0xffffffffad010000),&rejected_mapping));
+    }
     struct page_mapping page;
     require(vmm_query_page(mapping.base,&page) && !page.user && !page.executable && page.writable);
     require(vmm_query_page(mapping.base+4096,&page) && !page.user && !page.executable);
+    require(pci_unmap_bar(&borrowed) && !pci_unmap_bar(&stale_borrow) && pci_bar_mapping_pages()==2);
     require(pci_unmap_bar(&mapping) && !pci_unmap_bar(&mapping) && !pci_bar_mapping_pages());
+    require(pci_map_bar(devices[0],0,&map_bar,4092,32,UINT64_C(0xffffffffad010000),&mapping));
+    require(pci_unmap_bar(&mapping) && !pci_bar_mapping_pages());
     require(pmm_free_count()==before);
     log_text("PASS: Phase6B2 MSI layouts/masks/MSI-X invalid regions/BIR/count/function-mask rollback/vector recovery.\n");
 }
@@ -152,7 +162,7 @@ static void fixtures(void)
     r.first_bus=34; require(!pci_ecam_address(&r,d,0,4,&p)); r.first_bus=32;
     r.base=UINT64_MAX-0xfffff; require(!pci_ecam_address(&r,d,0,4,&p));
     d.segment=0xffff; require(pci_config_backend(d)==PCI_CONFIG_NONE && !pci_config_read32(d,0,(uint32_t *)&p));
-    struct pci_bar bar={.base=0x100000,.size=0x10000};
+    struct pci_bar bar={.base=0x100000,.size=0x10000,.assigned=true,.size_known=true};
     require(pci_bar_region(&bar,0,4092,32,&p) && p==0x100ffc); /* page crossing */
     require(!pci_bar_region(&bar,6,0,16,&p));
     require(!pci_bar_region(&bar,0,65528,16,&p));
