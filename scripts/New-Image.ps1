@@ -1,7 +1,8 @@
-param([switch]$Phase8A,[switch]$Phase8B,[switch]$Phase8C,[switch]$Phase8E,[switch]$Phase8F,[switch]$Phase8G,[switch]$Phase9A,[switch]$Hardening,[switch]$UsbStorageWriteExperimental,[string]$ExperimentalOutputRoot='',[switch]$UsbStorageRebootVerifier,[string]$VerifierOutputRoot='',[string]$VerifierManifest='',[switch]$UsbStoragePhysicalPreflight,[string]$PhysicalPreflightOutputRoot='')
+param([switch]$Phase8A,[switch]$Phase8B,[switch]$Phase8C,[switch]$Phase8E,[switch]$Phase8F,[switch]$Phase8G,[switch]$Phase9A,[switch]$Hardening,[switch]$UsbStorageWriteExperimental,[string]$ExperimentalOutputRoot='',[switch]$UsbStorageRebootVerifier,[string]$VerifierOutputRoot='',[string]$VerifierManifest='',[switch]$UsbStoragePhysicalPreflight,[string]$PhysicalPreflightOutputRoot='',[switch]$VirtioGpuTest,[string]$VirtioGpuOutputRoot='')
 if ($UsbStorageWriteExperimental -and ($Phase8A -or $Phase8B -or $Phase8C -or $Phase8E -or $Phase8F -or $Phase8G -or $Phase9A -or $Hardening)) { throw 'USB storage write experiment image excludes filesystem builds.' }
 if ($UsbStorageRebootVerifier -and ($UsbStorageWriteExperimental -or $Phase8A -or $Phase8B -or $Phase8C -or $Phase8E -or $Phase8F -or $Phase8G -or $Phase9A -or $Hardening -or !$VerifierOutputRoot -or !$VerifierManifest)) { throw 'USB reboot verifier packaging requires its isolated output root and external manifest; filesystem and writer modes are forbidden.' }
 if ($UsbStoragePhysicalPreflight -and ($UsbStorageWriteExperimental -or $UsbStorageRebootVerifier -or $Phase8A -or $Phase8B -or $Phase8C -or $Phase8E -or $Phase8F -or $Phase8G -or $Phase9A -or $Hardening -or !$PhysicalPreflightOutputRoot)) { throw 'USB physical preflight packaging requires its isolated output root and excludes filesystems, writer, and reboot verifier modes.' }
+if ($VirtioGpuTest -and ($UsbStorageWriteExperimental -or $UsbStorageRebootVerifier -or $UsbStoragePhysicalPreflight -or $Phase8A -or $Phase8B -or $Phase8C -or $Phase8E -or $Phase8F -or $Phase8G -or $Phase9A -or $Hardening -or !$VirtioGpuOutputRoot)) { throw 'VirtioGpuTest packaging requires its isolated output root and excludes all filesystem, storage, and alternate test profiles.' }
 if (($Phase8C -and ($Phase8A -or $Phase8B)) -or ($Phase8B -and $Phase8A)) { throw 'Select one SXFS format version.' }
 if ($Phase8B -or $Phase8C) { $Phase8A=[switch]::new($true) }
 if ($Phase9A) { $Phase8F=[switch]::new($true); $Phase8G=[switch]::new($true) }
@@ -70,11 +71,30 @@ if ($UsbStorageWriteExperimental) {
     $modulePath=Join-Path $imageRoot 'initramfs.sxr'
     $moduleBytes=[IO.File]::ReadAllBytes($modulePath)
     if ($moduleBytes.Length -ne 64 -or @($moduleBytes | Where-Object { $_ -ne 0 }).Count) { throw 'Physical preflight boot module must be the exact inert 64-byte placeholder.' }
+} elseif ($VirtioGpuTest) {
+    $imageRoot=[IO.Path]::GetFullPath($VirtioGpuOutputRoot)
+    $expectedRoot=[IO.Path]::GetFullPath((Join-Path $script:Build 'virtio-gpu-test'))
+    $markerPath=Join-Path $imageRoot 'virtio-gpu-test-build.json'
+    if ($imageRoot -cne $expectedRoot -or !(Test-Path -LiteralPath $markerPath -PathType Leaf)) { throw 'VirtioGpuTest ISO requires its dedicated build directory and source/link audit marker.' }
+    $marker=Get-Content -LiteralPath $markerPath -Raw | ConvertFrom-Json
+    if (!$marker.virtio_gpu_qemu_test -or $marker.storage_initialization_enabled -or
+        $marker.qemu_attaches_physical_disks -or $marker.contains_virgl -or
+        $marker.protocol -cne 'OASIS VirtIO 1.4' -or
+        $marker.source_allowlist -notcontains 'kernel/core/main.c' -or
+        $marker.source_allowlist -notcontains 'kernel/drivers/virtio_gpu.c' -or
+        $marker.source_allowlist -notcontains 'kernel/drivers/virtio_gpu_protocol.c' -or
+        $marker.linked_symbol_audit.status -cne 'PASS') { throw 'VirtioGpuTest marker does not prove an isolated modern 2D boot path with storage initialization disabled.' }
+    $mapPath=Join-Path $imageRoot 'kernel.map'
+    if (!(Test-Path -LiteralPath $mapPath -PathType Leaf) -or
+        (Get-FileHash -LiteralPath $mapPath -Algorithm SHA256).Hash.ToLowerInvariant() -cne $marker.linked_symbol_audit.kernel_map_sha256) { throw 'VirtioGpuTest link-map evidence is missing or stale.' }
+    $modulePath=Join-Path $imageRoot 'initramfs.sxr'
+    $moduleBytes=[IO.File]::ReadAllBytes($modulePath)
+    if ($moduleBytes.Length -ne 64 -or @($moduleBytes | Where-Object { $_ -ne 0 }).Count) { throw 'VirtioGpuTest boot module must be the exact inert 64-byte placeholder.' }
 } elseif ($ExperimentalOutputRoot) { throw 'ExperimentalOutputRoot requires UsbStorageWriteExperimental.' }
 $limine = Assert-Limine
 $xorriso = Find-Tool 'xorriso.exe' 'SEYRIX_XORRISO'
 if (!(Test-Path -LiteralPath (Join-Path $imageRoot 'seyrix-kernel.elf'))) { throw 'Build the kernel first: .\scripts\Build.ps1' }
-if (!$UsbStorageWriteExperimental -and !$UsbStorageRebootVerifier -and !$UsbStoragePhysicalPreflight -and !(Test-Path -LiteralPath "$script:Build/hello.elf")) { throw 'Build the independent userspace ELF first: .\scripts\Build.ps1' }
+if (!$UsbStorageWriteExperimental -and !$UsbStorageRebootVerifier -and !$UsbStoragePhysicalPreflight -and !$VirtioGpuTest -and !(Test-Path -LiteralPath "$script:Build/hello.elf")) { throw 'Build the independent userspace ELF first: .\scripts\Build.ps1' }
 $stage = Join-Path $imageRoot 'iso-root'
 if ([IO.Path]::GetFullPath($stage) -ne [IO.Path]::GetFullPath((Join-Path $imageRoot 'iso-root'))) {
     throw "Refusing to stage an ISO outside this project's build directory: $stage"
@@ -82,6 +102,7 @@ if ([IO.Path]::GetFullPath($stage) -ne [IO.Path]::GetFullPath((Join-Path $imageR
 if (Test-Path -LiteralPath $stage) {
     $stageItem = Get-Item -LiteralPath $stage -Force
     if ($stageItem.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Refusing linked ISO staging directory: $stage" }
+    if ($VirtioGpuTest) { throw "Preserving an existing VirtioGpuTest ISO staging directory for inspection: $stage" }
     foreach ($child in Get-ChildItem -LiteralPath $stage -Force -Recurse) {
         if ($child.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Refusing linked ISO staging path: $($child.FullName)" }
     }
@@ -89,14 +110,14 @@ if (Test-Path -LiteralPath $stage) {
 }
 New-Item -ItemType Directory -Force "$stage/boot/limine", "$stage/EFI/BOOT" | Out-Null
 Copy-Item -LiteralPath (Join-Path $imageRoot 'seyrix-kernel.elf') -Destination "$stage/boot/seyrix-kernel.elf"
-if (!$UsbStorageWriteExperimental -and !$UsbStorageRebootVerifier -and !$UsbStoragePhysicalPreflight) { & "$PSScriptRoot/New-Initramfs.ps1" -Phase8A:$Phase8A -Phase8E:$Phase8E -Phase8F:$Phase8F -Phase8G:$Phase8G -Phase9A:$Phase9A -Hardening:$Hardening }
+if (!$UsbStorageWriteExperimental -and !$UsbStorageRebootVerifier -and !$UsbStoragePhysicalPreflight -and !$VirtioGpuTest) { & "$PSScriptRoot/New-Initramfs.ps1" -Phase8A:$Phase8A -Phase8E:$Phase8E -Phase8F:$Phase8F -Phase8G:$Phase8G -Phase9A:$Phase9A -Hardening:$Hardening }
 Copy-Item -LiteralPath (Join-Path $imageRoot 'initramfs.sxr') -Destination "$stage/boot/initramfs.sxr"
 Copy-Item -LiteralPath "$script:Root/tools/limine.conf" -Destination "$stage/limine.conf"
 foreach ($file in @('limine-bios.sys', 'limine-bios-cd.bin', 'limine-uefi-cd.bin')) {
     Copy-Item -LiteralPath "$limine/$file" -Destination "$stage/boot/limine/$file"
 }
 Copy-Item -LiteralPath "$limine/BOOTX64.EFI" -Destination "$stage/EFI/BOOT/BOOTX64.EFI"
-$isoName=if ($UsbStorageWriteExperimental) {'seyrix-usb-write-experimental.iso'} elseif ($UsbStorageRebootVerifier) {'seyrix-usb-storage-reboot-verifier.iso'} elseif ($UsbStoragePhysicalPreflight) {'seyrix-usb-physical-preflight.iso'} else {'seyrix.iso'}
+$isoName=if ($UsbStorageWriteExperimental) {'seyrix-usb-write-experimental.iso'} elseif ($UsbStorageRebootVerifier) {'seyrix-usb-storage-reboot-verifier.iso'} elseif ($UsbStoragePhysicalPreflight) {'seyrix-usb-physical-preflight.iso'} elseif ($VirtioGpuTest) {'seyrix-virtio-gpu-test.iso'} else {'seyrix.iso'}
 $finalIsoPath=Join-Path $imageRoot $isoName
 $temporaryIsoPath=Join-Path $imageRoot ('.'+$isoName+'.tmp')
 $backupIsoPath=Join-Path $imageRoot ('.'+$isoName+'.previous')
@@ -110,6 +131,7 @@ $gptDiskGuidByIso = @{
     'seyrix-usb-write-experimental.iso' = '675fce91-17b1-4d0d-9d2b-a1b57c05d65b'
     'seyrix-usb-storage-reboot-verifier.iso' = '675fce92-17b1-4d0d-9d2b-a1b57c05d65b'
     'seyrix-usb-physical-preflight.iso' = '675fce93-17b1-4d0d-9d2b-a1b57c05d65b'
+    'seyrix-virtio-gpu-test.iso' = '675fce94-17b1-4d0d-9d2b-a1b57c05d65b'
 }
 if (!$gptDiskGuidByIso.ContainsKey($isoName)) { throw "No deterministic GPT disk GUID is defined for $isoName." }
 # Each ISO profile keeps a stable, distinct GPT disk identity across builds.

@@ -28,6 +28,12 @@ struct display_submit_request {
     uint64_t session_handle, output_handle, buffer_handle;
     uint64_t mode_generation, sequence;
     uint32_t sync_policy;
+    uint32_t width, height, stride, format;
+    uint64_t byte_size;
+    uint32_t page_count;
+    /* Borrowed only for the synchronous submit callback. The core keeps the
+     * pages allocated and the buffer QUEUED until explicit safe release. */
+    const uint64_t *page_physical;
 };
 
 /* Driver callbacks run without the Display Core lock held. Completion must
@@ -44,7 +50,10 @@ struct display_backend_ops {
 };
 
 struct display_backend_completion {
-    uint64_t session_handle, buffer_handle, released_buffer_handle;
+    uint64_t session_handle, buffer_handle;
+    /* Guest backing whose reuse is now proven safe. A backend's host resource
+     * may be destroyed separately and is never represented by this handle. */
+    uint64_t released_buffer_handle;
     uint64_t mode_generation, sequence;
     int64_t status;
     bool active, safe_to_reuse;
@@ -56,7 +65,7 @@ void display_cleanup(uint64_t pid);
 bool display_reap(uint64_t pid);
 
 /* Backend registration is internal kernel API. No display backend is selected
- * by normal Phase 9G.1 builds. */
+ * by normal production builds. */
 int64_t display_register_device(const struct display_device_spec *device,
                                 const struct display_backend_ops *ops, void *context,
                                 uint64_t *device_handle);
@@ -69,5 +78,8 @@ int64_t display_backend_output_changed(uint64_t output_handle, bool connected);
 #ifdef SEYRIX_DISPLAY_TEST
 void display_test_boot(void);
 void display_test_force_next_generation(uint8_t type, uint32_t slot, uint32_t generation);
+#endif
+#ifdef SEYRIX_VIRTIO_GPU_TEST
+int64_t display_virtio_gpu_test_run(uint64_t output_handle);
 #endif
 #endif

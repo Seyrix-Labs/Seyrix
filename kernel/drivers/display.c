@@ -2,6 +2,7 @@
 #include <seyrix/abi.h>
 #include <seyrix/boot.h>
 #include <seyrix/memory.h>
+#include <seyrix/log.h>
 #include <seyrix/panic.h>
 #include <seyrix/pmm.h>
 #include <seyrix/process.h>
@@ -73,6 +74,7 @@ static uint64_t memory_used, next_submission_sequence = 1;
 static uint32_t pending_submissions;
 
 static int64_t release_session_storage(uint32_t session_index, uint32_t output_index);
+static int64_t release_session(uint64_t handle, uint64_t pid);
 
 static irq_state lock_display(void) { return spin_lock_irqsave(&display_lock); }
 static void unlock_display(irq_state flags) { spin_unlock_irqrestore(&display_lock, flags); }
@@ -931,8 +933,19 @@ static int64_t present_buffer(uint32_t session_index, struct display_present *re
     if (rc) { return rc; }
 
     struct display_submit_request submit = {
-        session_handle_value, output_handle_value, request->buffer_handle,
-        request->mode_generation, sequence, request->sync_policy
+        .session_handle = session_handle_value,
+        .output_handle = output_handle_value,
+        .buffer_handle = request->buffer_handle,
+        .mode_generation = request->mode_generation,
+        .sequence = sequence,
+        .sync_policy = request->sync_policy,
+        .width = buffers[buffer_index].width,
+        .height = buffers[buffer_index].height,
+        .stride = buffers[buffer_index].stride,
+        .format = buffers[buffer_index].format,
+        .byte_size = buffers[buffer_index].byte_size,
+        .page_count = buffers[buffer_index].page_count,
+        .page_physical = buffers[buffer_index].pages
     };
     rc = (int)ops->submit(context, &submit);
     if (rc) {
@@ -953,6 +966,144 @@ static int64_t present_buffer(uint32_t session_index, struct display_present *re
     request->sequence = sequence;
     return 0;
 }
+
+#ifdef SEYRIX_VIRTIO_GPU_TEST
+static void virtio_gpu_test_fill(uint32_t slot, uint32_t first, uint32_t second)
+{
+    const struct display_buffer *buffer = &buffers[slot];
+    for (uint32_t y = 0; y < buffer->height; ++y) {
+        for (uint32_t x = 0; x < buffer->width; ++x) {
+            uint64_t offset = (uint64_t)y * buffer->stride + (uint64_t)x * 4u;
+            uint64_t page = offset / PAGE_SIZE;
+            uint64_t in_page = offset % PAGE_SIZE;
+            uint32_t color = (((x / 32u) ^ (y / 32u)) & 1u) ? first : second;
+            *(uint32_t *)(uintptr_t)(boot_info.hhdm + buffer->pages[page] + in_page) = color;
+        }
+    }
+}
+
+static void virtio_gpu_test_wait_ns(uint64_t duration_ns)
+{
+    uint64_t period = timer_period_ns();
+    if (!period) { return; }
+    uint64_t ticks = duration_ns / period + (duration_ns % period != 0);
+    if (!ticks) { ticks = 1; }
+    uint64_t now = kernel_ticks();
+    if (ticks > UINT64_MAX - now) { return; }
+    uint64_t until = now + ticks;
+    while (kernel_ticks() < until) { thread_yield(); }
+}
+
+int64_t display_virtio_gpu_test_run(uint64_t output_handle_value)
+{
+    const uint64_t test_pid = UINT64_C(0x9f470002);
+    uint64_t mode_generation, mode_object, session_object = 0, first_handle = 0, second_handle = 0;
+    uint32_t output_index, session_index, first_index, second_index;
+    int rc;
+    irq_state flags = lock_display();
+    rc = get_output_locked(output_handle_value, &output_index);
+    if (!rc) {
+        mode_generation = outputs[output_index].mode_generation;
+        mode_object = mode_handle(output_index, 0);
+    }
+    unlock_display(flags);
+    if (rc) { return rc; }
+
+    struct display_session_acquire acquire = {
+        .mode_handle = mode_object,
+        .mode_generation = mode_generation
+    };
+    rc = (int)acquire_session(output_handle_value, test_pid, &acquire);
+    if (rc) { return rc; }
+    session_object = acquire.session_handle;
+    session_index = handle_slot(session_object);
+
+    struct display_buffer_create create = {
+        .width = 640, .height = 480, .stride = 640u * 4u,
+        .format = DISPLAY_FORMAT_XRGB8888
+    };
+    rc = (int)allocate_buffer(session_index, &create, &first_handle);
+    if (rc) { goto fail; }
+    flags = lock_display();
+    rc = get_buffer_locked(first_handle, &first_index);
+    if (!rc && buffers[first_index].state == DISPLAY_BUFFER_FREE) {
+        buffers[first_index].state = DISPLAY_BUFFER_WRITING;
+    } else if (!rc) { rc = -DISPLAY_ERR_UNCERTAIN; }
+    unlock_display(flags);
+    if (rc) { goto fail; }
+    virtio_gpu_test_fill(first_index, UINT32_C(0x00ff0000), UINT32_C(0x000000ff));
+    flags = lock_display();
+    if (!buffers[first_index].used || buffers[first_index].state != DISPLAY_BUFFER_WRITING) {
+        rc = -DISPLAY_ERR_UNCERTAIN;
+    } else { buffers[first_index].state = DISPLAY_BUFFER_READY; }
+    unlock_display(flags);
+    if (rc) { goto fail; }
+
+    struct display_present present = {
+        .buffer_handle = first_handle,
+        .mode_generation = mode_generation,
+        .sync_policy = DISPLAY_SYNC_IMMEDIATE
+    };
+    rc = (int)present_buffer(session_index, &present);
+    if (rc) { goto fail; }
+    flags = lock_display();
+    rc = get_buffer_locked(first_handle, &first_index);
+    if (!rc && buffers[first_index].state != DISPLAY_BUFFER_ACTIVE) { rc = -DISPLAY_ERR_UNCERTAIN; }
+    unlock_display(flags);
+    if (rc) { goto fail; }
+    log_text("VIRTIO_GPU_SCREENSHOT_A\n");
+    virtio_gpu_test_wait_ns(UINT64_C(1200000000));
+
+    create.buffer_handle = 0; create.byte_size = 0;
+    rc = (int)allocate_buffer(session_index, &create, &second_handle);
+    if (rc) { goto fail; }
+    flags = lock_display();
+    rc = get_buffer_locked(second_handle, &second_index);
+    if (!rc && buffers[second_index].state == DISPLAY_BUFFER_FREE) {
+        buffers[second_index].state = DISPLAY_BUFFER_WRITING;
+    } else if (!rc) { rc = -DISPLAY_ERR_UNCERTAIN; }
+    unlock_display(flags);
+    if (rc) { goto fail; }
+    virtio_gpu_test_fill(second_index, UINT32_C(0x0000ff00), UINT32_C(0x00ffff00));
+    flags = lock_display();
+    if (!buffers[second_index].used || buffers[second_index].state != DISPLAY_BUFFER_WRITING) {
+        rc = -DISPLAY_ERR_UNCERTAIN;
+    } else { buffers[second_index].state = DISPLAY_BUFFER_READY; }
+    unlock_display(flags);
+    if (rc) { goto fail; }
+
+    present = (struct display_present){
+        .buffer_handle = second_handle,
+        .mode_generation = mode_generation,
+        .sync_policy = DISPLAY_SYNC_IMMEDIATE
+    };
+    rc = (int)present_buffer(session_index, &present);
+    if (rc) { goto fail; }
+    flags = lock_display();
+    rc = get_buffer_locked(first_handle, &first_index);
+    if (!rc) { rc = get_buffer_locked(second_handle, &second_index); }
+    if (!rc && (buffers[first_index].state != DISPLAY_BUFFER_FREE ||
+                buffers[second_index].state != DISPLAY_BUFFER_ACTIVE)) {
+        rc = -DISPLAY_ERR_UNCERTAIN;
+    }
+    unlock_display(flags);
+    if (rc) { goto fail; }
+    log_text("VIRTIO_GPU_SCREENSHOT_B\n");
+    virtio_gpu_test_wait_ns(UINT64_C(3000000000));
+
+    rc = (int)destroy_buffer(session_index, first_handle);
+    if (rc) { goto fail; }
+    first_handle = 0;
+    rc = (int)release_session(session_object, test_pid);
+    if (rc) { goto fail; }
+    log_text("PASS: VirtIO-GPU two-buffer replacement, safe backing release, resource teardown, and reset\n");
+    return 0;
+
+fail:
+    if (session_object) { (void)release_session(session_object, test_pid); }
+    return rc ? rc : -DISPLAY_ERR_UNCERTAIN;
+}
+#endif
 
 static int64_t query_buffer(uint32_t session_index, struct display_buffer_query *result)
 {

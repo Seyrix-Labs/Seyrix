@@ -1,16 +1,17 @@
 # Development roadmap
 
-## Current status — 2026-10-20
+## Current status — 2026-10-22
 
-Phase 8B.5 is the latest completed phase evidenced by this checkout. The
-inventory-only USB storage preflight build and its documented software
-regressions passed. QEMU did not expose a unique identifier for the intended
-physical disk, so target-specific reads and physical hardware acceptance remain
-pending. No physical writes were performed. Phase 8H remains pending because its
-planned security scan was blocked before starting.
+Phase 9G.2 is the latest implementation verified in this checkout. The isolated
+VirtIO-GPU 2D profile passed BIOS and UEFI QEMU tests, and the protocol, Display
+Core, GFX/USB, and production Aero host suites passed. This does not verify
+physical GPU behavior or VBlank. Phase 9G.3 has not started. Earlier Phase 8B.5
+physical target-specific storage inspection and Phase 8H security review remain
+pending; no physical disk was accessed during Phase 9G.2.
 
-See [the current engineering report](latest-2026-10-20-phase8b5.md) for the
-verified status, evidence, limitations, risks, and next steps.
+See the [Phase 8B.5 physical USB preflight report](phase8b5-physical-usb-preflight-report.md)
+for that phase's history. See [the current Phase 9G.2 report](latest-2026-10-22-phase9g2-virtio-gpu.md)
+for current evidence, limitations, and next steps.
 
 ## Delivered capabilities
 

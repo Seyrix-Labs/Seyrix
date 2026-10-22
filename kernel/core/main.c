@@ -32,6 +32,9 @@
 #ifdef SEYRIX_DISPLAY_TEST
 #include <seyrix/display_test.h>
 #endif
+#ifdef SEYRIX_VIRTIO_GPU_TEST
+#include <seyrix/virtio_gpu.h>
+#endif
 
 static _Noreturn void phase1_on_stack(void)
 {
@@ -135,6 +138,11 @@ static _Noreturn void phase1_on_stack(void)
     framebuffer_boot_trace(23);
     boot_checkpoint(BOOT_SCHEDULER,BOOT_ENTER);
     scheduler_init();
+#ifdef SEYRIX_VIRTIO_GPU_TEST
+    if (!virtio_gpu_test_boot()) { kernel_panic("VirtIO-GPU isolated QEMU profile failed"); }
+    log_text("VirtIO-GPU test completed; entering idle loop.\n");
+    for (;;) { arch_idle_wait(); }
+#else
 #ifdef SEYRIX_DISPLAY_TEST
     display_test_boot();
 #endif
@@ -431,6 +439,7 @@ static _Noreturn void phase1_on_stack(void)
     log_text("Entering kernel idle loop.\n");
     thread_block();
     kernel_panic("Bootstrap unexpectedly resumed");
+#endif
 #endif
 }
 

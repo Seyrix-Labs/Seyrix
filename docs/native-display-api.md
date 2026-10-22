@@ -58,11 +58,15 @@ their page lists and never retain a process pointer or user pointer.
 
 The Display Core lock protects object tables, leases, handles, state, event
 queues, and accounting. User copies, page allocation, page clearing, page
-release, and backend callbacks run outside that lock. Backends must report a
-released old buffer explicitly. Generic command completion does not prove safe
-buffer reuse. Process exit revokes access first; deferred process reaping then
-quiesces the backend and frees buffers before destroying the process address
-space. If quiesce fails, the process slot and buffers remain retained.
+release, and backend callbacks run outside that lock. A backend may borrow the
+kernel-owned physical page list only for the duration of its synchronous submit
+callback; the Core keeps the buffer pages allocated until the backend explicitly
+reports safe reuse or successfully quiesces. Backends report the released old
+buffer separately from host resource destruction. Generic command completion
+does not prove safe buffer reuse. Process exit revokes access first; deferred
+process reaping then quiesces the backend and frees buffers before destroying
+the process address space. If quiesce fails, the process slot and buffers
+remain retained.
 
 ## Buffers and presentation
 
@@ -114,8 +118,18 @@ Event-queue overflow sets a sticky uncertainty state and reports a synthetic
 DISPLAY_EVENT_OVERFLOW after queued events drain. The session cannot submit
 more frames and must be released.
 
-The production Phase 9G.1 build registers no display backend, so enumeration
-returns zero devices. The existing Limine framebuffer, graphics lease,
-GFX_PRESENT, Aero compositor, console, early boot output, and panic output
-remain on their existing paths. VirtIO-GPU and physical display handoff are
-outside this phase.
+The normal production build registers no display backend, so enumeration
+returns zero devices. Phase 9G.2 adds a VirtIO-GPU 2D backend only to the
+isolated `-VirtioGpuTest` QEMU profile. It uses modern VirtIO PCI, a split
+control queue, XRGB8888 buffers, and the OASIS 1.4 resource protocol. The driver
+keeps Core-owned pages allocated through `RESOURCE_ATTACH_BACKING` and
+`TRANSFER_TO_HOST_2D`, then requires a fenced `RESOURCE_DETACH_BACKING` response
+before treating those pages as detached. The old Core buffer is released only
+after the next `SET_SCANOUT` has completed. `RESOURCE_UNREF` destroys the host
+resource separately; an uncertain resource destruction remains tracked until
+device reset. A generic VirtIO fence means command processing completed and
+does not signal hardware VBlank. No physical GPU is probed or handed off.
+
+The existing Limine framebuffer, graphics lease, `GFX_PRESENT`, Aero
+compositor, console, early boot output, and panic output remain on their
+existing paths.
