@@ -11,6 +11,7 @@
 | `52488f0` | Phase 9G.2 VirtIO-GPU checkpoint and its then-active report |
 | `8f3a305` | Phase 9G.3 source-based feasibility investigation; work was completed outside the repository |
 | `4413ee4` | M1 PCI passive-discovery, BAR probing, and mapping hardening |
+| `cc84d43` | M1 follow-up: verified BAR-probe rollback and resource quarantine |
 | `8a94f2e` | M2 PMM pinning, DMA ownership, and quarantine |
 
 The Phase 9G.3 historical document is [phase9g3-physical-gpu-feasibility.md](phase9g3-physical-gpu-feasibility.md). It records source-based investigation only; it does not claim physical GPU tests. Phase 8B.5 untracked artifacts and its acceptance report were not staged, edited, or removed. Nothing was pushed.
@@ -19,9 +20,9 @@ Before implementation, Phase 9G.2 verification was rerun: `tests/VirtioGpuProtoc
 
 ## M1 — PCI discovery and resource mapping
 
-Passive PCI enumeration retains assigned BAR base/type information and leaves BAR size unknown. It performs configuration reads only. Active BAR sizing is a separate operation that disables decoders, rejects unsafe bus-mastering state, restores the original command and BAR values, and returns a sized descriptor. Mapping requires that descriptor and checks bounds, overlap, physical/RAM conflicts, and borrowed-map ownership. Failed rollback retains/quarantines the mapping instead of freeing potentially exposed pages. I/O BAR mapping fails closed.
+Passive PCI enumeration retains assigned BAR base/type information and leaves BAR size unknown. It performs configuration reads only. Active BAR sizing is a separate operation that serializes probes, rejects unsafe bus-mastering state, verifies decoder disable before touching BARs, and verifies exact BAR and command restoration. If restoration cannot be proven, the PCI function is permanently quarantined for the boot and later probes/mappings fail closed. A sizing read whose address bits still equal the assigned BAR address is rejected as ambiguous, so an ignored successful config write cannot turn the assigned base into a size. Mapping requires a sized descriptor and checks bounds, overlap, physical/RAM conflicts, borrowed-map ownership, and quarantine. I/O BAR mapping fails closed.
 
-Actual M1 checks: `tests/Pci.ps1`; `tests/AhciHost.ps1`; `tests/NvmeHost.ps1`; `tests/VirtioHost.ps1`; Phase 6B2 runtime ECAM and legacy configuration runs; and BIOS/UEFI xHCI USB interrupt scenarios. The PCI fixture verifies zero configuration writes during passive discovery and verifies the active probe's restoration and bus-master guard. The Phase 6B2 matrix passed for ECAM and legacy BIOS 64/128/256 MiB, and UEFI 128/256 MiB. UEFI 64 MiB did not reach the kernel because Limine ran out of memory; it is recorded as unsupported, not a Seyrix pass.
+Actual M1 checks: `tests/Pci.ps1`; `tests/AhciHost.ps1`; `tests/NvmeHost.ps1`; `tests/VirtioHost.ps1`; Phase 6B2 runtime ECAM and legacy configuration runs; and BIOS/UEFI xHCI USB interrupt scenarios. The updated PCI fixture verifies zero configuration writes during passive discovery; decoder-disable readback; successful-no-effect BAR sizing; I/O and 64-bit sizing; exact restoration; and quarantine after unverifiable BAR/command restoration. On 2026-10-22, `tests/Pci.ps1` passed both passive/active PCI and mapping suites. `tests/Phase6B2.ps1 -RuntimeOnly` exited 0: ECAM and legacy BIOS 64/128/256 MiB and UEFI 128/256 MiB passed; its BIOS USB-only Both, MSI, and INTx Ring3 cases passed at 128 MiB with exact PMM recovery. A separately recorded `tests/UsbKeyboard.ps1` run passed BIOS INTx/MSI and UEFI INTx. The Phase6B2 script's final production build/link/ISO audits passed. UEFI 64 MiB did not reach the kernel because Limine ran out of memory; it is recorded as unsupported, not a Seyrix pass.
 
 ## M2 — pinned DMA ownership and quarantine
 
