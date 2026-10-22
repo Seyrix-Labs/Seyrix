@@ -39,7 +39,7 @@ bool pci_map_bar(struct pci_device device, unsigned int index, const struct pci_
 {
     if (!out || out->active) { return false; }
     *out=(struct pci_mapping){0};
-    if (!bar || index>=6 || bar->upper_half || !device.bars[index].assigned ||
+    if (!bar || index>=6 || pci_resource_probe_quarantined(device) || bar->upper_half || !device.bars[index].assigned ||
         device.bars[index].upper_half || device.bars[index].base!=bar->base ||
         device.bars[index].wide!=bar->wide || device.bars[index].io!=bar->io ||
         device.bars[index].prefetchable!=bar->prefetchable ||

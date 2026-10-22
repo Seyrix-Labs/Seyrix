@@ -18,6 +18,9 @@ void arch_irq_restore(irq_state flags) { (void)flags; }
 bool irq_in_dispatch(void) { return false; }
 unsigned int arch_physical_address_bits(void) { return 48; }
 uint64_t pmm_free_count(void) { return 4096; }
+static bool resource_quarantined;
+bool pci_resource_probe_quarantined(struct pci_device device)
+{ (void)device; return resource_quarantined; }
 
 bool vmm_map_device_page(uint64_t virtual_address,uint64_t physical_address)
 {
@@ -74,6 +77,9 @@ __declspec(dllexport) int validate_pci_mapping(void)
 
     struct pci_bar unknown=bar; unknown.size_known=false;
     CHECK(!pci_map_bar(device,0,&unknown,0,4096,va,&other));
+    resource_quarantined=true;
+    CHECK(!pci_map_bar(device,0,&bar,0,4096,va,&other));
+    resource_quarantined=false;
     struct pci_bar subpage=bar; subpage.size=128;
     CHECK(!pci_map_bar(device,0,&subpage,0,16,va,&other));
     boot_info.count=1;

@@ -30,6 +30,9 @@ bool pci_config_read32(struct pci_device device, unsigned int offset, uint32_t *
 bool pci_config_write8(struct pci_device device, unsigned int offset, uint8_t value);
 bool pci_config_write16(struct pci_device device, unsigned int offset, uint16_t value);
 bool pci_config_write32(struct pci_device device, unsigned int offset, uint32_t value);
+/* True after an active BAR probe cannot verify restoration. Quarantine is
+ * permanent until reboot; resource mappings must reject the function. */
+bool pci_resource_probe_quarantined(struct pci_device device);
 bool pci_legacy_read32(struct pci_device device, unsigned int offset, uint32_t *value);
 uint64_t pci_config_mapping_count(void);
 void pci_config_init(void);

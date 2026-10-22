@@ -4,6 +4,59 @@
 #include <seyrix/panic.h>
 #include <seyrix/log.h>
 #include <seyrix/pci_routing.h>
+#define PCI_PROBE_QUARANTINE_LIMIT 64u
+struct pci_probe_quarantine {
+    uint16_t segment;
+    uint8_t bus, device, function;
+    bool used;
+};
+static struct pci_probe_quarantine probe_quarantines[PCI_PROBE_QUARANTINE_LIMIT];
+static bool probe_quarantine_overflow;
+static struct spinlock probe_quarantine_lock = SPINLOCK_INIT;
+static struct spinlock bar_probe_lock = SPINLOCK_INIT;
+
+static bool same_function(const struct pci_probe_quarantine *entry, struct pci_device device)
+{
+    return entry->used && entry->segment == device.segment && entry->bus == device.bus &&
+           entry->device == device.device && entry->function == device.function;
+}
+
+bool pci_resource_probe_quarantined(struct pci_device device)
+{
+    irq_state flags = spin_lock_irqsave(&probe_quarantine_lock);
+    bool quarantined = probe_quarantine_overflow;
+    for (unsigned int i = 0; !quarantined && i < PCI_PROBE_QUARANTINE_LIMIT; ++i) {
+        quarantined = same_function(&probe_quarantines[i], device);
+    }
+    spin_unlock_irqrestore(&probe_quarantine_lock, flags);
+    return quarantined;
+}
+
+static void quarantine_probe_resource(struct pci_device device)
+{
+    irq_state flags = spin_lock_irqsave(&probe_quarantine_lock);
+    unsigned int free_slot = PCI_PROBE_QUARANTINE_LIMIT;
+    for (unsigned int i = 0; i < PCI_PROBE_QUARANTINE_LIMIT; ++i) {
+        if (same_function(&probe_quarantines[i], device)) {
+            free_slot = i;
+            break;
+        }
+        if (!probe_quarantines[i].used && free_slot == PCI_PROBE_QUARANTINE_LIMIT) {
+            free_slot = i;
+        }
+    }
+    if (free_slot == PCI_PROBE_QUARANTINE_LIMIT) {
+        /* Losing one quarantine record must disable resource use globally. */
+        probe_quarantine_overflow = true;
+    } else {
+        probe_quarantines[free_slot] = (struct pci_probe_quarantine){
+            .segment = device.segment, .bus = device.bus,
+            .device = device.device, .function = device.function, .used = true
+        };
+    }
+    spin_unlock_irqrestore(&probe_quarantine_lock, flags);
+}
+
 void pci_command(struct pci_device d, uint16_t command)
 {
     /* Upper half is status/W1C: never echo it in a command write. */
@@ -111,38 +164,114 @@ bool pci_decode_mmio_bar(uint32_t low, uint32_t high, uint32_t ml, uint32_t mh, 
     *bar = (struct pci_bar){.base=base,.size=size,.assigned=true,.size_known=true,
                             .wide=wide,.prefetchable=(low & 8)!=0}; return true;
 }
-bool pci_probe_mmio_bar_size(struct pci_device d, unsigned int index, struct pci_bar *bar)
+static bool probe_bar_size_locked(struct pci_device d, unsigned int index,
+                                  bool require_mmio, struct pci_bar *bar)
 {
-    if (index >= ((((pci_read(d,12) >> 16) & 127)==1) ? 2u : 6u) || ((pci_read(d,12) >> 16) & 127)>1) { return false; }
+    uint32_t header_dword;
+    if (!bar) { return false; }
+    *bar = (struct pci_bar){0};
+    if (pci_resource_probe_quarantined(d) || !pci_config_read32(d, 12, &header_dword)) { return false; }
+    unsigned int header_type = (header_dword >> 16) & 127;
+    if (header_type > 1) { return false; }
+    unsigned int bar_count = header_type == 1 ? 2u : 6u;
+    if (index >= bar_count) { return false; }
     /* Reject an index that is the upper half of a preceding wide BAR. */
     for (unsigned int i = 0; i < index; ++i) {
-        uint32_t prior = pci_read(d,(uint8_t)(16+4*i));
+        uint32_t prior;
+        if (!pci_config_read32(d, 16 + 4 * i, &prior)) { return false; }
         if (!(prior & 1) && ((prior >> 1) & 3) == 2) {
             if (++i == index) { return false; }
         }
     }
     uint8_t offset = (uint8_t)(16+4*index);
-    uint32_t low = pci_read(d,offset); bool wide = ((low >> 1) & 3) == 2;
-    if ((low==UINT32_MAX) || !low || (low & 1) ||
-        (wide && index+1 >= ((((pci_read(d,12)>>16)&127)==1) ? 2u : 6u))) { return false; }
-    irq_state flags = arch_irq_save();
+    uint32_t low;
+    if (!pci_config_read32(d, offset, &low) || low == UINT32_MAX || !low) { return false; }
+    bool io = (low & 1) != 0;
+    bool wide = !io && ((low >> 1) & 3) == 2;
+    if ((require_mmio && io) || (!io && ((low >> 1) & 3) != 0 && !wide) ||
+        (wide && index + 1 >= bar_count)) { return false; }
+    uint32_t high = 0;
+    if (wide && !pci_config_read32(d, (unsigned int)offset + 4, &high)) { return false; }
+
     uint16_t command;
-    if (!pci_config_read16(d,4,&command) || (command & 4u)) { arch_irq_restore(flags); return false; }
-    uint32_t high = wide ? pci_read(d,(uint8_t)(offset+4)) : 0;
-    uint32_t ml=0, mh=0;
-    bool command_disabled=!(command & 3u) || pci_config_write16(d,4,(uint16_t)(command & ~3u));
-    bool probe_written=command_disabled && pci_config_write32(d,offset,UINT32_MAX);
-    if (probe_written && wide) { probe_written=pci_config_write32(d,(unsigned int)offset+4,UINT32_MAX); }
-    if (probe_written) {
-        probe_written=pci_config_read32(d,offset,&ml) &&
-                      (!wide || pci_config_read32(d,(unsigned int)offset+4,&mh));
+    if (!pci_config_read16(d, 4, &command) || (command & 4u)) { return false; }
+    uint32_t low_mask = 0, high_mask = 0, io_mask = 0;
+    bool command_touched = (command & 3u) != 0;
+    bool command_disabled = !command_touched;
+    if (command_touched) {
+        bool disable_write_ok = pci_config_write16(d, 4, (uint16_t)(command & ~3u));
+        uint16_t verify_disabled = UINT16_MAX;
+        bool disable_read_ok = pci_config_read16(d, 4, &verify_disabled);
+        command_disabled = disable_write_ok && disable_read_ok &&
+                           !(verify_disabled & 7u);
     }
-    bool bar_restored=pci_config_write32(d,offset,low);
-    if (wide) { bar_restored=pci_config_write32(d,(unsigned int)offset+4,high) && bar_restored; }
-    bool command_restored=!(command & 3u) || pci_config_write16(d,4,command);
-    arch_irq_restore(flags);
-    if (!probe_written || !bar_restored || !command_restored) { return false; }
-    return pci_decode_mmio_bar(low,high,ml,mh,bar);
+    bool low_touched = false, high_touched = false;
+    bool probe_written = command_disabled;
+    if (probe_written) {
+        low_touched = true;
+        probe_written = pci_config_write32(d, offset, UINT32_MAX);
+    }
+    if (probe_written && wide) {
+        high_touched = true;
+        probe_written = pci_config_write32(d, (unsigned int)offset + 4, UINT32_MAX);
+    }
+    if (probe_written) {
+        probe_written = pci_config_read32(d, offset, io ? &io_mask : &low_mask) &&
+                        (!wide || pci_config_read32(d, (unsigned int)offset + 4, &high_mask));
+    }
+
+    /* Restore the high half before the low half while decoders remain off. */
+    bool restore_writes_ok = true;
+    if (high_touched) {
+        restore_writes_ok = pci_config_write32(d, (unsigned int)offset + 4, high) && restore_writes_ok;
+    }
+    if (low_touched) {
+        restore_writes_ok = pci_config_write32(d, offset, low) && restore_writes_ok;
+    }
+    uint32_t verify_low = 0, verify_high = 0;
+    bool bar_restored = pci_config_read32(d, offset, &verify_low) && verify_low == low &&
+                        (!wide || (pci_config_read32(d, (unsigned int)offset + 4, &verify_high) &&
+                                   verify_high == high));
+    if (!bar_restored) {
+        quarantine_probe_resource(d);
+        return false; /* Keep the decoders disabled if BAR state is unverified. */
+    }
+
+    bool restore_command_ok = !command_touched || pci_config_write16(d, 4, command);
+    uint16_t verify_command = UINT16_MAX;
+    bool command_restored = pci_config_read16(d, 4, &verify_command) && verify_command == command;
+    if (!command_restored) {
+        quarantine_probe_resource(d);
+        return false;
+    }
+    if (!probe_written || !restore_writes_ok || !restore_command_ok) { return false; }
+
+    if (io) {
+        /* A successful config-write return does not prove the device accepted
+         * the all-ones sizing value. If the readback is still the assigned
+         * address, it is ambiguous with a silently ignored probe write. */
+        if ((io_mask & ~UINT32_C(3)) == (low & ~UINT32_C(3))) { return false; }
+        uint32_t size = ~(io_mask & ~UINT32_C(3)) + 1;
+        uint32_t base = low & ~UINT32_C(3);
+        if (!base || !size || (size & (size - 1)) || (base & (size - 1)) ||
+            base > UINT32_MAX - (size - 1)) { return false; }
+        *bar = (struct pci_bar){.base=base,.size=size,.assigned=true,.size_known=true,.io=true};
+        return true;
+    }
+    /* Reject an unchanged address portion before decoding. In particular,
+     * never derive a plausible size from an assigned base after a config
+     * backend reports success for a BAR write that the device ignored. */
+    if ((low_mask & ~UINT32_C(15)) == (low & ~UINT32_C(15)) ||
+        (wide && high_mask == high)) { return false; }
+    return pci_decode_mmio_bar(low, high, low_mask, high_mask, bar);
+}
+
+bool pci_probe_mmio_bar_size(struct pci_device d, unsigned int index, struct pci_bar *bar)
+{
+    irq_state flags = spin_lock_irqsave(&bar_probe_lock);
+    bool result = probe_bar_size_locked(d, index, true, bar);
+    spin_unlock_irqrestore(&bar_probe_lock, flags);
+    return result;
 }
 void pci_self_test(void)
 {
@@ -213,27 +342,10 @@ bool pci_probe_capabilities(struct pci_device d, uint8_t *msi, uint8_t *msix)
 }
 bool pci_probe_bar_size(struct pci_device d, unsigned int index, struct pci_bar *bar)
 {
-    if (!bar || index>=((((pci_read(d,12)>>16) & 127)==1) ? 2u : 6u) || ((pci_read(d,12)>>16) & 127)>1) { return false; }
-    for (unsigned int i=0;i<index;++i) {
-        uint32_t low=pci_read(d,(uint8_t)(16+4*i));
-        if (!(low & 1) && ((low>>1)&3)==2 && ++i==index) { return false; }
-    }
-    uint8_t at=(uint8_t)(16+index*4); uint32_t low=pci_read(d,at);
-    if (low==UINT32_MAX || !low) { return false; }
-    if (!(low & 1)) { return pci_probe_mmio_bar_size(d,index,bar); }
-    irq_state flags=arch_irq_save(); uint16_t command;
-    if (!pci_config_read16(d,4,&command) || (command & 4u)) { arch_irq_restore(flags); return false; }
-    uint32_t mask=0;
-    bool command_disabled=!(command & 3u) || pci_config_write16(d,4,(uint16_t)(command & ~3u));
-    bool probe_written=command_disabled && pci_config_write32(d,at,UINT32_MAX);
-    if (probe_written) { probe_written=pci_config_read32(d,at,&mask); }
-    bool bar_restored=pci_config_write32(d,at,low);
-    bool command_restored=!(command & 3u) || pci_config_write16(d,4,command);
-    arch_irq_restore(flags);
-    if (!probe_written || !bar_restored || !command_restored) { return false; }
-    uint32_t size=~(mask & ~3u)+1, base=low & ~3u;
-    if (!base || !size || (size & (size-1)) || (base & (size-1)) || base>UINT32_MAX-(size-1)) { return false; }
-    *bar=(struct pci_bar){.base=base,.size=size,.assigned=true,.size_known=true,.io=true}; return true;
+    irq_state flags = spin_lock_irqsave(&bar_probe_lock);
+    bool result = probe_bar_size_locked(d, index, false, bar);
+    spin_unlock_irqrestore(&bar_probe_lock, flags);
+    return result;
 }
 
 bool pci_find_capability(struct pci_device d, uint8_t id, uint8_t *location)
