@@ -14,6 +14,9 @@
 #include <seyrix/virtio_gpu_protocol.h>
 #include <seyrix/vmm.h>
 #include <stddef.h>
+#ifdef SEYRIX_VGPU_HOST_TEST
+#include "virtio_gpu_driver_host.h"
+#endif
 
 #define VGPU_MMIO_BASE UINT64_C(0xffffffffb1000000)
 #define VGPU_MMIO_STRIDE UINT64_C(0x10000)
@@ -56,11 +59,16 @@ struct virtio_gpu_state {
     uint32_t resources[VGPU_SCRATCH_RESOURCE_COUNT];
     uint32_t resource_count, active_resource_id;
     uint64_t active_buffer_handle, session_handle, device_handle, output_handle;
+    enum virtio_gpu_lifecycle lifecycle;
     bool pci_command_saved, pci_command_changed, status_accessible, queue_published;
-    bool bar_valid[6], feature_edid, running, failed;
+    bool bar_valid[6], feature_edid;
 };
 
 static struct virtio_gpu_state gpu;
+
+#ifdef SEYRIX_VGPU_HOST_TEST
+static volatile struct vgpu_common_cfg *host_common;
+#endif
 
 static void memory_barrier(void)
 {
@@ -80,7 +88,36 @@ static bool wait_ticks_ns(uint64_t timeout_ns, bool (*condition)(void *), void *
         if (condition(context)) { return true; }
         if (kernel_ticks() >= deadline) { return condition(context); }
         thread_yield();
+#ifdef SEYRIX_VGPU_HOST_TEST
+        if (host_common) {
+            virtio_gpu_driver_host_step(host_common, gpu.descriptors, gpu.available,
+                                        gpu.used, boot_info.hhdm);
+        }
+#endif
     }
+}
+
+static void write_device_status(struct virtio_gpu_state *state, uint8_t status)
+{
+#ifdef SEYRIX_VGPU_HOST_TEST
+    virtio_gpu_driver_host_status_write(state->common, status);
+#else
+    state->common->device_status = status;
+#endif
+    memory_barrier();
+}
+
+static void lifecycle_fail(struct virtio_gpu_state *state)
+{
+    if (state->lifecycle != VGPU_LIFECYCLE_QUARANTINED) {
+        state->lifecycle = VGPU_LIFECYCLE_FAILED;
+    }
+}
+
+static bool lifecycle_transport_ready(const struct virtio_gpu_state *state)
+{
+    return state->lifecycle == VGPU_LIFECYCLE_ACTIVE ||
+           state->lifecycle == VGPU_LIFECYCLE_QUIESCING;
 }
 
 static bool status_is_zero(void *context)
@@ -92,17 +129,20 @@ static bool status_is_zero(void *context)
 
 static bool reset_device(struct virtio_gpu_state *state)
 {
-    if (!state->status_accessible || !state->common) { return !state->queue_published; }
-    state->common->device_status = 0;
-    memory_barrier();
+    if (!state->status_accessible || !state->common) {
+        if (state->queue_published) { return false; }
+        state->lifecycle = VGPU_LIFECYCLE_STOPPED;
+        return true;
+    }
+    state->lifecycle = VGPU_LIFECYCLE_RESETTING;
+    write_device_status(state, 0);
     if (!wait_ticks_ns(VGPU_COMMAND_TIMEOUT_NS, status_is_zero, state)) { return false; }
     state->queue_published = false;
     state->resource_count = 0;
     state->active_resource_id = 0;
     state->active_buffer_handle = 0;
     state->session_handle = 0;
-    state->running = false;
-    state->failed = false;
+    state->lifecycle = VGPU_LIFECYCLE_STOPPED;
     return true;
 }
 
@@ -128,7 +168,7 @@ static bool find_gpu(struct pci_device device, uint32_t class_code, void *contex
     (void)class_code;
     struct virtio_gpu_state *state = (struct virtio_gpu_state *)context;
     if (device.vendor_id != VGPU_PCI_VENDOR_ID || device.device_id != VGPU_PCI_DEVICE_ID) { return true; }
-    if (state->pci.vendor_id) { state->failed = true; return false; }
+    if (state->pci.vendor_id) { lifecycle_fail(state); return false; }
     state->pci = device;
     return true;
 }
@@ -301,8 +341,7 @@ static bool configure_queue(struct virtio_gpu_state *state)
 
 static bool set_device_status(struct virtio_gpu_state *state, uint8_t status)
 {
-    state->common->device_status = status;
-    memory_barrier();
+    write_device_status(state, status);
     return state->common->device_status == status;
 }
 
@@ -322,7 +361,7 @@ static bool issue_command(struct virtio_gpu_state *state, size_t request_length,
                           uint32_t response_type, size_t response_length,
                           uint32_t *device_error)
 {
-    if (!state->running || state->failed || !state->descriptors ||
+    if (!lifecycle_transport_ready(state) || !state->descriptors ||
         request_length < sizeof(struct vgpu_ctrl_hdr) ||
         request_length > (size_t)state->command_dma.pages * PAGE_SIZE ||
         response_length < sizeof(struct vgpu_ctrl_hdr) ||
@@ -336,13 +375,13 @@ static bool issue_command(struct virtio_gpu_state *state, size_t request_length,
     request->ring_idx = 0;
     request->padding[0] = request->padding[1] = request->padding[2] = 0;
     memset(state->response_dma.address, 0, (size_t)state->response_dma.pages * PAGE_SIZE);
-    if (state->used->idx != state->used_index) { state->failed = true; return false; }
+    if (state->used->idx != state->used_index) { lifecycle_fail(state); return false; }
 
     struct vgpu_virtq_desc chain[2];
     if (!vgpu_build_control_chain(chain, state->command_dma.device_address,
                                   (uint32_t)request_length, state->response_dma.device_address,
                                   (uint32_t)((size_t)state->response_dma.pages * PAGE_SIZE))) {
-        state->failed = true;
+        lifecycle_fail(state);
         return false;
     }
     state->descriptors[0] = chain[0];
@@ -356,20 +395,20 @@ static bool issue_command(struct virtio_gpu_state *state, size_t request_length,
     *(volatile uint16_t *)state->notify = VGPU_QUEUE_CONTROL;
     memory_barrier();
     if (!wait_ticks_ns(VGPU_COMMAND_TIMEOUT_NS, command_wait_complete, state)) {
-        state->failed = true;
+        lifecycle_fail(state);
         return false;
     }
     uint16_t device_index = state->used->idx;
     memory_barrier();
-    if ((uint16_t)(device_index - state->used_index) != 1) { state->failed = true; return false; }
+    if ((uint16_t)(device_index - state->used_index) != 1) { lifecycle_fail(state); return false; }
     struct vgpu_virtq_used_elem used = state->used->ring[state->used_index % VGPU_QUEUE_SIZE];
     state->used_index = device_index;
     if (used.id != 0 || used.len > (uint32_t)((size_t)state->response_dma.pages * PAGE_SIZE)) {
-        state->failed = true;
+        lifecycle_fail(state);
         return false;
     }
     if (state->common->device_status & VGPU_STATUS_DEVICE_NEEDS_RESET) {
-        state->failed = true;
+        lifecycle_fail(state);
         return false;
     }
     uint32_t actual_type = 0;
@@ -379,10 +418,10 @@ static bool issue_command(struct virtio_gpu_state *state, size_t request_length,
         used.len, response_length, response_type, fence_id, &actual_type);
     if (result == VGPU_RESPONSE_DEVICE_ERROR) {
         if (device_error) { *device_error = actual_type; }
-        state->failed = true;
+        lifecycle_fail(state);
         return false;
     }
-    if (result != VGPU_RESPONSE_OK) { state->failed = true; return false; }
+    if (result != VGPU_RESPONSE_OK) { lifecycle_fail(state); return false; }
     if (device_error) { *device_error = 0; }
     return true;
 }
@@ -561,7 +600,7 @@ static int64_t backend_submit(void *context, const struct display_submit_request
     if (state->session_handle && state->session_handle != submit->session_handle) {
         return -DISPLAY_ERR_STALE;
     }
-    if (state->failed || !state->running) {
+    if (state->lifecycle != VGPU_LIFECYCLE_ACTIVE) {
         struct display_backend_completion completion = {
             .session_handle = submit->session_handle,
             .buffer_handle = submit->buffer_handle,
@@ -612,10 +651,11 @@ static int64_t backend_submit(void *context, const struct display_submit_request
         .safe_to_reuse = false
     };
     int64_t complete_rc = display_backend_complete(&completion);
-    if (complete_rc) { state->failed = true; return complete_rc; }
+    if (complete_rc) { lifecycle_fail(state); return complete_rc; }
     return 0;
 
 uncertain: {
+        lifecycle_fail(state);
         if (state->backing_dma.count) { dma_sg_quarantine(&state->backing_dma); }
         struct display_backend_completion completion = {
             .session_handle = submit->session_handle,
@@ -701,6 +741,7 @@ static bool negotiate_and_start(struct virtio_gpu_state *state)
     state->pci_command_changed = true;
     state->status_accessible = true;
     if (!reset_device(state)) { return false; }
+    state->lifecycle = VGPU_LIFECYCLE_INITIALIZING;
     if (!set_device_status(state, VGPU_STATUS_ACKNOWLEDGE) ||
         !set_device_status(state, VGPU_STATUS_ACKNOWLEDGE | VGPU_STATUS_DRIVER)) { return false; }
 
@@ -717,10 +758,10 @@ static bool negotiate_and_start(struct virtio_gpu_state *state)
     if (!configure_queue(state)) { return false; }
     if (!set_device_status(state, VGPU_STATUS_ACKNOWLEDGE | VGPU_STATUS_DRIVER |
                                   VGPU_STATUS_FEATURES_OK | VGPU_STATUS_DRIVER_OK)) { return false; }
-    state->running = true;
+    state->lifecycle = VGPU_LIFECYCLE_ACTIVE;
     state->next_fence = 1;
     state->next_resource_id = 1;
-    if (command_timeout_status(state)) { state->failed = true; return false; }
+    if (command_timeout_status(state)) { lifecycle_fail(state); return false; }
     return true;
 }
 
@@ -777,13 +818,15 @@ static void quarantine_queue_memory(struct virtio_gpu_state *state)
     dma_quarantine(&state->command_dma);
     dma_quarantine(&state->ring_dma);
     dma_sg_quarantine(&state->backing_dma);
+    state->lifecycle = VGPU_LIFECYCLE_QUARANTINED;
 }
 
 static bool gpu_quiesce(uint64_t session_handle)
 {
     struct virtio_gpu_state *state = &gpu;
     if (state->session_handle && session_handle && state->session_handle != session_handle) { return false; }
-    if (!state->running && !state->status_accessible) {
+    if ((state->lifecycle == VGPU_LIFECYCLE_NEW ||
+         state->lifecycle == VGPU_LIFECYCLE_STOPPED) && !state->status_accessible) {
         if (!unmap_regions(state)) { return false; }
         if (state->pci_command_changed) {
             if (!pci_config_write16(state->pci, 4, state->original_pci_command)) { return false; }
@@ -791,18 +834,19 @@ static bool gpu_quiesce(uint64_t session_handle)
         }
         return true;
     }
-    bool failed = state->failed;
-    if (!failed && state->running) {
-        if (state->active_resource_id && !set_scanout(state, 0)) { failed = true; }
-        if (!failed) {
+    if (state->lifecycle == VGPU_LIFECYCLE_ACTIVE) {
+        state->lifecycle = VGPU_LIFECYCLE_QUIESCING;
+        if (state->active_resource_id && !set_scanout(state, 0)) {
+            lifecycle_fail(state);
+        }
+        if (state->lifecycle == VGPU_LIFECYCLE_QUIESCING) {
             while (state->resource_count) {
                 uint32_t resource_id = state->resources[state->resource_count - 1];
-                if (!resource_unref(state, resource_id)) { failed = true; break; }
+                if (!resource_unref(state, resource_id)) { lifecycle_fail(state); break; }
                 forget_resource(state, resource_id);
             }
         }
     }
-    (void)failed;
     if (!reset_device(state)) {
         quarantine_queue_memory(state);
         return false;
@@ -841,11 +885,14 @@ static bool gpu_quiesce(uint64_t session_handle)
         return false;
     }
     state->status_accessible = false;
-    if (!unmap_regions(state)) { return false; }
+    if (!unmap_regions(state)) { lifecycle_fail(state); return false; }
     if (state->pci_command_changed) {
-        if (!pci_config_write16(state->pci, 4, state->original_pci_command)) { return false; }
+        if (!pci_config_write16(state->pci, 4, state->original_pci_command)) {
+            lifecycle_fail(state); return false;
+        }
         state->pci_command_changed = false;
     }
+    state->lifecycle = VGPU_LIFECYCLE_STOPPED;
     return true;
 }
 
@@ -854,6 +901,71 @@ static int64_t backend_quiesce_session(void *context, uint64_t session_handle)
     if (context != &gpu || !gpu_quiesce(session_handle)) { return -DISPLAY_ERR_UNCERTAIN; }
     return 0;
 }
+
+#ifdef SEYRIX_VGPU_HOST_TEST
+void virtio_gpu_driver_host_begin(volatile struct vgpu_common_cfg *common,
+                                  volatile uint8_t *notify,
+                                  uint32_t width, uint32_t height)
+{
+    memset(&gpu, 0, sizeof(gpu));
+    host_common = common;
+    gpu.common = common;
+    gpu.notify = notify;
+    gpu.mappings[VGPU_PCI_CAP_NOTIFY].pointer = notify;
+    gpu.caps[VGPU_PCI_CAP_NOTIFY].length = 2;
+    gpu.pci.vendor_id = VGPU_PCI_VENDOR_ID;
+    gpu.pci.device_id = VGPU_PCI_DEVICE_ID;
+    gpu.pci_command_saved = true;
+    gpu.pci_command_changed = true;
+    gpu.original_pci_command = 0;
+    gpu.status_accessible = true;
+    gpu.width = width;
+    gpu.height = height;
+    gpu.stride = width * 4u;
+    gpu.output_handle = UINT64_C(0x5647505500000001);
+    gpu.backing_dma.entries = gpu.backing_entries;
+    gpu.backing_dma.capacity = VGPU_MAX_BACKING_PAGES;
+    common->num_queues = 1;
+    common->queue_select = VGPU_QUEUE_CONTROL;
+    common->queue_size = VGPU_QUEUE_SIZE;
+    common->queue_enable = 0;
+    common->device_status = VGPU_STATUS_DRIVER_OK;
+}
+
+bool virtio_gpu_driver_host_start(void)
+{
+    gpu.lifecycle = VGPU_LIFECYCLE_INITIALIZING;
+    if (!gpu.common || !configure_queue(&gpu)) { return false; }
+    gpu.lifecycle = VGPU_LIFECYCLE_ACTIVE;
+    gpu.next_fence = 1;
+    gpu.next_resource_id = 1;
+    return true;
+}
+
+int64_t virtio_gpu_driver_host_submit(const struct display_submit_request *request)
+{ return backend_submit(&gpu, request); }
+
+int64_t virtio_gpu_driver_host_quiesce(uint64_t session_handle)
+{ return backend_quiesce_session(&gpu, session_handle); }
+
+void virtio_gpu_driver_host_snapshot(struct virtio_gpu_driver_host_snapshot *snapshot)
+{
+    if (!snapshot) { return; }
+    *snapshot = (struct virtio_gpu_driver_host_snapshot){
+        .lifecycle = gpu.lifecycle,
+        .queue_published = gpu.queue_published,
+        .ring_ownership = gpu.ring_dma.ownership,
+        .command_ownership = gpu.command_dma.ownership,
+        .response_ownership = gpu.response_dma.ownership,
+        .backing_ownership = gpu.backing_dma.ownership,
+        .backing_count = gpu.backing_dma.count,
+        .resource_count = gpu.resource_count,
+        .ring_physical = gpu.ring_dma.physical,
+        .command_physical = gpu.command_dma.physical,
+        .response_physical = gpu.response_dma.physical
+    };
+}
+#endif
 
 bool virtio_gpu_test_boot(void)
 {
@@ -872,11 +984,12 @@ bool virtio_gpu_test_boot(void)
     uint64_t quarantine_before = dma_quarantined_pages();
     uint64_t mappings_before = pci_bar_mapping_pages();
     pci_enumerate(find_gpu, &gpu);
-    if (gpu.failed || !gpu.pci.vendor_id) {
+    if (gpu.lifecycle == VGPU_LIFECYCLE_FAILED || !gpu.pci.vendor_id) {
         log_text("VirtIO-GPU test profile failed PCI discovery.\n");
         (void)gpu_quiesce(0);
         return false;
     }
+    gpu.lifecycle = VGPU_LIFECYCLE_DISCOVERED;
     if (!disable_bus_master_for_probe(&gpu)) {
         log_text("VirtIO-GPU test profile could not disable inherited PCI bus mastering.\n");
         (void)gpu_quiesce(0);
@@ -887,11 +1000,13 @@ bool virtio_gpu_test_boot(void)
         (void)gpu_quiesce(0);
         return false;
     }
+    gpu.lifecycle = VGPU_LIFECYCLE_VALIDATED;
     if (!map_device_regions(&gpu)) {
         log_text("VirtIO-GPU test profile could not map the PCI capability regions.\n");
         (void)gpu_quiesce(0);
         return false;
     }
+    gpu.lifecycle = VGPU_LIFECYCLE_ACQUIRED;
     if (!negotiate_and_start(&gpu)) {
         log_text("VirtIO-GPU test profile failed modern transport negotiation or queue setup.\n");
         (void)gpu_quiesce(0);
@@ -944,7 +1059,7 @@ bool virtio_gpu_test_boot(void)
 
     int64_t rc = display_virtio_gpu_test_run(gpu.output_handle);
     if (rc) {
-        if (gpu.running) { (void)gpu_quiesce(gpu.session_handle); }
+        if (gpu.lifecycle == VGPU_LIFECYCLE_ACTIVE) { (void)gpu_quiesce(gpu.session_handle); }
         log_text("VirtIO-GPU Display Core lifecycle test failed.\n");
         return false;
     }

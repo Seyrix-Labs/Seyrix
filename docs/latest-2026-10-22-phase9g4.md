@@ -1,7 +1,7 @@
 # Seyrix — Phase 9G.4: GPU Infrastructure Hardening
 
 **Date:** 2026-10-22
-**Status:** M0–M3 complete and checkpointed. M4–M6 remain.
+**Status:** M0–M4 complete and checkpointed. M5–M6 remain.
 **Scope:** Infrastructure only. VirtIO-GPU execution remains isolated to QEMU TCG; no physical GPU backend or Aero integration is enabled.
 
 ## Checkpoints and preserved history
@@ -87,9 +87,18 @@ M3 verification: `tests/DisplayHost.ps1`, `tests/DmaHost.ps1`, and `tests/Virtio
 
 The first isolated compile after the xHCI address rename found one stale local identifier, `command`; it was corrected and the isolated kernel build passed on retry. No unresolved M2 memory-safety or DMA-lifetime issue remains in the tested paths. QEMU results are emulator-only. No physical GPU, physical disk, passthrough device, or physical display mode was used.
 
+## M4 — backend lifecycle and allocation safety
+
+The VirtIO-GPU backend now tracks explicit discovery, validation, acquisition, initialization, active, failure, quiescing, reset, stopped, and quarantined states. New submissions are accepted only while active; teardown commands are permitted only during active quiescence. Command completion remains separate from scanout, buffer release, and DMA quiescence. Queue memory is released only after device reset is observed and PCI bus mastering is read back disabled. If reset or bus-master disable cannot be proven, potentially device-visible allocations are quarantined and remain pinned. The lifecycle is internal to the test-only backend and does not change Display ABI v1 or enable a production GPU backend.
+
+`tests/VirtioGpuDriverHost.ps1` compiles and exercises the production VirtIO-GPU driver, protocol code, PMM, and DMA code against a host register/queue model. It passed staged queue-allocation failures at 0, 1, and 34 available frames; a fragmented PMM case with isolated single free pages but no 33-page command-buffer run; normal submit and backend resource teardown with exact PMM/DMA recovery; and a reset-timeout case that retained all 35 control-DMA pages as pinned/quarantined while bus mastering remained enabled. An attempted free of a quarantined queue page did not increase the PMM free count. This verifies backend resource teardown, not Display Core process teardown. `scripts/Build.ps1 -BootCheckpoint 0` passed, confirming the production build excludes the host-only register hooks. `git diff --check` passed.
+
+During host-harness bring-up, one test run faulted because the fake notify pointer was present in the test cache but not the mapped PCI capability entry consumed by production queue setup. The fixture was corrected to populate that mapping; the complete driver host suite then passed. No physical GPU or PCI device was accessed.
+
+An independent read-only M4 fault-path review found no reset-timeout or partial queue-allocation cleanup blocker. It also confirmed that this milestone does not yet inject late/invalid backing completions or route teardown through Display Core process cleanup; those cases remain M5 work. The fragmentation case is exercised directly through the host PMM and production queue allocator.
+
 ## Remaining milestones and risks
 
-- **M4:** Add reusable backend/resource lifecycle support with reset-timeout and allocation-failure cases.
 - **M5:** Extend deterministic fault injection for stale completions, process teardown, and uncertain DMA. Verify that no possibly device-accessible page is freed early.
 - **M6:** Run the full BIOS/UEFI QEMU and host regression suite, production build/link audits, confirm the canonical production ISO was not replaced by GPU test output, and finalize this report with all executed tests, memory policy, limitations, and remaining risks.
 
