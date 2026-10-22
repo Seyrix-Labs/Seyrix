@@ -1,7 +1,7 @@
 # Seyrix — Phase 9G.4: GPU Infrastructure Hardening
 
 **Date:** 2026-10-22
-**Status:** M0–M4 complete and checkpointed. M5–M6 remain.
+**Status:** M0–M6 complete and checkpointed.
 **Scope:** Infrastructure only. VirtIO-GPU execution remains isolated to QEMU TCG; no physical GPU backend or Aero integration is enabled.
 
 ## Checkpoints and preserved history
@@ -13,6 +13,9 @@
 | `4413ee4` | M1 PCI passive-discovery, BAR probing, and mapping hardening |
 | `cc84d43` | M1 follow-up: verified BAR-probe rollback and resource quarantine |
 | `8a94f2e` | M2 PMM pinning, DMA ownership, and quarantine |
+| `534dc59` | M3 opt-in Display ABI v2 and validated quota policy |
+| `6fc2707` | M4 backend lifecycle and control-DMA quarantine |
+| `d63a8c6` | M5 Display Core teardown and uncertain-completion fault coverage |
 
 The Phase 9G.3 historical document is [phase9g3-physical-gpu-feasibility.md](phase9g3-physical-gpu-feasibility.md). It records source-based investigation only; it does not claim physical GPU tests. Phase 8B.5 untracked artifacts and its acceptance report were not staged, edited, or removed. Nothing was pushed.
 
@@ -116,8 +119,41 @@ The fault model confirms the tested code does not prematurely release uncertain 
 
 An independent read-only M5 delta review found no current-code safety blocker. It confirmed that the duplicate Display Core completion uses the original identifiers and sequence and is rejected as stale. It also called out the bounded coverage above: duplicate late used-ring memory writes are checked after quarantine, not consumed by an active driver, and the host model does not establish real-device behavior.
 
-## Remaining milestone
+## M6 — final verification and release boundary
 
-- **M6:** Run BIOS and UEFI QEMU TCG verification, host regressions, production build/link audits, confirm the canonical production ISO remains separate from GPU test output, and finalize this report with actual test results, failures, memory accounting, limitations, and risks.
+The isolated `tests/Phase9G2Qemu.ps1` rerun passed BIOS and UEFI QEMU TCG boot, two-buffer replacement, resource teardown, and checkerboard screenshot checks. QEMU used only the isolated `build/virtio-gpu-test/seyrix-virtio-gpu-test.iso`. The canonical `build/seyrix.iso` was 5,509,120 bytes with SHA-256 `5D44927982DAD5DFD9F76B1A6E16AC250CC2D89C4BC10708BEAE745EDF8281CA` before and after the GPU test build, and retained the same size and hash after the production build/link audits. The separate GPU test ISO hash was `76FC7B51F41A8D072BF4EE312E8640170D8D4B672B1186B17069DD0806FF9F7A`.
 
-Display ABI v1 remains unchanged. Limine framebuffer, Aero, GFX, USB, storage, and process behavior remain compatibility requirements. There is no verified IOMMU, no physical GPU backend, and no Phase 9G.5 work or Aero/VirtIO-GPU integration in this phase. Any unresolved DMA-lifetime, PCI-resource, memory-safety, or ABI-compatibility issue blocks the next milestone.
+The following host suites were rerun for M6 and passed: `tests/Pci.ps1`, `tests/AhciHost.ps1`, `tests/NvmeHost.ps1`, `tests/VirtioHost.ps1`, `tests/UsbTopology.ps1`, `tests/DisplayHost.ps1`, `tests/DmaHost.ps1`, `tests/VirtioGpuProtocolHost.ps1`, `tests/VirtioGpuDriverHost.ps1`, `tests/Phase8FHost.ps1`, and `tests/Phase9EHost.ps1`. These cover passive PCI discovery's zero configuration writes and BAR/mapping safety; storage and USB ownership/timeout/quarantine behavior; Display ABI v1/v2 separation and quota accounting; DMA pinning and quarantine; VirtIO-GPU protocol/lifecycle and process teardown; and existing graphics/Aero host behavior. They are host models and do not constitute physical-device tests.
+
+`tests/Phase6B2.ps1 -RuntimeOnly` exited successfully after rerunning the ECAM/legacy PCI RAM matrix, USB-only QEMU interrupt scenarios, and final production audits. The results were:
+
+| PCI backend / firmware | RAM | PMM free pages baseline/final | Result |
+| --- | ---: | ---: | --- |
+| ECAM BIOS | 64 MiB | `14282/14280` | PASS |
+| ECAM BIOS | 128 MiB | `30632/30630` | PASS |
+| ECAM BIOS | 256 MiB | `63331/63329` | PASS |
+| ECAM UEFI | 64 MiB | — | Unsupported before Seyrix startup: Limine high-memory allocation exhaustion |
+| ECAM UEFI | 128 MiB | `18588/18586` | PASS |
+| ECAM UEFI | 256 MiB | `51287/51285` | PASS |
+| Legacy BIOS | 64 MiB | `14284/14282` | PASS |
+| Legacy BIOS | 128 MiB | `30634/30632` | PASS |
+| Legacy BIOS | 256 MiB | `63333/63331` | PASS |
+| Legacy UEFI | 64 MiB | — | Unsupported before Seyrix startup: Limine high-memory allocation exhaustion |
+| Legacy UEFI | 128 MiB | `18590/18588` | PASS |
+| Legacy UEFI | 256 MiB | `51289/51287` | PASS |
+
+Each successful matrix case returned exactly two architecture page-table frames. The script also passed USB-only `Both` dual-controller, MSI, and INTx Ring3 QEMU scenarios at 128 MiB with exact PMM recovery for both PCI backends. Its final standard production build passed `tests/Inspect-Elf.ps1` (static x86-64 ELF and four non-W+X load segments), `tests/Inspect-Initramfs.ps1` (all 13 records and exact ELF bytes), and canonical BIOS/UEFI El Torito ISO validation. A separate `scripts/Build.ps1 -BootCheckpoint 0` run after M5 also passed. M6's only unsupported matrix entries were the two UEFI 64 MiB pre-kernel Limine failures; they are not Seyrix passes. No M6 host, QEMU, build, or audit suite failed.
+
+The initial pre-implementation Phase 9G.2 verification and M1–M5 milestone runs are recorded above. Harness bring-up failures and their corrections are also recorded in their milestone sections; none are reported as passing product behavior. The isolated QEMU checks ran with TCG. No physical GPU initialization, physical PCI configuration write, physical disk access, PCI passthrough, physical display mode change, or physical GPU backend was performed or enabled. The canonical production ISO was not replaced by the GPU test build. No GitHub push was made.
+
+## Final limitations and remaining risks
+
+- No verified IOMMU implementation exists. Current identity device-visible addresses do not isolate device DMA. The implementation enforces recorded ownership, pinning, and fail-closed quarantine, but cannot prove a physical device has ceased DMA after an uncertain reset or bus-master transition.
+- On uncertain reset or bus-master status, resources are intentionally retained and pinned for the rest of the boot. This can permanently consume memory; there is no recovery or reuse path for such quarantined pages.
+- VirtIO-GPU behavior is validated only in host fault models and QEMU TCG. No physical GPU driver/backend is enabled, and QEMU evidence does not establish physical hardware compatibility.
+- A duplicate late used-ring write is modeled against already quarantined memory after backend failure; there is no active queue-consumer path in that failed state, and the test does not model a real device interrupt or prove real hardware stopped accessing the page.
+- PCI ignored-write fault injection directly covers an ambiguous 32-bit MMIO sizing result. The independent review found no code blocker, but equivalent ignored-write fault cases for I/O and 64-bit BARs would improve branch coverage. Passive discovery itself is tested for zero config writes, and active sizing never derives a size from an assigned base.
+- UEFI with 64 MiB RAM is unsupported at the pre-kernel Limine allocation layer for both PCI configurations. The kernel-level matrix passes BIOS 64 MiB and UEFI 128/256 MiB.
+- The v2 quotas are hard ceilings, not allocation guarantees. At 64 MiB BIOS, the measured post-reserve bound is 47.781 MiB, insufficient for three 4K buffers. Allocation availability depends on firmware, runtime allocations, and PMM reserve preservation.
+
+M0–M6 are complete. Phase 9G.5, Aero/VirtIO-GPU integration, and any physical GPU backend remain out of scope.
