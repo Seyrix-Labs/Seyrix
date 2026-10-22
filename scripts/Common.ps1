@@ -171,12 +171,17 @@ function Write-Phase9ABuildIdentity {
     }
     $manifest.buildId = Get-Phase9BuildIdentityId -Profile $manifest.profile -LogLevel $manifest.logLevel -SourceRevision $manifest.sourceRevision -SourceFingerprint $manifest.sourceFingerprint -LimineRevision $manifest.limineCommit -Artifacts $manifest.artifacts
     $manifestPath = Join-Path $script:Build 'seyrix.iso.build.json'
-    $temporaryPath = "$manifestPath.$([Guid]::NewGuid().ToString('N')).tmp"
+    $manifestToken = [Guid]::NewGuid().ToString('N')
+    $temporaryPath = "$manifestPath.$manifestToken.tmp"
+    $backupPath = "$manifestPath.$manifestToken.bak"
     try {
         $json = $manifest | ConvertTo-Json -Depth 8
         [IO.File]::WriteAllText($temporaryPath,$json,[Text.UTF8Encoding]::new($false))
         if (Test-Path -LiteralPath $manifestPath -PathType Leaf) {
-            [IO.File]::Replace($temporaryPath,$manifestPath,$null,$true)
+            [IO.File]::Replace($temporaryPath,$manifestPath,$backupPath,$true)
+            if (Test-Path -LiteralPath $backupPath -PathType Leaf) {
+                Remove-Item -LiteralPath $backupPath -Force
+            }
         } else {
             [IO.File]::Move($temporaryPath,$manifestPath)
         }

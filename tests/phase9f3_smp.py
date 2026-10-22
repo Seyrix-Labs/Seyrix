@@ -7,16 +7,21 @@ import threading
 import time
 from pathlib import Path
 
+from phase9f_windows import process_cpu_seconds
 
-if len(sys.argv) != 9:
+
+if len(sys.argv) not in (9, 10):
     raise SystemExit(
-        "usage: phase9f3_smp.py QEMU ISO ACCEL VCPUS DISPLAY SERIAL INPUT EVIDENCE_DIR"
+        "usage: phase9f3_smp.py QEMU ISO ACCEL VCPUS DISPLAY SERIAL INPUT EVIDENCE_DIR [input|execution]"
     )
 
-qemu, iso, accel, cpu_count, display, serial_backend, input_backend, evidence = sys.argv[1:]
+qemu, iso, accel, cpu_count, display, serial_backend, input_backend, evidence = sys.argv[1:9]
+scenario = sys.argv[9] if len(sys.argv) == 10 else "input"
 cpu_count = int(cpu_count)
 if cpu_count not in (1, 2, 4):
     raise SystemExit("VCPUS must be 1, 2, or 4")
+if scenario not in ("input", "execution"):
+    raise SystemExit("SCENARIO must be input or execution")
 if display not in ("none", "gtk"):
     raise SystemExit("DISPLAY must be none or gtk")
 if serial_backend not in ("file", "stdio"):
@@ -64,6 +69,7 @@ result = {
     "accelerator": accel,
     "vcpus": cpu_count,
     "display": display,
+    "scenario": scenario,
     "ramMiB": 128,
     "bootMode": "BIOS",
     "serialBackend": serial_backend,
@@ -82,6 +88,10 @@ serial_capture = bytearray()
 serial_lock = threading.Lock()
 serial_reader = None
 host_input = None
+
+
+class ScenarioComplete(Exception):
+    pass
 
 
 def serial_bytes():
@@ -271,7 +281,7 @@ class Win32Keyboard:
         time.sleep(0.1)
 
     def send(self, key, duration_ms):
-        key_codes = {"backspace": 0x08, "ret": 0x0D}
+        key_codes = {"backspace": 0x08, "ret": 0x0D, "-": 0xBD}
         virtual_key = key_codes.get(key, ord(key.upper()) if len(key) == 1 else None)
         if virtual_key is None:
             raise ValueError(f"Unsupported Win32 key: {key}")
@@ -359,8 +369,15 @@ def inspect_gdb_threads(port):
     try:
         stop_reason = remote.request("?")
         features = remote.request("qSupported:multiprocess+;qXfer:features:read+")
-        threads = remote.request("qfThreadInfo")
-        thread_ids = threads[1:].split(",") if threads.startswith("m") else []
+        thread_ids = []
+        thread_packets = []
+        packet = remote.request("qfThreadInfo")
+        while packet.startswith("m"):
+            thread_packets.append(packet)
+            thread_ids.extend(thread_id for thread_id in packet[1:].split(",") if thread_id)
+            packet = remote.request("qsThreadInfo")
+        if packet != "l":
+            raise RuntimeError(f"unexpected GDB thread-list response: {packet!r}")
         states = []
         for thread_id in thread_ids:
             extra_hex = remote.request(f"qThreadExtraInfo,{thread_id}")
@@ -380,45 +397,14 @@ def inspect_gdb_threads(port):
                 "selectResult": selected,
                 "ripHex": f"{rip:016x}" if rip is not None else None,
             })
-        return {"stopReply": stop_reason, "features": features, "threads": states}
+        return {
+            "stopReply": stop_reason,
+            "features": features,
+            "threadListPackets": thread_packets,
+            "threads": states,
+        }
     finally:
         remote.close()
-
-
-def process_cpu_seconds(pid):
-    """Read the QEMU process user+kernel CPU time using Win32 process accounting."""
-    import ctypes
-    from ctypes import wintypes
-
-    class FileTime(ctypes.Structure):
-        _fields_ = [("low", wintypes.DWORD), ("high", wintypes.DWORD)]
-
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-    kernel32.OpenProcess.restype = wintypes.HANDLE
-    kernel32.GetProcessTimes.argtypes = [
-        wintypes.HANDLE,
-        ctypes.POINTER(FileTime),
-        ctypes.POINTER(FileTime),
-        ctypes.POINTER(FileTime),
-        ctypes.POINTER(FileTime),
-    ]
-    kernel32.GetProcessTimes.restype = wintypes.BOOL
-    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-    handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
-    if not handle:
-        raise ctypes.WinError(ctypes.get_last_error())
-    try:
-        created, exited, kernel, user = FileTime(), FileTime(), FileTime(), FileTime()
-        if not kernel32.GetProcessTimes(
-            handle, ctypes.byref(created), ctypes.byref(exited),
-            ctypes.byref(kernel), ctypes.byref(user)
-        ):
-            raise ctypes.WinError(ctypes.get_last_error())
-        ticks = lambda value: (value.high << 32) | value.low
-        return (ticks(kernel) + ticks(user)) / 10_000_000
-    finally:
-        kernel32.CloseHandle(handle)
 
 
 def measure_cpu(label, seconds):
@@ -521,6 +507,62 @@ try:
     result["hmpCpuInventoryAtPrompt"] = hmp("info cpus")
     result["gdbCpuExecutionAtPrompt"] = inspect_gdb_threads(gdb_port)
     qmp_command("cont")
+
+    if scenario == "execution":
+        result["idleCpu"] = measure_cpu("shell-idle", 5)
+        aero_command = "aerocomp --perf"
+        command_start = len(serial_bytes())
+        for char in aero_command:
+            key = char
+            if input_backend == "qmp":
+                key = {" ": "spc", "-": "minus"}.get(char, char)
+            send_key(key)
+            time.sleep(0.04)
+        typed_text = serial_bytes()[command_start:].decode(errors="replace")
+        typed_input = re.sub(r"USB xHCI ISR count: 0x[0-9a-fA-F]+\r?\n", "", typed_text)
+        typed_input = re.sub(r"USB PHASE: [^\r\n]*\r?\n", "", typed_input)
+        if aero_command not in typed_input:
+            raise AssertionError(f"Aero command was not echoed completely: {typed_text[-200:]!r}")
+        send_key("ret")
+        wait_serial("AERO_SHELL_READY", timeout=90)
+        for dx, dy in ((72, 90), (0, 90), (0, 90), (0, 90)):
+            events = []
+            if dx:
+                events.append({"type": "rel", "data": {"axis": "x", "value": dx}})
+            if dy:
+                events.append({"type": "rel", "data": {"axis": "y", "value": dy}})
+            qmp_command("input-send-event", {"events": events})
+            time.sleep(0.01)
+        qmp_command("input-send-event", {
+            "events": [{"type": "btn", "data": {"button": "left", "down": True}}]
+        })
+        qmp_command("input-send-event", {
+            "events": [{"type": "btn", "data": {"button": "left", "down": False}}]
+        })
+        wait_serial("AERO_APP_LAUNCH id=3", timeout=90)
+        wait_serial("AERO_FRAME_PRESENTED id=3", timeout=90)
+        result["qmpCpuStateDuringAero"] = qmp_command("query-cpus-fast")
+        try:
+            result["qmpCpuDetailedStateDuringAero"] = qmp_command("query-cpus")
+        except RuntimeError as error:
+            result["qmpCpuDetailedStateDuringAeroError"] = str(error)
+        qmp_command("stop")
+        result["gdbCpuExecutionDuringAero"] = inspect_gdb_threads(gdb_port)
+        qmp_command("cont")
+        result["status"] = "PASS"
+        (out / "result.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+        print(json.dumps({
+            "status": result["status"],
+            "scenario": scenario,
+            "accelerator": accel,
+            "vcpus": cpu_count,
+            "gdbCpuExecutionAtPrompt": result["gdbCpuExecutionAtPrompt"],
+            "qmpCpuStateDuringAero": result["qmpCpuStateDuringAero"],
+            "gdbCpuExecutionDuringAero": result["gdbCpuExecutionDuringAero"],
+            "idleCpu": result["idleCpu"],
+        }, separators=(",", ":")))
+        raise ScenarioComplete()
+
     result["idleCpu"] = measure_cpu("shell-idle", 5)
 
     # Individual key response: one printable key, observed in the serial echo,
@@ -625,6 +667,7 @@ try:
     (out / "result.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
     print(json.dumps({
         "status": result["status"],
+        "scenario": scenario,
         "accelerator": accel,
         "vcpus": cpu_count,
         "display": display,
@@ -632,6 +675,7 @@ try:
         "inputBackend": input_backend,
         "gdbCpuExecutionAtPrompt": result["gdbCpuExecutionAtPrompt"],
         "gdbCpuExecutionAfterInput": result["gdbCpuExecutionAfterInput"],
+        "gdbCpuExecutionDuringAero": result.get("gdbCpuExecutionDuringAero"),
         "qmpCpuDetailedStateAtPrompt": result.get("qmpCpuDetailedStateAtPrompt"),
         "idleCpu": result["idleCpu"],
         "singleCharacterEcho": result["singleCharacterEcho"],
@@ -642,6 +686,8 @@ try:
         "postInputCpu": result["postInputCpu"],
         "kernelInputStatistics": result["kernelInputStatistics"],
     }, separators=(",", ":")))
+except ScenarioComplete:
+    pass
 except BaseException as error:
     result.update(status="FAIL", error=str(error), serialTail=serial_bytes()[-3000:].decode(errors="replace"))
     (out / "result.json").write_text(json.dumps(result, indent=2), encoding="utf-8")

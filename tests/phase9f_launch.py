@@ -7,12 +7,20 @@ import threading
 import time
 from pathlib import Path
 
+from phase9f_windows import process_cpu_seconds
+
 
 root = Path(__file__).resolve().parents[1]
 qemu, iso, accel, evidence = sys.argv[1:5]
 vcpus = int(sys.argv[5]) if len(sys.argv) > 5 else 1
 if vcpus not in (1, 2, 4):
     raise SystemExit("VCPUS must be 1, 2, or 4")
+display = sys.argv[6] if len(sys.argv) > 6 else "none"
+if display not in ("none", "gtk"):
+    raise SystemExit("DISPLAY must be none or gtk")
+resize_timeout = float(sys.argv[7]) if len(sys.argv) > 7 else 90.0
+if not 1.0 <= resize_timeout <= 90.0 or len(sys.argv) > 8:
+    raise SystemExit("RESIZE_TIMEOUT must be between 1 and 90 seconds")
 out = Path(evidence).resolve()
 out.mkdir(parents=True, exist_ok=True)
 serial = out / f"launch-{accel}-serial.log"
@@ -23,7 +31,8 @@ port = listener.getsockname()[1]
 listener.close()
 args = [
     qemu, "-machine", "q35,i8042=off", "-accel", accel, "-m", "128", "-smp", str(vcpus),
-    "-cdrom", str(Path(iso).resolve()), "-boot", "order=d", "-display", "none",
+    "-cdrom", str(Path(iso).resolve()), "-boot", "order=d",
+    "-display", "gtk,zoom-to-fit=on,keep-aspect-ratio=on" if display == "gtk" else "none",
     "-serial", f"file:{serial}", "-no-reboot", "-no-shutdown",
     "-device", "qemu-xhci,id=xhci", "-device", "usb-kbd,id=keys,bus=xhci.0,port=1",
     "-device", "usb-mouse,id=mouse,bus=xhci.0,port=2",
@@ -35,7 +44,9 @@ sock = None
 stream = None
 result = {
     "status": "RUNNING", "accelerator": accel, "vcpus": vcpus, "ramMiB": 128,
-    "bootMode": "BIOS", "physicalDisksAttached": False,
+    "bootMode": "BIOS", "display": display, "physicalDisksAttached": False,
+    "resizeTimeoutSeconds": resize_timeout,
+    "qemuArguments": args,
     "clock": "host time.monotonic_ns; monotonic clock, sampled at QMP/serial observation",
     "clockResolutionNs": round(time.get_clock_info("monotonic").resolution * 1_000_000_000),
     "clockImplementation": time.get_clock_info("monotonic").implementation,
@@ -256,7 +267,7 @@ def wait_resize_commit(width, height, timeout=90):
     raise TimeoutError(f"resize commit {width}x{height} missing: {serial_text()[-3000:]}")
 
 
-def resize_drag(label, start_x, start_y, dx, dy, width, height, keyboard_text=""):
+def resize_drag(label, start_x, start_y, dx, dy, width, height, keyboard_text="", timeout=resize_timeout):
     move_pointer_to(start_x, start_y)
     command("input-send-event", {"events": [{"type": "btn", "data": {"button": "left", "down": True}}]})
     time.sleep(0.1)
@@ -274,12 +285,12 @@ def resize_drag(label, start_x, start_y, dx, dy, width, height, keyboard_text=""
         time.sleep(0.02)
     command("input-send-event", {"events": [{"type": "btn", "data": {"button": "left", "down": False}}]})
     time.sleep(0.1)
-    commit_line, commit_fields = wait_resize_commit(width, height)
+    commit_line, commit_fields = wait_resize_commit(width, height, timeout)
     if commit_fields.get("pixels") != width * height or commit_fields.get("messages", 0) <= 0:
         raise AssertionError(f"resize commit was incomplete: {commit_line}")
     generation = commit_fields["generation"]
     marker = f"AERO_RESIZE_FRAME_PRESENTED id=3 generation={generation} "
-    wait_serial(marker, 90)
+    wait_serial(marker, timeout)
     presentation_line = next(
         line for line in reversed(serial_text().splitlines()) if line.startswith(marker)
     )
@@ -332,6 +343,7 @@ try:
 
     monitor = threading.Thread(target=monitor_serial, daemon=True)
     monitor.start()
+    activation_cpu_start = process_cpu_seconds(proc.pid)
     activation_ns = time.monotonic_ns()
     command("input-send-event", {"events": [{"type": "btn", "data": {"button": "left", "down": True}}]})
     command("input-send-event", {"events": [{"type": "btn", "data": {"button": "left", "down": False}}]})
@@ -405,6 +417,8 @@ try:
         time.sleep(0.01)
     if first_visible_ns is None or complete_ns is None or ready_marker_ns is None:
         raise TimeoutError("did not observe first and stable complete window presentation")
+    activation_cpu_seconds = process_cpu_seconds(proc.pid) - activation_cpu_start
+    activation_wall_seconds = (complete_ns - activation_ns) / 1_000_000_000
     initial_frame_atomic = first_visible_crop == current
     stage_times = dict(observed_markers)
     stage_times.update({
@@ -423,6 +437,10 @@ try:
         "activationToReadyMs": round((ready_marker_ns - activation_ns) / 1_000_000, 3),
         "activationToFirstVisibleMs": round((first_visible_ns - activation_ns) / 1_000_000, 3),
         "activationToCompleteWindowMs": round((complete_ns - activation_ns) / 1_000_000, 3),
+        "qemuCpuSecondsActivationToComplete": round(activation_cpu_seconds, 4),
+        "qemuCpuPercentOfOneLogicalCpuActivationToComplete": round(
+            100 * activation_cpu_seconds / activation_wall_seconds, 2
+        ) if activation_wall_seconds > 0 else None,
         "cursorInputEventsDuringInitialOpen": cursor_input_events,
         "cursorInjectionOverlappedInitialPresentation": bool(
             presented_at_during_input is not None and
