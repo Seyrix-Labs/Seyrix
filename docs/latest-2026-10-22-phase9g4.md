@@ -1,7 +1,7 @@
 # Seyrix — Phase 9G.4: GPU Infrastructure Hardening
 
-**Date:** 2026-10-22  
-**Status:** M0–M2 complete and checkpointed. M3–M6 remain. Session and global DMA quotas are not selected yet.  
+**Date:** 2026-10-22
+**Status:** M0–M2 complete and checkpointed. M3–M6 remain. Session and global DMA quotas are not selected yet.
 **Scope:** Infrastructure only. VirtIO-GPU execution remains isolated to QEMU TCG; no physical GPU backend or Aero integration is enabled.
 
 ## Checkpoints and preserved history
