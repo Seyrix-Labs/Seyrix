@@ -1,16 +1,16 @@
 #include <seyrix/xhci.h>
 #include <seyrix/panic.h>
 #include <seyrix/log.h>
-void xhci_ring_init(struct xhci_ring *r, void *memory, uint64_t physical)
+void xhci_ring_init(struct xhci_ring *r, void *memory, uint64_t device_address)
 {
-    *r = (struct xhci_ring){memory,physical,0,true};
+    *r = (struct xhci_ring){memory,device_address,0,true};
     for (unsigned int i = 0; i < XHCI_TRBS; ++i) { r->trbs[i] = (struct xhci_trb){0,0,0}; }
 }
 uint64_t xhci_ring_push(struct xhci_ring *r, uint64_t parameter, uint32_t status, uint32_t control)
 {
     if (r->next == XHCI_TRBS-1) {
         volatile struct xhci_trb *link = &r->trbs[r->next];
-        link->parameter = r->physical; link->status = 0;
+        link->parameter = r->device_address; link->status = 0;
         __asm__ volatile ("sfence" : : : "memory");
         link->control = (6u << 10) | 2u | (r->cycle ? 1u : 0u);
         r->next = 0; r->cycle = !r->cycle;
@@ -20,7 +20,7 @@ uint64_t xhci_ring_push(struct xhci_ring *r, uint64_t parameter, uint32_t status
     trb->parameter = parameter; trb->status = status;
     __asm__ volatile ("sfence" : : : "memory");
     trb->control = (control & ~1u) | (r->cycle ? 1u : 0u);
-    return r->physical + index * 16u;
+    return r->device_address + index * 16u;
 }
 void xhci_ring_self_test(void)
 {

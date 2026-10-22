@@ -56,9 +56,11 @@ uint64_t xhci_dma_page(struct xhci_controller *c)
 {
     if (allocated == 64) { return 0; }
     uint64_t page = (uint64_t)(uintptr_t)memory[allocated++];
-    c->pages[c->page_count++] = page; return page;
+    c->pages[c->page_count++] = (struct xhci_dma_page){
+        .physical_address=page,.device_address=page,.ownership=XHCI_DMA_CPU_OWNED
+    }; return page;
 }
-void *xhci_dma_pointer(uint64_t page) { return (void *)(uintptr_t)page; }
+void *xhci_dma_cpu_pointer(struct xhci_controller *c, uint64_t device_address) { (void)c; return (void *)(uintptr_t)device_address; }
 uint32_t xhci_read(struct xhci_controller *c, uint32_t offset)
 {
     (void)c; (void)offset;
@@ -222,10 +224,10 @@ __declspec(dllexport) int validate_xhci_topology(void)
     reset_fixture(); xhci_ports(&fixture);
     CHECK(occupied_count() == 1 && allocated == 48 && fixture.devices[0].active);
     struct xhci_device *keyboard = &fixture.devices[0];
-    struct xhci_trb stopped = {keyboard->interrupt.physical+16u,27u << 24,(32u << 10) | (keyboard->dci << 16) | (keyboard->slot << 24)};
+    struct xhci_trb stopped = {keyboard->interrupt.device_address+16u,27u << 24,(32u << 10) | (keyboard->dci << 16) | (keyboard->slot << 24)};
     CHECK(!xhci_retire_event(&fixture,&stopped)); keyboard->retiring = true;
-    CHECK(xhci_retire_event(&fixture,&stopped)); stopped.parameter = keyboard->interrupt.physical+4096u;
-    CHECK(!xhci_retire_event(&fixture,&stopped)); stopped.parameter = keyboard->interrupt.physical;
+    CHECK(xhci_retire_event(&fixture,&stopped)); stopped.parameter = keyboard->interrupt.device_address+4096u;
+    CHECK(!xhci_retire_event(&fixture,&stopped)); stopped.parameter = keyboard->interrupt.device_address;
     stopped.control |= 4u; CHECK(!xhci_retire_event(&fixture,&stopped)); keyboard->retiring = false;
     keyboard->report[2] = 4;
     struct xhci_trb event = {keyboard->report_trb,1u << 24,(32u << 10) | (keyboard->dci << 16) | (keyboard->slot << 24)};
@@ -258,7 +260,7 @@ __declspec(dllexport) int validate_xhci_topology(void)
     reset_fixture(); hub_tiers = 1; hub_timeout = true; xhci_ports(&fixture);
     CHECK(occupied_count() == 1 && next_slot == 2 && ticks >= 50);
     reset_fixture(); xhci_ports(&fixture); disable_timeout = true;
-    uint64_t context = fixture.devices[0].output_phys; unsigned int old_slot = fixture.devices[0].slot;
+    uint64_t context = fixture.devices[0].output_device_address; unsigned int old_slot = fixture.devices[0].slot;
     detach(&fixture.devices[0]); CHECK(fixture.failed && fixture.devices[0].quarantined && !fixture.devices[0].active);
     CHECK(allocated == 48 && fixture.dcbaa[old_slot] == context);
     attach(&fixture,0,1,1,1); CHECK(occupied_count() == 1 && next_slot == 2);

@@ -4,7 +4,7 @@
 #include <seyrix/pmm.h>
 #include <seyrix/sync.h>
 
-static uint8_t *eligible, *allocated;
+static uint8_t *eligible, *allocated, *pin_low, *pin_high, *free_pending;
 static uint64_t frame_count, free_frames, next_frame;
 static uint64_t metadata_physical, metadata_length;
 
@@ -23,11 +23,23 @@ static void bit_set(uint8_t *bits, uint64_t frame, bool value)
     }
 }
 
+static unsigned int pin_count(uint64_t frame)
+{
+    return (bit_get(pin_low,frame) ? 1u : 0u) | (bit_get(pin_high,frame) ? 2u : 0u);
+}
+
+static void pin_count_set(uint64_t frame,unsigned int count)
+{
+    bit_set(pin_low,frame,(count&1u)!=0);
+    bit_set(pin_high,frame,(count&2u)!=0);
+}
+
 void pmm_init(void)
 {
     uint64_t highest = 0;
     for (uint64_t i = 0; i < boot_info.count; ++i) {
         const struct memory_region *r = &boot_info.regions[i];
+        if (r->length>UINT64_MAX-r->base) { kernel_panic("PMM memory map overflow"); }
         if (r->type == MEMORY_USABLE && r->base + r->length > highest) {
             highest = r->base + r->length;
         }
@@ -36,8 +48,10 @@ void pmm_init(void)
     if (frame_count == 0) {
         kernel_panic("No usable physical memory");
     }
+    if (frame_count>UINT64_MAX-7) { kernel_panic("PMM frame count overflow"); }
     uint64_t bytes = (frame_count + 7) / 8;
-    uint64_t storage = (2 * bytes + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
+    if (bytes>(UINT64_MAX-(PAGE_SIZE-1))/5) { kernel_panic("PMM metadata size overflow"); }
+    uint64_t storage = (5 * bytes + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
     uint64_t metadata = 0;
     for (uint64_t i = 0; i < boot_info.count; ++i) {
         const struct memory_region *r = &boot_info.regions[i];
@@ -58,6 +72,9 @@ void pmm_init(void)
     metadata_length = storage;
     eligible = (uint8_t *)(boot_info.hhdm + metadata);
     allocated = eligible + bytes;
+    pin_low = allocated + bytes;
+    pin_high = pin_low + bytes;
+    free_pending = pin_high + bytes;
     for (uint64_t i = 0; i < storage; ++i) {
         eligible[i] = 0;
     }
@@ -107,7 +124,13 @@ static bool free_page(uint64_t physical)
         !bit_get(eligible, frame) || !bit_get(allocated, frame)) {
         return false;
     }
+    if (pin_count(frame)) {
+        if (bit_get(free_pending,frame)) { return false; }
+        bit_set(free_pending,frame,true);
+        return true;
+    }
     bit_set(allocated, frame, false);
+    bit_set(free_pending,frame,false);
     ++free_frames;
     return true;
 }
@@ -132,6 +155,48 @@ uint64_t pmm_alloc_page(void)
 { irq_state f=arch_irq_save(); uint64_t p=alloc_page(); arch_irq_restore(f); return p; }
 bool pmm_free_page(uint64_t physical)
 { irq_state f=arch_irq_save(); bool ok=free_page(physical); arch_irq_restore(f); return ok; }
+bool pmm_pin_page(uint64_t physical)
+{
+    irq_state f=arch_irq_save(); uint64_t frame=physical/PAGE_SIZE;
+    bool ok=(physical&(PAGE_SIZE-1))==0 && frame<frame_count &&
+        bit_get(eligible,frame) && bit_get(allocated,frame) &&
+        !bit_get(free_pending,frame) && pin_count(frame)<3;
+    if (ok) { pin_count_set(frame,pin_count(frame)+1); }
+    arch_irq_restore(f); return ok;
+}
+bool pmm_unpin_page(uint64_t physical)
+{
+    irq_state f=arch_irq_save(); uint64_t frame=physical/PAGE_SIZE;
+    bool ok=(physical&(PAGE_SIZE-1))==0 && frame<frame_count &&
+        bit_get(eligible,frame) && bit_get(allocated,frame) && pin_count(frame)>0;
+    if (ok) {
+        unsigned int count=pin_count(frame)-1;
+        pin_count_set(frame,count);
+        if (!count && bit_get(free_pending,frame)) {
+            bit_set(free_pending,frame,false);
+            bit_set(allocated,frame,false);
+            ++free_frames;
+        }
+    }
+    arch_irq_restore(f); return ok;
+}
+bool pmm_unpin_and_free_page(uint64_t physical)
+{
+    irq_state f=arch_irq_save(); uint64_t frame=physical/PAGE_SIZE;
+    bool ok=(physical&(PAGE_SIZE-1))==0 && frame<frame_count &&
+        bit_get(eligible,frame) && bit_get(allocated,frame) && pin_count(frame)>0;
+    if (ok) {
+        bit_set(free_pending,frame,true);
+        unsigned int count=pin_count(frame)-1;
+        pin_count_set(frame,count);
+        if (!count) {
+            bit_set(free_pending,frame,false);
+            bit_set(allocated,frame,false);
+            ++free_frames;
+        }
+    }
+    arch_irq_restore(f); return ok;
+}
 uint64_t pmm_alloc_pages_below(unsigned int pages, uint64_t limit)
 { irq_state f=arch_irq_save(); uint64_t p=alloc_pages_below(pages,limit); arch_irq_restore(f); return p; }
 uint64_t pmm_free_count(void)
@@ -168,6 +233,14 @@ void pmm_self_test(void)
     }
     if (free_frames != before) {
         kernel_panic("PMM self-test leaked frames");
+    }
+    uint64_t pinned=pmm_alloc_page();
+    if (!pinned || !pmm_pin_page(pinned) || !pmm_pin_page(pinned) ||
+        !pmm_pin_page(pinned) || pmm_pin_page(pinned) || !pmm_free_page(pinned) ||
+        pmm_pin_page(pinned) || free_frames!=before-1 || !pmm_unpin_page(pinned) ||
+        free_frames!=before-1 || !pmm_unpin_page(pinned) || free_frames!=before-1 ||
+        !pmm_unpin_page(pinned) || pmm_unpin_page(pinned) || free_frames!=before) {
+        kernel_panic("PMM DMA pin lifetime self-test failed");
     }
     if (pmm_free_page(metadata_physical)) {
         kernel_panic("PMM metadata reservation self-test failed");

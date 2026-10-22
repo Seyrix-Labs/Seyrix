@@ -37,6 +37,8 @@ struct virtio_gpu_state {
     volatile uint8_t *isr;
     volatile uint8_t *device_config;
     struct dma_region ring_dma, command_dma, response_dma;
+    struct dma_sg_entry backing_entries[VGPU_MAX_BACKING_PAGES];
+    struct dma_sg_list backing_dma;
     volatile struct vgpu_virtq_desc *descriptors;
     volatile struct vgpu_virtq_avail *available;
     volatile struct vgpu_virtq_used *used;
@@ -259,6 +261,8 @@ static bool allocate_queue_memory(struct virtio_gpu_state *state)
     if (!dma_alloc_pages(&state->ring_dma, VGPU_RING_DMA_PAGES) ||
         !dma_alloc_pages(&state->command_dma, VGPU_COMMAND_DMA_PAGES) ||
         !dma_alloc_pages(&state->response_dma, VGPU_RESPONSE_DMA_PAGES)) { return false; }
+    if (!dma_device_publish(&state->ring_dma) || !dma_device_publish(&state->command_dma) ||
+        !dma_device_publish(&state->response_dma)) { return false; }
     state->descriptors = (volatile struct vgpu_virtq_desc *)state->ring_dma.address;
     state->available = (volatile struct vgpu_virtq_avail *)((uint8_t *)state->ring_dma.address + 32);
     state->used = (volatile struct vgpu_virtq_used *)((uint8_t *)state->ring_dma.address + 40);
@@ -279,9 +283,9 @@ static bool configure_queue(struct virtio_gpu_state *state)
     state->notify = state->mappings[VGPU_PCI_CAP_NOTIFY].pointer + relative;
     state->common->queue_size = VGPU_QUEUE_SIZE;
     state->common->queue_msix_vector = UINT16_MAX;
-    state->common->queue_desc = state->ring_dma.physical;
-    state->common->queue_driver = state->ring_dma.physical + 32;
-    state->common->queue_device = state->ring_dma.physical + 40;
+    state->common->queue_desc = state->ring_dma.device_address;
+    state->common->queue_driver = state->ring_dma.device_address + 32;
+    state->common->queue_device = state->ring_dma.device_address + 40;
     memory_barrier();
     state->queue_published = true;
     state->common->queue_enable = 1;
@@ -329,8 +333,8 @@ static bool issue_command(struct virtio_gpu_state *state, size_t request_length,
     if (state->used->idx != state->used_index) { state->failed = true; return false; }
 
     struct vgpu_virtq_desc chain[2];
-    if (!vgpu_build_control_chain(chain, state->command_dma.physical,
-                                  (uint32_t)request_length, state->response_dma.physical,
+    if (!vgpu_build_control_chain(chain, state->command_dma.device_address,
+                                  (uint32_t)request_length, state->response_dma.device_address,
                                   (uint32_t)((size_t)state->response_dma.pages * PAGE_SIZE))) {
         state->failed = true;
         return false;
@@ -426,12 +430,19 @@ static void forget_resource(struct virtio_gpu_state *state, uint32_t resource_id
 }
 
 static bool attach_backing(struct virtio_gpu_state *state, uint32_t resource_id,
-                           const struct display_submit_request *submit)
+                           const struct display_submit_request *submit,bool *device_exposed)
 {
+    if (device_exposed) { *device_exposed=false; }
     if (!submit->page_physical || !submit->page_count ||
         submit->page_count > VGPU_MAX_BACKING_PAGES ||
-        submit->page_count != (submit->byte_size + PAGE_SIZE - 1) / PAGE_SIZE ||
+        !submit->byte_size ||
+        submit->page_count != 1u+(submit->byte_size-1u)/PAGE_SIZE ||
         VGPU_ATTACH_REQUEST_MAX_BYTES > (size_t)state->command_dma.pages * PAGE_SIZE) { return false; }
+    if (state->backing_dma.ownership!=DMA_OWNERSHIP_NONE || state->backing_dma.count) { return false; }
+    for (uint32_t i=0;i<submit->page_count;++i) {
+        state->backing_entries[i]=(struct dma_sg_entry){.physical_address=submit->page_physical[i]};
+    }
+    if (!dma_sg_pin_pages(&state->backing_dma,submit->page_count,UINT64_MAX)) { return false; }
     uint8_t *memory = (uint8_t *)state->command_dma.address;
     struct vgpu_resource_attach_backing *request = (struct vgpu_resource_attach_backing *)memory;
     memset(memory, 0, VGPU_ATTACH_REQUEST_MAX_BYTES);
@@ -440,13 +451,16 @@ static bool attach_backing(struct virtio_gpu_state *state, uint32_t resource_id,
     request->nr_entries = submit->page_count;
     struct vgpu_mem_entry *entries = (struct vgpu_mem_entry *)(memory + sizeof(*request));
     for (uint32_t i = 0; i < submit->page_count; ++i) {
-        if (!submit->page_physical[i] || (submit->page_physical[i] & (PAGE_SIZE - 1)) ||
-            submit->page_physical[i] > UINT64_MAX - PAGE_SIZE) { return false; }
         entries[i] = (struct vgpu_mem_entry){
-            .addr = submit->page_physical[i], .length = (uint32_t)PAGE_SIZE
+            .addr = state->backing_entries[i].device_address, .length = (uint32_t)PAGE_SIZE
         };
     }
     size_t request_bytes = sizeof(*request) + (size_t)submit->page_count * sizeof(*entries);
+    if (!dma_sg_device_publish(&state->backing_dma)) {
+        if (state->backing_dma.ownership!=DMA_OWNERSHIP_QUARANTINED) { (void)dma_sg_unpin(&state->backing_dma); }
+        return false;
+    }
+    if (device_exposed) { *device_exposed=true; }
     return issue_command(state, request_bytes, VGPU_RESP_OK_NODATA,
                          sizeof(struct vgpu_ctrl_hdr), 0);
 }
@@ -559,11 +573,11 @@ static int64_t backend_submit(void *context, const struct display_submit_request
 
     if (!resource_create(state, &new_resource)) { goto uncertain; }
     /* ATTACH_BACKING may make every listed guest page device-accessible. Keep
-     * the core allocation uncertain until a fenced DETACH_BACKING succeeds. */
-    backing_exposed = true;
-    if (!attach_backing(state, new_resource, submit) || !transfer_to_host(state, new_resource) ||
+     * those pages pinned until a fenced DETACH_BACKING succeeds. */
+    if (!attach_backing(state, new_resource, submit,&backing_exposed) || !transfer_to_host(state, new_resource) ||
         !set_scanout(state, new_resource) || !resource_flush(state, new_resource) ||
         !detach_backing(state, new_resource)) { goto uncertain; }
+    if (!dma_sg_device_complete(&state->backing_dma) || !dma_sg_unpin(&state->backing_dma)) { goto uncertain; }
 
     /* DETACH_BACKING completion proves this guest allocation is no longer the
      * source for this resource. SET_SCANOUT completion above switches scanout
@@ -593,6 +607,7 @@ static int64_t backend_submit(void *context, const struct display_submit_request
     return 0;
 
 uncertain: {
+        if (state->backing_dma.count) { dma_sg_quarantine(&state->backing_dma); }
         struct display_backend_completion completion = {
             .session_handle = submit->session_handle,
             .buffer_handle = submit->buffer_handle,
@@ -750,6 +765,7 @@ static void quarantine_queue_memory(struct virtio_gpu_state *state)
     dma_quarantine(&state->response_dma);
     dma_quarantine(&state->command_dma);
     dma_quarantine(&state->ring_dma);
+    dma_sg_quarantine(&state->backing_dma);
 }
 
 static bool gpu_quiesce(uint64_t session_handle)
@@ -781,10 +797,34 @@ static bool gpu_quiesce(uint64_t session_handle)
         return false;
     }
 
+    if (state->pci.vendor_id) {
+        uint16_t command;
+        if (!pci_config_read16(state->pci,4,&command) ||
+            !pci_config_write16(state->pci,4,(uint16_t)(command&~PCI_COMMAND_BUS_MASTER)) ||
+            !pci_config_read16(state->pci,4,&command) || (command&PCI_COMMAND_BUS_MASTER)) {
+            quarantine_queue_memory(state);
+            return false;
+        }
+    }
+
+    if (state->backing_dma.count) {
+        if (!dma_sg_device_quiesced(&state->backing_dma) || !dma_sg_unpin(&state->backing_dma)) {
+            quarantine_queue_memory(state);
+            return false;
+        }
+    }
+
     bool released = true;
-    if (state->response_dma.physical && !dma_release(&state->response_dma)) { released = false; }
-    if (state->command_dma.physical && !dma_release(&state->command_dma)) { released = false; }
-    if (state->ring_dma.physical && !dma_release(&state->ring_dma)) { released = false; }
+    struct dma_region *regions[]={&state->response_dma,&state->command_dma,&state->ring_dma};
+    for (unsigned int i=0;i<3;++i) {
+        if (regions[i]->physical && regions[i]->ownership==DMA_OWNERSHIP_DEVICE &&
+            !dma_device_quiesced(regions[i])) { released=false; }
+    }
+    if (released) {
+        for (unsigned int i=0;i<3;++i) {
+            if (regions[i]->physical && !dma_release(regions[i])) { released=false; }
+        }
+    }
     if (!released) {
         quarantine_queue_memory(state);
         return false;
@@ -807,6 +847,8 @@ static int64_t backend_quiesce_session(void *context, uint64_t session_handle)
 bool virtio_gpu_test_boot(void)
 {
     memset(&gpu, 0, sizeof(gpu));
+    gpu.backing_dma.entries=gpu.backing_entries;
+    gpu.backing_dma.capacity=VGPU_MAX_BACKING_PAGES;
     if (!qemu_tcg_environment()) {
         log_text("VirtIO-GPU test profile refused: QEMU TCG hypervisor identity is absent.\n");
         return false;

@@ -12,6 +12,14 @@
 #define XHCI_DEVICES 8u
 #define XHCI_DMA_PAGES 128u
 struct xhci_controller;
+enum xhci_dma_ownership { XHCI_DMA_CPU_OWNED, XHCI_DMA_DEVICE_OWNED, XHCI_DMA_QUARANTINED };
+/* physical_address backs the HHDM pointer; device_address is controller-visible.
+ * They currently match because the xHCI path has no verified IOMMU. */
+struct xhci_dma_page {
+    uint64_t physical_address;
+    uint64_t device_address;
+    enum xhci_dma_ownership ownership;
+};
 struct xhci_root_port {
     uint32_t capability;
     uint8_t major, minor, slot_type, speed_id;
@@ -22,7 +30,7 @@ struct xhci_root_port {
 struct xhci_device {
     struct xhci_controller *controller;
     unsigned int slot, port, speed, speed_id, dci;
-    uint64_t input_phys, output_phys, buffer_phys, report_phys;
+    uint64_t input_device_address, output_device_address, buffer_device_address, report_device_address;
     uint32_t *input, *output;
     uint8_t *buffer, *report;
     struct xhci_ring control, interrupt;
@@ -63,7 +71,7 @@ struct xhci_device {
     struct xhci_device *parent;
     unsigned int parent_port, depth, tt_slot, tt_port;
     uint32_t route;
-    uint64_t dma[6];
+    uint64_t dma_device_address[6];
     struct usb_hub_descriptor hub_descriptor;
     uint16_t hub_attempted;
 };
@@ -90,8 +98,9 @@ struct xhci_controller {
     struct pci_irq *pci_irq;
     uint64_t poll_events, isr_calls;
     uint64_t mapping_pages;
-    uint64_t pages[XHCI_DMA_PAGES]; unsigned int page_count;
-    uint64_t dcbaa_phys, event_phys, erst_phys;
+    struct xhci_dma_page pages[XHCI_DMA_PAGES]; unsigned int page_count;
+    /* xHCI DMA is direct physical addressing here; no IOMMU is verified. */
+    uint64_t dcbaa_device_address, event_device_address, erst_device_address;
     uint64_t *dcbaa;
     volatile struct xhci_trb *events;
     struct xhci_ring command;
@@ -116,8 +125,13 @@ uint32_t xhci_read(struct xhci_controller *c, uint32_t offset);
 void xhci_write(struct xhci_controller *c, uint32_t offset, uint32_t value);
 void xhci_write64(struct xhci_controller *c, uint32_t offset, uint64_t value);
 uint64_t xhci_dma_page(struct xhci_controller *c);
+/* Publish before programming any controller-visible address. Quiesce only
+ * after a verified halt/reset and PCI bus-master disable. Quarantine is final. */
+bool xhci_dma_publish_all(struct xhci_controller *c);
+bool xhci_dma_quiesced(struct xhci_controller *c);
+void xhci_dma_quarantine_all(struct xhci_controller *c);
 void xhci_dma_release_tail(struct xhci_controller *c, unsigned int first);
-void *xhci_dma_pointer(uint64_t physical);
+void *xhci_dma_cpu_pointer(struct xhci_controller *c, uint64_t device_address);
 bool xhci_wait(struct xhci_controller *c, uint32_t offset, uint32_t mask, uint32_t value, unsigned int ticks);
 void xhci_doorbell(struct xhci_controller *c, unsigned int slot, unsigned int endpoint);
 bool xhci_command(struct xhci_controller *c, uint64_t parameter, uint32_t control, unsigned int *slot);

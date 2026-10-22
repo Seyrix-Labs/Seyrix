@@ -116,25 +116,69 @@ void xhci_write64(struct xhci_controller *c, uint32_t offset, uint64_t value)
 {
     xhci_write(c,offset,(uint32_t)value); xhci_write(c,offset+4,(uint32_t)(value >> 32));
 }
-void *xhci_dma_pointer(uint64_t physical) { return (void *)(boot_info.hhdm+physical); }
+void *xhci_dma_cpu_pointer(struct xhci_controller *c, uint64_t device_address)
+{
+    for (unsigned int i = 0; i < c->page_count; ++i) {
+        if (c->pages[i].device_address == device_address) {
+            if (c->pages[i].ownership == XHCI_DMA_QUARANTINED) { return 0; }
+            return (void *)(boot_info.hhdm+c->pages[i].physical_address);
+        }
+    }
+    return 0;
+}
 uint64_t xhci_dma_page(struct xhci_controller *c)
 {
-    if (c->page_count == XHCI_DMA_PAGES) { return 0; }
     irq_state flags = arch_irq_save();
+    if (c->page_count == XHCI_DMA_PAGES) { arch_irq_restore(flags); return 0; }
     uint64_t physical = pmm_alloc_pages_below(1, c->dma64 ? UINT64_MAX : UINT64_C(0x100000000));
-    if (physical) {
-        uint8_t *p = xhci_dma_pointer(physical);
+    if (physical && pmm_pin_page(physical)) {
+        uint8_t *p = (uint8_t *)(boot_info.hhdm+physical);
         for (unsigned int i = 0; i < 4096; ++i) { p[i] = 0; }
-        c->pages[c->page_count++] = physical;
+        /* This host controller has no verified translation domain. The
+         * device-visible address is therefore the same physical address. */
+        uint64_t device_address=physical;
+        c->pages[c->page_count++]=(struct xhci_dma_page){
+            .physical_address=physical,.device_address=device_address,
+            .ownership=c->published ? XHCI_DMA_DEVICE_OWNED : XHCI_DMA_CPU_OWNED
+        };
+        arch_irq_restore(flags); return device_address;
     }
-    arch_irq_restore(flags); return physical;
+    if (physical && !pmm_free_page(physical)) { kernel_panic("USB DMA pin rollback"); }
+    arch_irq_restore(flags); return 0;
+}
+bool xhci_dma_publish_all(struct xhci_controller *c)
+{
+    irq_state flags=arch_irq_save(); bool ok=true;
+    for (unsigned int i=0;i<c->page_count;++i) {
+        if (c->pages[i].ownership!=XHCI_DMA_CPU_OWNED) { ok=false; break; }
+    }
+    if (ok) { for (unsigned int i=0;i<c->page_count;++i) { c->pages[i].ownership=XHCI_DMA_DEVICE_OWNED; } }
+    arch_irq_restore(flags); return ok;
+}
+bool xhci_dma_quiesced(struct xhci_controller *c)
+{
+    irq_state flags=arch_irq_save(); bool ok=true;
+    for (unsigned int i=0;i<c->page_count;++i) {
+        if (c->pages[i].ownership==XHCI_DMA_QUARANTINED) { ok=false; break; }
+    }
+    if (ok) { for (unsigned int i=0;i<c->page_count;++i) { c->pages[i].ownership=XHCI_DMA_CPU_OWNED; } }
+    arch_irq_restore(flags); return ok;
+}
+void xhci_dma_quarantine_all(struct xhci_controller *c)
+{
+    irq_state flags=arch_irq_save();
+    for (unsigned int i=0;i<c->page_count;++i) { c->pages[i].ownership=XHCI_DMA_QUARANTINED; }
+    arch_irq_restore(flags);
 }
 void xhci_dma_release_tail(struct xhci_controller *c, unsigned int first)
 {
     irq_state flags = arch_irq_save();
     while (c->page_count > first) {
-        if (!pmm_free_page(c->pages[--c->page_count])) { kernel_panic("USB DMA ownership release"); }
-        c->pages[c->page_count] = 0;
+        struct xhci_dma_page *page=&c->pages[--c->page_count];
+        if (page->ownership!=XHCI_DMA_CPU_OWNED || !pmm_unpin_and_free_page(page->physical_address)) {
+            kernel_panic("USB DMA ownership release");
+        }
+        *page=(struct xhci_dma_page){0};
     }
     arch_irq_restore(flags);
 }
@@ -174,6 +218,7 @@ static void xhci_mark_devices_quarantined(struct xhci_controller *c,bool disconn
 static void xhci_timeout_quarantine(struct xhci_controller *c)
 {
     c->failed=true; c->quarantined=true;
+    xhci_dma_quarantine_all(c);
     xhci_mark_devices_quarantined(c,true);
     if (c->published && c->capabilities_valid) {
         xhci_mask_interrupter(c);
@@ -193,6 +238,7 @@ static void xhci_timeout_quarantine(struct xhci_controller *c)
     uint16_t pci_command_value=(uint16_t)pci_read(c->pci,4);
     pci_command(c->pci,(uint16_t)(pci_command_value&~4u)); /* PCI Command.BusMaster */
     c->containment_bus_master_disabled=(pci_read(c->pci,4)&4u)==0;
+    if (!c->containment_bus_master_disabled) { xhci_dma_quarantine_all(c); }
     log_text("USB_XHCI_QUARANTINE_RESULT {\"interrupts_masked\":");
     log_text(c->containment_interrupt_masked ? "true" : "false");
     log_text(",\"halt_requested\":"); log_text(c->containment_halt_requested ? "true" : "false");
@@ -369,7 +415,7 @@ static void drain_events(struct xhci_controller *c, bool polling)
     }
     xhci_write(c,c->op+4,1u << 3); /* EINT W1C. */
     xhci_write(c,c->runtime+0x20,c->poll_mode ? 1u : 3u); /* IP W1C. */
-    xhci_write64(c,c->runtime+0x38,c->event_phys+c->event_index*16u+8u); /* ERDP + EHB W1C. */
+    xhci_write64(c,c->runtime+0x38,c->event_device_address+c->event_index*16u+8u); /* ERDP + EHB W1C. */
 }
 static void interrupt(void *context)
 {
@@ -542,34 +588,38 @@ static bool initialize(struct xhci_controller *c, unsigned int index)
     if (!xhci_wait(c,c->op+4,1u << 11,0,200)) { xhci_error("USB: controller-not-ready timeout after reset.\n"); return false; }
     xhci_diagnostic("USB PHASE: reset complete, controller ready.\n");
     if (!(xhci_read(c,c->op+8) & 1)) { xhci_error("USB: 4KiB controller page size unsupported.\n"); return false; }
-    c->dcbaa_phys = xhci_dma_page(c); uint64_t command = xhci_dma_page(c);
-    c->event_phys = xhci_dma_page(c); c->erst_phys = xhci_dma_page(c);
-    if (!c->dcbaa_phys || !command || !c->event_phys || !c->erst_phys) { return false; }
-    c->dcbaa = xhci_dma_pointer(c->dcbaa_phys); c->events = xhci_dma_pointer(c->event_phys);
-    xhci_ring_init(&c->command,xhci_dma_pointer(command),command);
+    c->dcbaa_device_address = xhci_dma_page(c); uint64_t command_device_address = xhci_dma_page(c);
+    c->event_device_address = xhci_dma_page(c); c->erst_device_address = xhci_dma_page(c);
+    if (!c->dcbaa_device_address || !command_device_address || !c->event_device_address || !c->erst_device_address) { return false; }
+    c->dcbaa = xhci_dma_cpu_pointer(c, c->dcbaa_device_address); c->events = xhci_dma_cpu_pointer(c, c->event_device_address);
+    if (!c->dcbaa || !c->events) { return false; }
+    void *command_memory=xhci_dma_cpu_pointer(c, command_device_address); if (!command_memory) { return false; }
+    xhci_ring_init(&c->command,command_memory,command_device_address);
     c->event_cycle = true;
     uint32_t hcs2 = xhci_read(c,8);
     unsigned int scratch = ((hcs2 >> 27) & 31) | ((hcs2 >> 16) & 0x3e0);
     if (scratch > 64) { xhci_error("USB: scratchpad pool limit exceeded.\n"); return false; }
     if (scratch) {
-        uint64_t array = xhci_dma_page(c); if (!array) { return false; }
-        uint64_t *pointers = xhci_dma_pointer(array); c->dcbaa[0] = array;
+        uint64_t array_device_address = xhci_dma_page(c); if (!array_device_address) { return false; }
+        uint64_t *pointers = xhci_dma_cpu_pointer(c, array_device_address); if (!pointers) { return false; } c->dcbaa[0] = array_device_address;
         for (unsigned int i = 0; i < scratch; ++i) { pointers[i] = xhci_dma_page(c); if (!pointers[i]) { return false; } }
     }
-    uint32_t *erst = xhci_dma_pointer(c->erst_phys);
-    erst[0] = (uint32_t)c->event_phys; erst[1] = (uint32_t)(c->event_phys >> 32); erst[2] = XHCI_TRBS;
+    uint32_t *erst = xhci_dma_cpu_pointer(c, c->erst_device_address);
+    if (!erst) { return false; }
+    erst[0] = (uint32_t)c->event_device_address; erst[1] = (uint32_t)(c->event_device_address >> 32); erst[2] = XHCI_TRBS;
     if (!xhci_irq_setup(c,index,interrupt)) { return false; }
+    if (!xhci_dma_publish_all(c)) { return false; }
     /* ERSTBA publication may itself trigger a DMA read while HC is halted.
      * All referenced pages are initialized before bus mastering is enabled. */
     __asm__ volatile ("sfence" : : : "memory");
     pci_command(c->pci,(uint16_t)((pci_read(c->pci,4) | 6u | (c->message_irq ? 1u << 10 : 0)) & ~(c->message_irq ? 0u : 1u << 10)));
     c->published = true;
-    xhci_write64(c,c->op+0x18,command | 1);
-    xhci_write64(c,c->op+0x30,c->dcbaa_phys);
+    xhci_write64(c,c->op+0x18,command_device_address | 1);
+    xhci_write64(c,c->op+0x30,c->dcbaa_device_address);
     xhci_write(c,c->op+0x38,c->slots);
     xhci_write(c,c->runtime+0x28,1);
-    xhci_write64(c,c->runtime+0x30,c->erst_phys);
-    xhci_write64(c,c->runtime+0x38,c->event_phys);
+    xhci_write64(c,c->runtime+0x30,c->erst_device_address);
+    xhci_write64(c,c->runtime+0x38,c->event_device_address);
     xhci_write(c,c->runtime+0x24,4000); /* 1ms moderation. */
     xhci_write(c,c->op+4,0x1c);
     xhci_write(c,c->runtime+0x20,c->poll_mode ? 1u : 3u);
@@ -625,6 +675,10 @@ bool xhci_init(struct pci_device pci)
             }
         }
         pci_command(pci,(uint16_t)(pci_read(pci,4) & ~4u));
+        c->containment_bus_master_disabled=(pci_read(pci,4)&4u)==0;
+        if (!c->containment_bus_master_disabled) { quiesced=false; }
+        if (quiesced && !xhci_dma_quiesced(c)) { quiesced=false; }
+        if (!quiesced && c->page_count) { c->quarantined=true; xhci_dma_quarantine_all(c); }
         if (quiesced && !c->quarantined) { xhci_dma_release_tail(c,0); }
         if (c->pci_irq && pci_release_interrupt(c->pci_irq)) { c->pci_irq=0; c->irq_owned=false; }
         if (quiesced && !c->pci_irq && c->bar_mapping.active) {
@@ -844,16 +898,23 @@ struct shutdown_result xhci_shutdown(void)
         if (c->storage_busy || c->servicing || c->request.expected) {
             xhci_mask_interrupter(c);xhci_irq_disable(c);
             pci_command(c->pci,(uint16_t)((pci_read(c->pci,4)|0x400u)&~4u));
-            c->quarantined=true;result.state=SHUTDOWN_DEFERRED;result.dma_quarantined=true;return result;
+            c->quarantined=true;xhci_dma_quarantine_all(c);result.state=SHUTDOWN_DEFERRED;result.dma_quarantined=true;return result;
         }
         result.stage="interrupt mask";xhci_mask_interrupter(c);xhci_irq_disable(c);
         result.stage="controller halt";xhci_write(c,c->op,xhci_read(c,c->op)&~5u);
         if (!shutdown_wait_halted(c)) {
             result.native_error=xhci_read(c,c->op+4);result.state=SHUTDOWN_TIMEOUT;
-            pci_command(c->pci,(uint16_t)((pci_read(c->pci,4)|0x400u)&~4u));c->quarantined=true;result.dma_quarantined=true;return result;
+            pci_command(c->pci,(uint16_t)((pci_read(c->pci,4)|0x400u)&~4u));c->quarantined=true;xhci_dma_quarantine_all(c);result.dma_quarantined=true;return result;
         }
         result.stage="PCI bus master disable";
-        pci_command(c->pci,(uint16_t)((pci_read(c->pci,4)|0x400u)&~4u));c->running=false;
+        pci_command(c->pci,(uint16_t)((pci_read(c->pci,4)|0x400u)&~4u));
+        if (pci_read(c->pci,4)&4u) {
+            c->quarantined=true;xhci_dma_quarantine_all(c);result.state=SHUTDOWN_FAILED;result.dma_quarantined=true;return result;
+        }
+        c->containment_bus_master_disabled=true;c->running=false;
+        if (!xhci_dma_quiesced(c)) {
+            c->quarantined=true;xhci_dma_quarantine_all(c);result.state=SHUTDOWN_FAILED;result.dma_quarantined=true;return result;
+        }
         /* DMA remains resident through reset. This avoids freeing a ring if a
          * broken controller performed a late fetch despite HCHalted. */
     }

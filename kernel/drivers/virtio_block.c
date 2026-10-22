@@ -85,7 +85,7 @@ static enum block_result transfer_blocks(void *context,uint64_t lba,uint32_t cou
         uint32_t length=identity ? 20 : n*d->sector;
         if (identity) { memset(d->bounce.address,0,20); }
         if (writing && length) { memcpy(d->bounce.address,buffer,length); }
-        if (R8(d,0,20)!=15 || !vblk_build(d->ring.address,d->request.physical,d->bounce.physical,flushing ? 512 : length)) { fail(d,BLOCK_IO); break; }
+        if (R8(d,0,20)!=15 || !vblk_build(d->ring.address,d->request.device_address,d->bounce.device_address,flushing ? 512 : length)) { fail(d,BLOCK_IO); break; }
         uint64_t *header=d->request.address; header[0]=identity ? 8 : flushing ? 4 : writing ? 1 : 0;
         struct vblk_desc *desc=d->ring.address;
         if (writing) { desc[1].flags=1; }
@@ -152,6 +152,7 @@ static void cleanup(struct vblk *d)
     }
     quiet=reset(d) && quiet;
     pci_command(d->pci,(uint16_t)((pci_read(d->pci,4)|0x400u)&~4u));
+    if (pci_read(d->pci,4)&4u) { quiet=false; }
     irq_state f=arch_irq_save();
     if (d->block) {
         for (unsigned int i=BLOCK_LIMIT;i>0;--i) { struct block_device *p=block_at(i-1); if (p && p->parent==d->block) { quiet=block_unregister(p) && quiet; } }
@@ -159,7 +160,22 @@ static void cleanup(struct vblk *d)
     }
     arch_irq_restore(f);
     struct dma_region *regions[]={&d->ring,&d->request,&d->bounce};
-    for (unsigned int i=0;i<3;++i) { if (regions[i]->address) { if (quiet) { (void)dma_release(regions[i]); } else { dma_quarantine(regions[i]); } } }
+    bool dma_quiet=quiet;
+    if (dma_quiet) {
+        for (unsigned int i=0;i<3;++i) {
+            if (regions[i]->physical && regions[i]->ownership==DMA_OWNERSHIP_DEVICE &&
+                !dma_device_quiesced(regions[i])) { dma_quiet=false; }
+        }
+    }
+    if (dma_quiet) {
+        for (unsigned int i=0;i<3;++i) {
+            if (regions[i]->physical && !dma_release(regions[i])) { dma_quiet=false; }
+        }
+    }
+    if (!dma_quiet) {
+        quiet=false;
+        for (unsigned int i=0;i<3;++i) { dma_quarantine(regions[i]); }
+    }
     if (quiet) {
         /* Several VirtIO capabilities may share a BAR page. Drop borrowed
          * views before the mapping that owns those PTEs. */
@@ -261,8 +277,9 @@ static bool setup(struct vblk *d,unsigned int index)
     R16(d,0,26)=pci_interrupt_mode(d->irq)==PCI_IRQ_MSIX ? 0 : 0xffff;
     if (R16(d,0,26)!=(pci_interrupt_mode(d->irq)==PCI_IRQ_MSIX ? 0 : 0xffff)) { return false; }
     if (!dma_alloc_pages(&d->ring,1) || !dma_alloc_pages(&d->request,1) || !dma_alloc_pages(&d->bounce,VBLK_TRANSFER/4096)) { return false; }
-    if (!vblk_build(d->ring.address,d->request.physical,d->bounce.physical,512) || (d->ring.physical&4095) || d->ring.physical>UINT64_MAX-4096) { return false; }
-    address(d,32,d->ring.physical); address(d,40,d->ring.physical+1024); address(d,48,d->ring.physical+2048);
+    if (!vblk_build(d->ring.address,d->request.device_address,d->bounce.device_address,512) || (d->ring.device_address&4095) || d->ring.device_address>UINT64_MAX-4096) { return false; }
+    if (!dma_device_publish(&d->ring) || !dma_device_publish(&d->request) || !dma_device_publish(&d->bounce)) { return false; }
+    address(d,32,d->ring.device_address); address(d,40,d->ring.device_address+1024); address(d,48,d->ring.device_address+2048);
     __asm__ volatile("sfence":::"memory"); R16(d,0,28)=1;
     if (R16(d,0,28)!=1 || !pci_interrupt_enable(d->irq)) { return false; }
     pci_command(d->pci,(uint16_t)(pci_read(d->pci,4)|6u));

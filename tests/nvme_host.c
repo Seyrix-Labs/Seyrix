@@ -82,10 +82,13 @@ bool dma_alloc_pages(struct dma_region *r,unsigned int count)
 {
     if (allocated_pages+count>64) { return false; }
     void *p=arena+allocated_pages*4096; allocated_pages+=count;
-    *r=(struct dma_region){.physical=(uint64_t)p,.address=p,.pages=count}; memset(p,0,count*4096); return true;
+    *r=(struct dma_region){.physical=(uint64_t)p,.device_address=(uint64_t)p,.address=p,.pages=count,.ownership=DMA_OWNERSHIP_CPU}; memset(p,0,count*4096); return true;
 }
-bool dma_release(struct dma_region *r) { if (!r->physical || r->quarantined) { return false; } released_pages+=r->pages; *r=(struct dma_region){0}; return true; }
-void dma_quarantine(struct dma_region *r) { r->quarantined=true; quarantined_pages+=r->pages; }
+bool dma_device_publish(struct dma_region *r) { if (r->ownership!=DMA_OWNERSHIP_CPU) { return false; } r->ownership=DMA_OWNERSHIP_DEVICE; return true; }
+bool dma_device_complete(struct dma_region *r) { if (r->ownership!=DMA_OWNERSHIP_DEVICE) { return false; } r->ownership=DMA_OWNERSHIP_CPU; return true; }
+bool dma_device_quiesced(struct dma_region *r) { if (r->ownership!=DMA_OWNERSHIP_CPU && r->ownership!=DMA_OWNERSHIP_DEVICE) { return false; } r->ownership=DMA_OWNERSHIP_CPU; return true; }
+bool dma_release(struct dma_region *r) { if (!r->physical || r->ownership!=DMA_OWNERSHIP_CPU || r->quarantined) { return false; } released_pages+=r->pages; *r=(struct dma_region){0}; return true; }
+void dma_quarantine(struct dma_region *r) { if (r->physical && !r->quarantined) { quarantined_pages+=r->pages; } r->ownership=DMA_OWNERSHIP_QUARANTINED; r->quarantined=true; }
 bool pci_probe_bar_size(struct pci_device d,unsigned int i,struct pci_bar *bar) { (void)d; (void)i; if (!firmware_quiet) { return false; } *bar=(struct pci_bar){.base=0xf0000000,.size=sizeof(registers),.assigned=true,.size_known=true,.wide=true}; return true; }
 bool pci_interrupt_quiesce(struct pci_device d) { (void)d; firmware_quiet=true; return true; }
 uint32_t pci_read(struct pci_device d,uint8_t at) { (void)d; (void)at; return 0; }

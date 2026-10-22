@@ -141,11 +141,15 @@ bool dma_alloc_pages_below(struct dma_region *r,unsigned int count,uint64_t limi
 {
     if (fault==DMA_ALLOC && allocated>=2) { return false; }
     if (allocated+count>80 || 0x1000000ull+(allocated+count)*4096>limit) { return false; }
-    *r=(struct dma_region){.physical=0x1000000ull+allocated*4096,.address=arena+allocated*4096,.pages=count}; allocated+=count;
+    uint64_t physical=0x1000000ull+allocated*4096;
+    *r=(struct dma_region){.physical=physical,.device_address=physical,.address=arena+allocated*4096,.pages=count,.ownership=DMA_OWNERSHIP_CPU}; allocated+=count;
     memset(r->address,0,count*4096); return true;
 }
-bool dma_release(struct dma_region *r) { if (*reg(0x118)&0xc000) { unsafe_release=true; } released+=r->pages; *r=(struct dma_region){0}; return true; }
-void dma_quarantine(struct dma_region *r) { if (!r->quarantined) { quarantined+=r->pages; } r->quarantined=true; }
+bool dma_device_publish(struct dma_region *r) { if (r->ownership!=DMA_OWNERSHIP_CPU) { return false; } r->ownership=DMA_OWNERSHIP_DEVICE; return true; }
+bool dma_device_complete(struct dma_region *r) { if (r->ownership!=DMA_OWNERSHIP_DEVICE) { return false; } r->ownership=DMA_OWNERSHIP_CPU; return true; }
+bool dma_device_quiesced(struct dma_region *r) { if (r->ownership!=DMA_OWNERSHIP_CPU && r->ownership!=DMA_OWNERSHIP_DEVICE) { return false; } r->ownership=DMA_OWNERSHIP_CPU; return true; }
+bool dma_release(struct dma_region *r) { if (r->ownership!=DMA_OWNERSHIP_CPU || *reg(0x118)&0xc000) { unsafe_release=true; return false; } released+=r->pages; *r=(struct dma_region){0}; return true; }
+void dma_quarantine(struct dma_region *r) { if (r->physical && !r->quarantined) { quarantined+=r->pages; } r->ownership=DMA_OWNERSHIP_QUARANTINED; r->quarantined=true; }
 bool pci_probe_bar_size(struct pci_device d,unsigned int i,struct pci_bar *bar) { (void)d; if (!quiet || i!=5) { return false; } *bar=(struct pci_bar){.base=0xf0000000,.size=fault==BAD_BAR ? 0x100 : 0x1100,.assigned=true,.size_known=true}; return true; }
 bool pci_interrupt_quiesce(struct pci_device d) { (void)d; quiet=true; return true; }
 uint32_t pci_read(struct pci_device d,uint8_t at) { (void)d; (void)at; return 0; }

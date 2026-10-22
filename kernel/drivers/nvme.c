@@ -166,7 +166,7 @@ static struct command command(uint8_t opcode,uint32_t nsid,uint64_t prp)
 }
 static bool identify(struct controller *c,uint32_t nsid,uint32_t cns)
 {
-    memset(c->identify.address,0,4096); struct command cmd=command(6,nsid,c->identify.physical); cmd.word[10]=cns;
+    memset(c->identify.address,0,4096); struct command cmd=command(6,nsid,c->identify.device_address); cmd.word[10]=cns;
     return submit(c,&c->admin,cmd,0)==BLOCK_OK;
 }
 static void text_field(const char *label,const uint8_t *p,unsigned int count)
@@ -185,7 +185,7 @@ static enum block_result transfer_blocks(void *context,uint64_t lba,uint32_t cou
     c->busy=true; arch_irq_restore(flags);
     uint64_t prp1,prp2;
     enum block_result r=BLOCK_INVALID;
-    if (nvme_prp(c->bounce.physical,length,c->list.physical,c->list.address,512,&prp1,&prp2)) {
+    if (nvme_prp(c->bounce.device_address,length,c->list.device_address,c->list.address,512,&prp1,&prp2)) {
         if (writing) { memcpy(c->bounce.address,buffer,length); }
         struct command cmd=command(writing ? 1 : 2,n->id,prp1); cmd.word[8]=(uint32_t)prp2; cmd.word[9]=(uint32_t)(prp2>>32);
         cmd.word[10]=(uint32_t)lba; cmd.word[11]=(uint32_t)(lba>>32); cmd.word[12]=count-1;
@@ -245,10 +245,23 @@ static void cleanup(struct controller *c)
     }
     /* Disable bus mastering even on a failed reset, but don't infer DMA quiesce. */
     pci_command(c->pci,(uint16_t)((pci_read(c->pci,4)|0x400u)&~4u));
+    if (pci_read(c->pci,4)&4u) { quiet=false; }
     struct dma_region *regions[]={&c->admin.sq,&c->admin.cq,&c->io.sq,&c->io.cq,&c->identify,&c->list,&c->bounce};
-    for (unsigned int i=0;i<7;++i) {
-        if (!regions[i]->physical) { continue; }
-        if (quiet) { (void)dma_release(regions[i]); } else { dma_quarantine(regions[i]); }
+    bool dma_quiet=quiet;
+    if (dma_quiet) {
+        for (unsigned int i=0;i<7;++i) {
+            if (regions[i]->physical && regions[i]->ownership==DMA_OWNERSHIP_DEVICE &&
+                !dma_device_quiesced(regions[i])) { dma_quiet=false; }
+        }
+    }
+    if (dma_quiet) {
+        for (unsigned int i=0;i<7;++i) {
+            if (regions[i]->physical && !dma_release(regions[i])) { dma_quiet=false; }
+        }
+    }
+    if (!dma_quiet) {
+        quiet=false;
+        for (unsigned int i=0;i<7;++i) { dma_quarantine(regions[i]); }
     }
     if (quiet && c->mapping.active) { (void)pci_unmap_bar(&c->mapping); }
     c->enabled=false; c->failed=true;
@@ -287,13 +300,17 @@ static bool initialize(struct controller *c)
     checkpoint(c,"admin queue allocation","BEGIN");
     if (!allocate_queue(&c->admin,0,c->caps.depth) || !allocate_queue(&c->io,1,c->caps.depth) ||
         !dma_alloc_pages(&c->identify,1) || !dma_alloc_pages(&c->list,1) || !dma_alloc_pages(&c->bounce,NVME_TRANSFER/4096)) { return false; }
+    struct dma_region *dma_regions[]={&c->admin.sq,&c->admin.cq,&c->io.sq,&c->io.cq,&c->identify,&c->list,&c->bounce};
+    for (unsigned int i=0;i<7;++i) {
+        if (!dma_device_publish(dma_regions[i])) { return false; }
+    }
     checkpoint(c,"admin queue allocation","OK");
     checkpoint(c,"IRQ allocation","BEGIN");
     struct pci_mmio_range excluded={c->bar.base,length};
     if (!pci_request_interrupt_ex(c->pci,interrupt,c,SEYRIX_NVME_IRQ,&excluded,1,&c->irq)) { return false; }
     checkpoint(c,"IRQ allocation","OK");
     checkpoint(c,"admin queue programming","BEGIN");
-    wr(c,0x24,(c->caps.depth-1)|((c->caps.depth-1)<<16)); wr64(c,0x28,c->admin.sq.physical); wr64(c,0x30,c->admin.cq.physical);
+    wr(c,0x24,(c->caps.depth-1)|((c->caps.depth-1)<<16)); wr64(c,0x28,c->admin.sq.device_address); wr64(c,0x30,c->admin.cq.device_address);
     pci_command(c->pci,(uint16_t)(pci_read(c->pci,4)|6));
     checkpoint(c,"admin queue programming","OK");
     checkpoint(c,"IRQ enable","BEGIN");
@@ -319,9 +336,9 @@ static bool initialize(struct controller *c)
     checkpoint(c,"I/O queue setup","BEGIN");
     struct command cmd=command(9,0,0); cmd.word[10]=7; uint32_t result;
     if (submit(c,&c->admin,cmd,&result)!=BLOCK_OK) { return false; }
-    cmd=command(5,0,c->io.cq.physical); cmd.word[10]=1|((c->caps.depth-1)<<16); cmd.word[11]=3; /* PC + IEN, IV=0 */
+    cmd=command(5,0,c->io.cq.device_address); cmd.word[10]=1|((c->caps.depth-1)<<16); cmd.word[11]=3; /* PC + IEN, IV=0 */
     if (submit(c,&c->admin,cmd,0)!=BLOCK_OK) { return false; } c->io_cq=true;
-    cmd=command(1,0,c->io.sq.physical); cmd.word[10]=1|((c->caps.depth-1)<<16); cmd.word[11]=1|(1u<<16);
+    cmd=command(1,0,c->io.sq.device_address); cmd.word[10]=1|((c->caps.depth-1)<<16); cmd.word[11]=1|(1u<<16);
     if (submit(c,&c->admin,cmd,0)!=BLOCK_OK) { return false; } c->io_sq=true;
     checkpoint(c,"I/O queue setup","OK");
     checkpoint(c,"namespace discovery","BEGIN");
@@ -444,6 +461,17 @@ struct shutdown_result nvme_shutdown(void)
         result.stage="CC.EN/CSTS.RDY";wr(c,0x14,rd(c,0x14)&~1u);
         if (!shutdown_poll(c,1,0)) { result.state=SHUTDOWN_TIMEOUT;result.native_error=rd(c,0x1c);shutdown_quarantine(c);result.dma_quarantined=true;return result; }
         pci_command(c->pci,(uint16_t)((pci_read(c->pci,4)|0x400u)&~4u));
+        if (pci_read(c->pci,4)&4u) {
+            result.stage="PCI bus-master disable"; result.state=SHUTDOWN_FAILED;
+            shutdown_quarantine(c); result.dma_quarantined=true; return result;
+        }
+        struct dma_region *regions[]={&c->admin.sq,&c->admin.cq,&c->io.sq,&c->io.cq,&c->identify,&c->list,&c->bounce};
+        for (unsigned int j=0;j<7;++j) {
+            if (regions[j]->physical && !dma_device_quiesced(regions[j])) {
+                result.stage="DMA quiesce accounting"; result.state=SHUTDOWN_FAILED;
+                shutdown_quarantine(c); result.dma_quarantined=true; return result;
+            }
+        }
         c->enabled=false;
     }
     return result;

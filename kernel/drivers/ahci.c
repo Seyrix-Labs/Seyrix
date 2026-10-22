@@ -193,7 +193,7 @@ static enum block_result submit(struct sata_port *p,uint8_t opcode,uint64_t lba,
     /* IDENTIFY follows COMRESET's diagnostic FIS, whose DF/error fields do not
      * describe a submitted command. Reads require a clean previous status. */
     if (prd(p,0x20)&(opcode==0xec ? 0x88u : 0xa9u)) { log_hex("AHCI task-file before submission: ",prd(p,0x20)); port_fail(p,BLOCK_IO,"task-file not ready before submission"); arch_irq_restore(f); return BLOCK_IO; }
-    if (!ahci_build(p->list.address,p->table.address,p->table.physical,p->bounce.physical,bytes,p->hba->caps.address64,opcode,lba,count)) {
+    if (!ahci_build(p->list.address,p->table.address,p->table.device_address,p->bounce.device_address,bytes,p->hba->caps.address64,opcode,lba,count)) {
         if (opcode==0xec) { p->diagnostic.reason="IDENTIFY not submitted: command table/PRDT validation failed"; }
         arch_irq_restore(f); return BLOCK_INVALID;
     }
@@ -274,12 +274,25 @@ static void cleanup(struct hba *h)
     if (h->irq && (!pci_interrupt_disable(h->irq) || !pci_release_interrupt(h->irq))) { quiet=false; }
     else { h->irq=0; }
     pci_command(h->pci,(uint16_t)((pci_read(h->pci,4)|0x400u)&~4u));
+    if (pci_read(h->pci,4)&4u) { quiet=false; }
     for (unsigned int i=0;i<32;++i) {
         struct sata_port *p=&h->port[i]; unpublish(p);
         struct dma_region *regions[]={&p->list,&p->fis,&p->table,&p->bounce};
-        for (unsigned int j=0;j<4;++j) {
-            if (!regions[j]->physical) { continue; }
-            if (quiet) { (void)dma_release(regions[j]); } else { dma_quarantine(regions[j]); }
+        bool dma_quiet=quiet;
+        if (dma_quiet) {
+            for (unsigned int j=0;j<4;++j) {
+                if (regions[j]->physical && regions[j]->ownership==DMA_OWNERSHIP_DEVICE &&
+                    !dma_device_quiesced(regions[j])) { dma_quiet=false; }
+            }
+        }
+        if (dma_quiet) {
+            for (unsigned int j=0;j<4;++j) {
+                if (regions[j]->physical && !dma_release(regions[j])) { dma_quiet=false; }
+            }
+        }
+        if (!dma_quiet) {
+            quiet=false;
+            for (unsigned int j=0;j<4;++j) { dma_quarantine(regions[j]); }
         }
     }
     if (quiet && h->mapping.active) { (void)pci_unmap_bar(&h->mapping); }
@@ -313,8 +326,10 @@ static bool setup_port(struct sata_port *p)
     if (!allocate(p,&p->fis,1)) { return reject(p,"received-FIS DMA allocation failed"); }
     if (!allocate(p,&p->table,1)) { return reject(p,"command-table DMA allocation failed"); }
     p->owned=true;
-    pwr(p,0,p->list.physical); pwr(p,4,(uint32_t)(p->list.physical>>32));
-    pwr(p,8,p->fis.physical); pwr(p,12,(uint32_t)(p->fis.physical>>32));
+    if (!dma_device_publish(&p->list) || !dma_device_publish(&p->fis) ||
+        !dma_device_publish(&p->table)) { return reject(p,"DMA ownership publication failed"); }
+    pwr(p,0,p->list.device_address); pwr(p,4,(uint32_t)(p->list.device_address>>32));
+    pwr(p,8,p->fis.device_address); pwr(p,12,(uint32_t)(p->fis.device_address>>32));
     pwr(p,0x30,UINT32_MAX); pwr(p,0x10,UINT32_MAX);
     /* Disable ALPM; request active link, spin-up and power-on. FRE before ST. */
     pwr(p,0x18,(prd(p,0x18)&~((15u<<28)|(1u<<26)|(1u<<27)))|(1u<<28)|0x16);
@@ -334,6 +349,7 @@ static bool setup_port(struct sata_port *p)
     if (!wait_reg(h,offset(p,0x20),0x88,0,500)) { return reject(p,"task file BSY/DRQ did not clear after COMRESET"); }
     if (!ahci_sata_present(prd(p,0x28),prd(p,0x24))) { log_text("AHCI skipped unsupported SATA signature.\n"); return reject(p,"unsupported device signature (requires ATA SATA)"); }
     if (!allocate(p,&p->bounce,AHCI_TRANSFER/4096)) { return reject(p,"bounce-buffer DMA allocation failed"); }
+    if (!dma_device_publish(&p->bounce)) { return reject(p,"bounce-buffer DMA ownership publication failed"); }
     pwr(p,0x30,UINT32_MAX); pwr(p,0x10,UINT32_MAX); wr(h,8,1u<<p->number);
     pwr(p,0x14,PORT_IRQS); pwr(p,0x18,prd(p,0x18)|1u); p->running=true;
     p->diagnostic.identifying=true;

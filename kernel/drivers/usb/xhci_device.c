@@ -323,7 +323,7 @@ static bool control_transfer(struct xhci_device *d, uint8_t type, uint8_t reques
     c->request.setup = xhci_ring_push(&d->control,setup,8,(2u << 10) | (1u << 6) | (transfer << 16));
     if (length) {
         for (unsigned int i = 0; i < length; ++i) { d->buffer[i] = 0; }
-        c->request.data = xhci_ring_push(&d->control,d->buffer_phys,length,
+        c->request.data = xhci_ring_push(&d->control,d->buffer_device_address,length,
             (3u << 10) | (1u << 2) | (in ? 1u << 16 : 0));
     }
     c->request.expected = xhci_ring_push(&d->control,0,0,(4u << 10) | (1u << 5) |
@@ -386,18 +386,22 @@ static void log_vpd(const char *label,const uint8_t *p,size_t n)
 static bool allocate_device(struct xhci_controller *c, struct xhci_device *d)
 {
     for (unsigned int i = 0; i < 6; ++i) {
-        if (!d->dma[i]) { d->dma[i] = xhci_dma_page(c); }
-        if (!d->dma[i]) { return false; }
-        uint8_t *memory = xhci_dma_pointer(d->dma[i]);
+        if (!d->dma_device_address[i]) { d->dma_device_address[i] = xhci_dma_page(c); }
+        if (!d->dma_device_address[i]) { return false; }
+        uint8_t *memory = xhci_dma_cpu_pointer(c, d->dma_device_address[i]);
+        if (!memory) { return false; }
         for (unsigned int j = 0; j < 4096; ++j) { memory[j] = 0; }
     }
-    d->input_phys = d->dma[0]; d->output_phys = d->dma[1];
-    d->buffer_phys = d->dma[2]; d->report_phys = d->dma[3];
-    uint64_t control = d->dma[4], interrupt = d->dma[5];
-    d->input = xhci_dma_pointer(d->input_phys); d->output = xhci_dma_pointer(d->output_phys);
-    d->buffer = xhci_dma_pointer(d->buffer_phys); d->report = xhci_dma_pointer(d->report_phys);
-    xhci_ring_init(&d->control,xhci_dma_pointer(control),control);
-    xhci_ring_init(&d->interrupt,xhci_dma_pointer(interrupt),interrupt); return true;
+    d->input_device_address = d->dma_device_address[0]; d->output_device_address = d->dma_device_address[1];
+    d->buffer_device_address = d->dma_device_address[2]; d->report_device_address = d->dma_device_address[3];
+    uint64_t control = d->dma_device_address[4], interrupt = d->dma_device_address[5];
+    d->input = xhci_dma_cpu_pointer(c, d->input_device_address); d->output = xhci_dma_cpu_pointer(c, d->output_device_address);
+    d->buffer = xhci_dma_cpu_pointer(c, d->buffer_device_address); d->report = xhci_dma_cpu_pointer(c, d->report_device_address);
+    if (!d->input || !d->output || !d->buffer || !d->report) { return false; }
+    void *control_memory=xhci_dma_cpu_pointer(c, control), *interrupt_memory=xhci_dma_cpu_pointer(c, interrupt);
+    if (!control_memory || !interrupt_memory) { return false; }
+    xhci_ring_init(&d->control,control_memory,control);
+    xhci_ring_init(&d->interrupt,interrupt_memory,interrupt); return true;
 }
 static struct xhci_device *pointer_device;
 static void count_report(uint32_t *value) { if (*value != UINT32_MAX) { ++*value; } }
@@ -494,7 +498,7 @@ static void submit_report(struct xhci_device *d)
      * matching Transfer Event; ISR copies/translates before submitting again. */
     unsigned int length = d->hub ? (d->hub_descriptor.ports+8u)/8u : d->mouse ? d->interface.packet : 8u;
     d->report_length=length; count_report(&d->report_arms);
-    d->report_trb = xhci_ring_push(&d->interrupt,d->report_phys,length,(1u << 10) | (1u << 5) | (1u << 2));
+    d->report_trb = xhci_ring_push(&d->interrupt,d->report_device_address,length,(1u << 10) | (1u << 5) | (1u << 2));
     xhci_doorbell(d->controller,d->slot,d->dci);
 }
 static bool hub_status(struct xhci_device *d, unsigned int port, uint16_t *status, uint16_t *change)
@@ -544,8 +548,8 @@ static bool configure_hub(struct xhci_device *d, unsigned int configuration, uns
     if (d->speed == 3) { slot[2] |= (unsigned int)d->hub_descriptor.tt_think << 16; }
     unsigned int interval = d->speed == 3 ? d->interface.interval-1u : 3u;
     if (d->speed != 3) { for (unsigned int frames = d->interface.interval; frames > 1; frames >>= 1) { ++interval; } }
-    endpoint_context(input_context(d,d->dci+1),7,d->interface.packet,interval,d->interrupt.physical);
-    if (!xhci_command(c,d->input_phys,(12u << 10) | (d->slot << 24),0)) {
+    endpoint_context(input_context(d,d->dci+1),7,d->interface.packet,interval,d->interrupt.device_address);
+    if (!xhci_command(c,d->input_device_address,(12u << 10) | (d->slot << 24),0)) {
         return usb_enumeration_reject(d,"HUB_ENDPOINT_CONFIGURATION","XHCI_CONFIGURE_ENDPOINT_COMMAND_FAILED");
     }
     for (unsigned int p = 1; p <= d->hub_descriptor.ports; ++p) {
@@ -633,7 +637,7 @@ static enum usb_bulk_result storage_bulk(void *context,bool in,void *data,size_t
         ,.fault_point=d->bot.fault_point
 #endif
     };
-    c->request.expected=xhci_ring_push(ring,d->buffer_phys,(uint32_t)length,(1u<<10)|(1u<<5)|(1u<<2));
+    c->request.expected=xhci_ring_push(ring,d->buffer_device_address,(uint32_t)length,(1u<<10)|(1u<<5)|(1u<<2));
     xhci_doorbell(c,d->slot,dci); arch_irq_restore(flags);
     bool ok=xhci_request_wait(c);
     if (!c->request.done) { d->bot.online=false; return USB_BULK_TIMEOUT; }
@@ -660,7 +664,7 @@ static bool storage_clear(void *context,bool in)
     else if (state==1 && !xhci_command(c,0,(15u<<10)|(dci<<16)|(d->slot<<24),0)) { return false; }
     if (state!=1 && state!=2 && state!=3) { return false; }
     /* Set TR Dequeue discards the completed/stalled TD; preserve ring cycle. */
-    return xhci_command(c,ring->physical+(uint64_t)ring->next*16u+(ring->cycle ? 1u : 0u),
+    return xhci_command(c,ring->device_address+(uint64_t)ring->next*16u+(ring->cycle ? 1u : 0u),
                         (16u<<10)|(dci<<16)|(d->slot<<24),0);
 }
 static bool storage_reset(void *context)
@@ -793,13 +797,13 @@ static bool configure_storage(struct xhci_device *d)
     }
     unsigned int in=(s->in&15u)*2u+1u,out=(s->out&15u)*2u,top=in>out ? in : out;
     /* Reuse the HID report page for the OUT ring: storage has no report TD. */
-    xhci_ring_init(&d->bulk_out,d->report,d->report_phys);
+    xhci_ring_init(&d->bulk_out,d->report,d->report_device_address);
     clear_input(d); d->input[1]=1u|(1u<<in)|(1u<<out);
     uint32_t *slot=input_context(d,1); copy_slot(d,slot); slot[0]=(slot[0]&~(31u<<27))|(top<<27);
-    endpoint_context(input_context(d,in+1),6,s->in_packet,0,d->interrupt.physical);
-    endpoint_context(input_context(d,out+1),2,s->out_packet,0,d->bulk_out.physical);
+    endpoint_context(input_context(d,in+1),6,s->in_packet,0,d->interrupt.device_address);
+    endpoint_context(input_context(d,out+1),2,s->out_packet,0,d->bulk_out.device_address);
     if (d->speed==4) { input_context(d,in+1)[1]|=(uint32_t)s->in_burst<<8; input_context(d,out+1)[1]|=(uint32_t)s->out_burst<<8; }
-    if (!xhci_command(c,d->input_phys,(12u<<10)|(d->slot<<24),0)) {
+    if (!xhci_command(c,d->input_device_address,(12u<<10)|(d->slot<<24),0)) {
         return usb_enumeration_reject(d,"BOT_ENDPOINT_CONFIGURATION","XHCI_CONFIGURE_ENDPOINT_COMMAND_FAILED");
     }
     d->storage=true; d->active=true;
@@ -1247,14 +1251,14 @@ static bool enumerate_device(struct xhci_device *d)
         return usb_enumeration_reject(d,"ENABLE_SLOT","XHCI_ENABLE_SLOT_COMMAND_FAILED");
     }
     if (!d->slot || d->slot > c->slots) { return usb_enumeration_reject(d,"ENABLE_SLOT","XHCI_RETURNED_INVALID_SLOT_ID"); }
-    c->dcbaa[d->slot] = d->output_phys;
+    c->dcbaa[d->slot] = d->output_device_address;
     d->input[1] = 3; /* Input Control: add Slot + EP0. */
     uint32_t *slot = input_context(d,1), *ep0 = input_context(d,2);
     slot[0] = d->route | (d->speed_id << 20) | (1u << 27); slot[1] = d->port << 16;
     slot[2] = d->tt_slot | (d->tt_port << 8);
     unsigned int packet = d->speed == 4 ? 512u : d->speed == 3 ? 64u : 8u;
-    endpoint_context(ep0,4,packet,0,d->control.physical);
-    if (!xhci_command(c,d->input_phys,(11u << 10) | (d->slot << 24),0)) {
+    endpoint_context(ep0,4,packet,0,d->control.device_address);
+    if (!xhci_command(c,d->input_device_address,(11u << 10) | (d->slot << 24),0)) {
         return usb_enumeration_reject(d,"ADDRESS_DEVICE","XHCI_ADDRESS_DEVICE_COMMAND_FAILED");
     }
     xhci_debug("USB PHASE: device addressed.\n");
@@ -1281,7 +1285,7 @@ static bool enumerate_device(struct xhci_device *d)
         for (unsigned int i = 0; i < 5; ++i) { ep0[i] = old[i]; }
         ep0[0] &= ~7u; /* EP State is output-only; opaque words stay zero. */
         ep0[1] = (ep0[1] & 65535u) | (advertised << 16);
-        if (!xhci_command(c,d->input_phys,(13u << 10) | (d->slot << 24),0)) {
+        if (!xhci_command(c,d->input_device_address,(13u << 10) | (d->slot << 24),0)) {
             return usb_enumeration_reject(d,"EVALUATE_CONTEXT","XHCI_EVALUATE_CONTEXT_COMMAND_FAILED");
         }
     }
@@ -1412,8 +1416,8 @@ static bool enumerate_device(struct xhci_device *d)
     slot = input_context(d,1);
     copy_slot(d,slot);
     slot[0] = (slot[0] & ~(31u << 27)) | (d->dci << 27);
-    endpoint_context(input_context(d,d->dci+1),7,d->interface.packet,interval,d->interrupt.physical);
-    if (!xhci_command(c,d->input_phys,(12u << 10) | (d->slot << 24),0)) {
+    endpoint_context(input_context(d,d->dci+1),7,d->interface.packet,interval,d->interrupt.device_address);
+    if (!xhci_command(c,d->input_device_address,(12u << 10) | (d->slot << 24),0)) {
         return usb_enumeration_reject(d,"HID_ENDPOINT_CONFIGURATION","XHCI_CONFIGURE_ENDPOINT_COMMAND_FAILED");
     }
     xhci_debug("USB PHASE: endpoint configured.\n");
@@ -1422,10 +1426,10 @@ static bool enumerate_device(struct xhci_device *d)
 }
 static void reset_device(struct xhci_device *d)
 {
-    uint64_t dma[6];
-    for (unsigned int i = 0; i < 6; ++i) { dma[i] = d->dma[i]; }
+    uint64_t dma_device_address[6];
+    for (unsigned int i = 0; i < 6; ++i) { dma_device_address[i] = d->dma_device_address[i]; }
     *d = (struct xhci_device){0};
-    for (unsigned int i = 0; i < 6; ++i) { d->dma[i] = dma[i]; }
+    for (unsigned int i = 0; i < 6; ++i) { d->dma_device_address[i] = dma_device_address[i]; }
 }
 static void discard_character(char c,void *context) { (void)c; (void)context; }
 void xhci_input_disconnect(struct xhci_device *d)
@@ -1528,10 +1532,10 @@ static void attach(struct xhci_controller *c, struct xhci_device *parent, unsign
     struct xhci_device *d = 0;
     for (unsigned int i = 0; i < XHCI_DEVICES; ++i) { if (!c->devices[i].occupied) { d = &c->devices[i]; break; } }
     if (!d) { xhci_warn("USB: device pool full.\n"); return; }
-    uint64_t dma[6]; for (unsigned int i = 0; i < 6; ++i) { dma[i] = d->dma[i]; }
+    uint64_t dma_device_address[6]; for (unsigned int i = 0; i < 6; ++i) { dma_device_address[i] = d->dma_device_address[i]; }
     *d = (struct xhci_device){.controller=c,.occupied=true,.parent=parent,.parent_port=parent ? port : 0,
         .port=parent ? parent->port : port,.depth=parent ? parent->depth+1u : 0,.speed=speed,.speed_id=speed_id};
-    for (unsigned int i = 0; i < 6; ++i) { d->dma[i] = dma[i]; }
+    for (unsigned int i = 0; i < 6; ++i) { d->dma_device_address[i] = dma_device_address[i]; }
     if (parent) {
         if (!usb_route_child(parent->route,parent->depth,port,&d->route)) { reset_device(d); return; }
         if (speed == 1 || speed == 2) {
@@ -1690,7 +1694,7 @@ bool xhci_retire_event(struct xhci_controller *c, const struct xhci_trb *e)
         struct xhci_device *d = &c->devices[i];
         if (!d->occupied || !d->retiring || d->slot != slot || endpoint != d->dci) { continue; }
         uint64_t pointer = e->parameter & ~UINT64_C(15);
-        return pointer >= d->interrupt.physical && pointer < d->interrupt.physical+4096u;
+        return pointer >= d->interrupt.device_address && pointer < d->interrupt.device_address+4096u;
     }
     return false;
 }

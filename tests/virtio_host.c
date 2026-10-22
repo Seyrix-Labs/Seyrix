@@ -62,11 +62,15 @@ void thread_block_locked(void)
 bool dma_alloc_pages(struct dma_region *r,unsigned int n)
 {
     if ((fault>=11 && fault<=13 && allocated>=fault-11) || allocated+n>64) { return false; }
-    *r=(struct dma_region){.physical=0x1000000+allocated*4096,.address=arena+allocated*4096,.pages=n};
+    uint64_t physical=0x1000000+allocated*4096;
+    *r=(struct dma_region){.physical=physical,.device_address=physical,.address=arena+allocated*4096,.pages=n,.ownership=DMA_OWNERSHIP_CPU};
     allocated+=n; memset(r->address,0,n*4096); return true;
 }
-bool dma_release(struct dma_region *r) { if (owned) { unsafe=true; } released+=r->pages; *r=(struct dma_region){0}; return true; }
-void dma_quarantine(struct dma_region *r) { if (!r->quarantined) { quarantined+=r->pages; } r->quarantined=true; }
+bool dma_device_publish(struct dma_region *r) { if (r->ownership!=DMA_OWNERSHIP_CPU) { return false; } r->ownership=DMA_OWNERSHIP_DEVICE; return true; }
+bool dma_device_complete(struct dma_region *r) { if (r->ownership!=DMA_OWNERSHIP_DEVICE) { return false; } r->ownership=DMA_OWNERSHIP_CPU; return true; }
+bool dma_device_quiesced(struct dma_region *r) { if (r->ownership!=DMA_OWNERSHIP_CPU && r->ownership!=DMA_OWNERSHIP_DEVICE) { return false; } r->ownership=DMA_OWNERSHIP_CPU; return true; }
+bool dma_release(struct dma_region *r) { if (owned || r->ownership!=DMA_OWNERSHIP_CPU || r->quarantined) { unsafe=true; return false; } released+=r->pages; *r=(struct dma_region){0}; return true; }
+void dma_quarantine(struct dma_region *r) { if (r->physical && !r->quarantined) { quarantined+=r->pages; } r->ownership=DMA_OWNERSHIP_QUARANTINED; r->quarantined=true; }
 bool pci_interrupt_quiesce(struct pci_device d) { (void)d; return true; }
 uint32_t pci_read(struct pci_device d,uint8_t at) { (void)d; (void)at; return 0; }
 void pci_command(struct pci_device d,uint16_t v) { (void)d; (void)v; }
