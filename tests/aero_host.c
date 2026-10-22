@@ -505,7 +505,8 @@ int aero_host_resize_frame_transaction_run(void)
     CHECK(window->resize_pending && window->resize_ack_received && window->pixel_width==96 &&
           window->pixel_height==64 && window->pixels[0]==0x00112233u);
 
-    uint32_t staged[128u*80u];
+    /* The Windows host DLL disables stack probes; keep this 40 KiB fixture off the stack. */
+    static uint32_t staged[128u*80u];
     for(uint32_t i=0;i<128u*80u;++i) { staged[i]=0x00010000u|(i&0xffffu); }
     struct ipc_message update;
     uint32_t end=128u*80u;
