@@ -1,4 +1,4 @@
-param([switch]$Patriot4KActivation, [switch]$Patriot4KActivationVerifier, [switch]$Patriot4KActivationFixture, [switch]$Patriot4KActivationVerifierFixture, [switch]$Patriot4KCandidate, [switch]$Patriot4KVerifier, [switch]$GraphicsTest, [switch]$NoFramebuffer, [switch]$PhysicalAcceptance, [switch]$PhysicalPartitionPreflight, [switch]$PhysicalBootTrace, [ValidateRange(0,8)][int]$ConsoleVisibility=0, [ValidateRange(0,24)][int]$StartupCheckpoint=0, [ValidateRange(0,20)][int]$DescriptorCheckpoint=0, [switch]$EarlyFramebufferDiagnostic, [ValidateRange(0,11)][int]$BootCheckpoint=11, [switch]$NvmeDiagnostic, [switch]$DisableNvme, [switch]$PanicTest, [switch]$Regression, [switch]$UsbPoll, [switch]$Phase6B1, [switch]$Phase6B2, [switch]$Phase7A, [switch]$PciLegacy, [switch]$PciIrqDeliveryTest,
+param([switch]$Patriot4KActivation, [switch]$Patriot4KActivationVerifier, [switch]$Patriot4KActivationFixture, [switch]$Patriot4KActivationVerifierFixture, [switch]$Patriot4KCandidate, [switch]$Patriot4KVerifier, [switch]$GraphicsTest, [switch]$DisplayTest, [switch]$NoFramebuffer, [switch]$PhysicalAcceptance, [switch]$PhysicalPartitionPreflight, [switch]$PhysicalBootTrace, [ValidateRange(0,8)][int]$ConsoleVisibility=0, [ValidateRange(0,24)][int]$StartupCheckpoint=0, [ValidateRange(0,20)][int]$DescriptorCheckpoint=0, [switch]$EarlyFramebufferDiagnostic, [ValidateRange(0,11)][int]$BootCheckpoint=11, [switch]$NvmeDiagnostic, [switch]$DisableNvme, [switch]$PanicTest, [switch]$Regression, [switch]$UsbPoll, [switch]$Phase6B1, [switch]$Phase6B2, [switch]$Phase7A, [switch]$PciLegacy, [switch]$PciIrqDeliveryTest,
     [ValidateSet('None','Bar','Reset','Cnr','Capability','CommandError','CompletionTimeout')]
     [string]$UsbFault='None',
     [ValidateSet('Default','MSI','INTx')][string]$NvmeIrq='Default',
@@ -66,6 +66,7 @@ if ($Patriot4KCandidate -or $Patriot4KVerifier) {
     }
 }
 if ($GraphicsTest -and ($Regression -or $PhysicalAcceptance -or $PhysicalAuthorizationDiagnostic -or $PhysicalStorageWriteTest -or $PhysicalStorageIdentity -or $PhysicalPartitionPreflight -or $Phase8A -or $Phase8B -or $Phase8C -or $NoFramebuffer -or $Test -ne 'Normal')) { throw 'GraphicsTest requires an isolated framebuffer QEMU fixture.' }
+if ($DisplayTest -and ($GraphicsTest -or $PhysicalAcceptance -or $PhysicalStorageIdentity -or $PhysicalStorageWriteTest -or $PhysicalAuthorizationDiagnostic -or $PhysicalPartitionPreflight -or $PhysicalBootTrace -or $PanicTest -or $Regression -or $Phase6B1 -or $Phase6B2 -or $Phase7A -or $Phase7C1 -or $Phase7C3 -or $Phase8A -or $Phase8B -or $Phase8C -or $UsbStorageWriteExperimental -or $UsbStorageRebootVerifier -or $UsbStoragePhysicalPreflight -or $Test -ne 'Normal')) { throw 'DisplayTest is an isolated mock-only kernel profile.' }
 if ($Phase8CInterruptionStage -and !$Phase8C) { throw 'Interruption fixture requires Phase8C.' }
 if (($Phase8C -and ($Phase8A -or $Phase8B)) -or ($Phase8B -and $Phase8A)) { throw 'Select one SXFS format version.' }
 if ($Phase8B -or $Phase8C) { $Phase8A=[switch]::new($true) }
@@ -292,7 +293,8 @@ if ($Phase8C) { $sources += @('kernel/fs/snapshotfs_v3.c','kernel/fs/sxfs_kernel
 elseif ($Phase8B) { $sources += @('kernel/fs/snapshotfs_v2.c','kernel/fs/sxfs_kernel.c') }
 elseif ($Phase8A) { $sources += @('kernel/fs/snapshotfs.c','kernel/fs/sxfs_kernel.c') }
 $testMode = @('Normal', 'Divide', 'InvalidOpcode', 'PageFault', 'Guard', 'MissingResponse', 'MalformedResponse', 'Memory', 'StackOverflow', 'WriteProtect', 'NoExecute', 'Timer', 'Unrouted').IndexOf($Test)
-$sources += @('kernel/drivers/graphics.c','kernel/drivers/framebuffer.c','kernel/drivers/console.c','kernel/drivers/console_benchmark.c','kernel/drivers/tty.c','kernel/drivers/keyboard.c','kernel/drivers/ps2_keyboard.c','kernel/syscall/tty_syscalls.c','kernel/syscall/process_syscalls.c')
+$sources += @('kernel/drivers/display.c','kernel/drivers/graphics.c','kernel/drivers/framebuffer.c','kernel/drivers/console.c','kernel/drivers/console_benchmark.c','kernel/drivers/tty.c','kernel/drivers/keyboard.c','kernel/drivers/ps2_keyboard.c','kernel/syscall/tty_syscalls.c','kernel/syscall/process_syscalls.c')
+if ($DisplayTest) { $sources += @('kernel/drivers/display_mock.c','kernel/drivers/display_test.c') }
 $sources += @('kernel/arch/x86_64/lapic.c','kernel/arch/x86_64/pci.c','kernel/drivers/pci.c','kernel/drivers/pci_irq.c','kernel/drivers/pci_mapping.c','kernel/drivers/phase6b2_test.c','kernel/drivers/usb/usb.c','kernel/drivers/usb/xhci_irq.c','kernel/drivers/usb/xhci.c','kernel/drivers/usb/xhci_ring.c','kernel/drivers/usb/xhci_device.c','kernel/drivers/usb/hid_keyboard.c')
 $sources += @('kernel/firmware/acpi.c','kernel/firmware/acpi_boot.c','kernel/firmware/acpi_routing.c','kernel/firmware/power.c','kernel/firmware/power_sync.c','kernel/drivers/pci_routing.c')
 $sources += @('kernel/arch/x86_64/ioapic.c','kernel/arch/x86_64/physical.c','kernel/interrupts/ioapic_model.c','kernel/interrupts/phase6b1_test.c')
@@ -356,6 +358,7 @@ $flags = @('--target=x86_64-unknown-none-elf', '-ffreestanding', '-fno-stack-pro
 $logLevelValue = @{Error=0;Warn=1;Info=2;Debug=3;Trace=4}[$LogLevel]
 $flags += "-DSEYRIX_LOG_LEVEL=$logLevelValue"
 if ($GraphicsTest) { $flags += '-DSEYRIX_GRAPHICS_TEST' }
+if ($DisplayTest) { $flags += '-DSEYRIX_DISPLAY_TEST=1' }
 if ($UsbStorageRebootVerifier -or $UsbStoragePhysicalPreflight) { $flags += @('-ffunction-sections','-fdata-sections') }
 foreach ($source in $sources) {
     $object = Join-Path $temporaryBuild (($source -replace '[/\\.]', '_') + '.o')

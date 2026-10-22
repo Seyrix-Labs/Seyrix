@@ -35,4 +35,6 @@ int64_t unmount(void) { return call(SEYRIX_SYS_MOUNT,0,0,0); }
 int64_t storage_readtest(void) { return call(SEYRIX_SYS_STORAGE_INFO,1,0,0); }
 
 int64_t storage_ahci(void) { return call(SEYRIX_SYS_STORAGE_INFO,2,0,0); }
+int64_t seyrix_display(uint64_t operation,uint64_t handle,void *request)
+{ return call(SEYRIX_SYS_DISPLAY,operation,handle,(uint64_t)(uintptr_t)request); }
 int64_t power(unsigned int operation) { return call(SEYRIX_SYS_POWER,operation,0,0); }

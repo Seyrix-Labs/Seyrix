@@ -20,7 +20,7 @@ struct user_region { uint64_t address, length; bool writable, reclaimable; };
 enum process_capability {
     PROCESS_CAP_POWER = 1u, PROCESS_CAP_MOUNT = 2u,
     PROCESS_CAP_FS_ADMIN = 4u, PROCESS_CAP_DIAGNOSTICS = 8u,
-    PROCESS_CAP_GRAPHICS = 16u
+    PROCESS_CAP_GRAPHICS = 16u, PROCESS_CAP_DISPLAY = 32u
 };
 #define PROCESS_CAP_ALL 31u
 struct process {

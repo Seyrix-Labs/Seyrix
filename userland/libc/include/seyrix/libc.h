@@ -3,6 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <seyrix/abi.h>
+#include <seyrix/display_abi.h>
 #ifdef __cplusplus
 extern "C" {
 [[noreturn]] void exit(int status);
@@ -33,6 +34,7 @@ int64_t mount(const char *,const char *);
 int64_t unmount(void);
 int64_t storage_readtest(void);
 int64_t storage_ahci(void);
+int64_t seyrix_display(uint64_t operation, uint64_t handle, void *request);
 int64_t power(unsigned int operation);
 size_t strlen(const char *s);
 int strcmp(const char *a, const char *b);

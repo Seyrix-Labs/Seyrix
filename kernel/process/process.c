@@ -2,6 +2,7 @@
 #include <seyrix/time.h>
 #include <seyrix/process.h>
 #include <seyrix/graphics.h>
+#include <seyrix/display.h>
 #include <seyrix/fd.h>
 #include <seyrix/boot.h>
 #include <seyrix/vmm.h>
@@ -95,6 +96,7 @@ void process_terminate(struct process *p)
     /* Revoke graphics ownership at cancellation request time so a blocked
      * event wait cannot outlive a deferred process teardown. */
     graphics_cleanup(p->pid);
+    display_cleanup(p->pid);
     if(p->io_references) { p->termination_pending=true; arch_irq_restore(flags); return; }
     p->termination_pending=false;
     if (!p->terminated) {
@@ -113,6 +115,8 @@ void process_reap(void)
     for (unsigned int i = 0; i < LIMIT; ++i) {
         struct process *p = &processes[i];
         if (!p->pid || p->parent_pid || !p->terminated || p->members || p->io_references || p->cr3 == vmm_active_root()) { continue; }
+        /* Keep the process address space intact until display backends quiesce. */
+        if (!display_reap(p->pid)) { continue; }
         for (unsigned int m = 0; m < p->mappings; ++m) {
             if (!vmm_user_unmap(p->cr3, p->owned[m].address) || !pmm_free_page(p->owned[m].physical)) { kernel_panic("Process mapping reap"); }
         }

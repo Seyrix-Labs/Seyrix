@@ -28,6 +28,10 @@
 #include <seyrix/virtio_block.h>
 #include <seyrix/storage.h>
 #include <seyrix/pci_mapping.h>
+#include <seyrix/display.h>
+#ifdef SEYRIX_DISPLAY_TEST
+#include <seyrix/display_test.h>
+#endif
 
 static _Noreturn void phase1_on_stack(void)
 {
@@ -131,6 +135,9 @@ static _Noreturn void phase1_on_stack(void)
     framebuffer_boot_trace(23);
     boot_checkpoint(BOOT_SCHEDULER,BOOT_ENTER);
     scheduler_init();
+#ifdef SEYRIX_DISPLAY_TEST
+    display_test_boot();
+#endif
     boot_checkpoint(BOOT_SCHEDULER,BOOT_DONE);
     framebuffer_boot_trace(24);
 #ifdef SEYRIX_USB_STORAGE_WRITE_EXPERIMENTAL
@@ -465,6 +472,7 @@ _Noreturn void kernel_main(void)
     framebuffer_boot_trace(13);
     boot_checkpoint(BOOT_PMM,BOOT_ENTER);
     pmm_init();
+    display_init();
     boot_checkpoint(BOOT_PMM,BOOT_DONE);
     log_text("Physical memory manager initialized.\n");
     framebuffer_probe_stage(6);

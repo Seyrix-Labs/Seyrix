@@ -158,6 +158,12 @@ limits, errors and lifetime rules. Existing syscall numbers remain unchanged.
 ABI version 1 is extended additively with syscall 23 (`SEYRIX_SYS_IPC`) and 24
 (`SEYRIX_SYS_SPAWN_IPC`). IPC arguments are operation, owned handle, record
 pointer and flags. IPC spawn arguments are path, argc, argv and one owned handle
-to move. The dispatch table has 25 entries. All existing numbers remain intact.
+to move. The dispatch table has 27 entries. All existing numbers remain intact.
 Both send and receive can suspend through the existing IF-clear GS-aware atomic
 block. See [native IPC API](native-ipc-api.md) for exact operations and errors.
+
+Syscall 26 uses RDI=display operation, RSI=primary opaque handle, and
+RDX=versioned request/response pointer. ABI version remains 1. The Display Core
+requires the separate PROCESS_CAP_DISPLAY grant; Phase 9G.1 grants it to no
+normal process. See [native display API](native-display-api.md) for layouts,
+limits, lifecycle, and errors.
