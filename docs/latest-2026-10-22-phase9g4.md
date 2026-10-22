@@ -1,7 +1,7 @@
 # Seyrix — Phase 9G.4: GPU Infrastructure Hardening
 
 **Date:** 2026-10-22
-**Status:** M0–M2 complete and checkpointed. M3–M6 remain. Session and global DMA quotas are not selected yet.
+**Status:** M0–M3 complete and checkpointed. M4–M6 remain.
 **Scope:** Infrastructure only. VirtIO-GPU execution remains isolated to QEMU TCG; no physical GPU backend or Aero integration is enabled.
 
 ## Checkpoints and preserved history
@@ -30,14 +30,14 @@ PMM now tracks eligible and allocated frames, two-bit saturating pin counts, and
 
 AHCI, NVMe, VirtIO Block, VirtIO-GPU queue/backing, and xHCI paths now use explicit device addresses and retain allocations through their hardware lifetimes. Reset, IRQ, or bus-master uncertainty fails closed and preserves potentially device-visible memory. Process teardown is modeled by the PMM deferred-free tests; it cannot reclaim a page while DMA pins remain.
 
-### Preliminary memory accounting
+### Preliminary memory accounting before M3
 
 - PMM metadata uses five bitmaps: `5 * ceil(frame_count / 8)` bytes, rounded up to a page boundary. The maps are eligibility, allocation, low/high pin-count bits, and deferred-free state. Overflow in memory-map ranges and metadata sizing is rejected.
 - The DMA registry reserves 320 region records. This covers the current calculated maximum of 256 AHCI, 14 NVMe, 24 VirtIO Block, and 3 VirtIO-GPU allocations, with 23 spare records. The separate SG registry has 64 generation-tagged slots.
 - Each of two xHCI controller records can track up to 128 pinned DMA pages (512 KiB per controller). Its current address-and-state ledger is 24 bytes per entry on this x86-64 build, or up to 6 KiB for both controllers.
 - These are implementation costs, not quota values. The proposed 100 MiB session and 128 MiB global limits remain candidates. M3 must validate actual RAM cases, PMM reserves, allocator metadata, and simultaneous multi-buffer use before selecting policy.
 
-The Phase 6B2 PCI/xHCI QEMU matrix recorded PMM free pages as baseline/final: ECAM BIOS 64 MiB `14455/14453`, 128 MiB `30805/30803`, 256 MiB `63504/63502`; ECAM UEFI 128 MiB `18762/18760`, 256 MiB `51461/51459`; legacy BIOS 64 MiB `14457/14455`, 128 MiB `30807/30805`, 256 MiB `63506/63504`; legacy UEFI 128 MiB `18764/18762`, 256 MiB `51463/51461`. Each successful case returned exactly two architecture page-table frames. M3 will rerun the relevant matrix against the completed M2 ledger and account for display buffers before choosing quotas.
+The Phase 6B2 PCI/xHCI QEMU matrix recorded PMM free pages as baseline/final: ECAM BIOS 64 MiB `14455/14453`, 128 MiB `30805/30803`, 256 MiB `63504/63502`; ECAM UEFI 128 MiB `18762/18760`, 256 MiB `51461/51459`; legacy BIOS 64 MiB `14457/14455`, 128 MiB `30807/30805`, 256 MiB `63506/63504`; legacy UEFI 128 MiB `18764/18762`, 256 MiB `51463/51461`. Each successful case returned exactly two architecture page-table frames. M3 reran the matrix after its larger static ledgers and selected the quotas documented below.
 
 ## M2 verification
 
@@ -56,11 +56,39 @@ The Phase 6B2 PCI/xHCI QEMU matrix recorded PMM free pages as baseline/final: EC
 | `scripts/Build.ps1 -BootCheckpoint 0`; `scripts/New-Image.ps1` | PASS: production kernel build and canonical `build/seyrix.iso` generation; GPU test builds used the separate ISO path |
 | `git diff --check` | PASS; Git printed a line-ending normalization warning for `tests/virtio_host.c`, with no whitespace errors |
 
+## M3 — versioned display capabilities and memory policy
+
+Display ABI v1 constants, structures, sizes, limits, and the meaning of its `reserved` field remain unchanged. ABI v2 is opt-in through request-header version 2 and uses a separate 104-byte capability structure. Mode enumeration is filtered by ABI version; v1 sessions cannot acquire v2-only modes, and session operations reject a version mismatch. The host tests preserve a nonzero v1 reserved sentinel and verify v1/v2 mode and session separation.
+
+The validated limits are **32 MiB per v2 buffer**, **96 MiB per v2 session**, **112 MiB of v2 display backing globally**, and **128 MiB combined for v1 and v2 backing**. Existing v1 limits remain 5 MiB per buffer, 10 MiB per session, and 16 MiB globally. These are hard accounting ceilings, not guaranteed allocations on every RAM profile. Allocation accounting rounds each buffer up to pages and every PMM allocation atomically preserves the 8 MiB free-frame reserve. Under memory pressure the allocator can deny a request before any quota is consumed; partial failures roll back only pages that were never published to a device.
+
+The 96 MiB session ceiling accommodates three tightly packed 3840×2160 XRGB8888 buffers: each is 33,177,600 bytes (31.640625 MiB), and the page-rounded triple is 24,300 pages or 99,532,800 bytes (94.921875 MiB). That leaves 1.078125 MiB under the session ceiling. The v2 global quota permits that triple plus additional independently accounted v2 buffers while retaining the separate v1 account; the combined cap prevents their sum exceeding 128 MiB.
+
+The v2 Display Core page ledger has 12 buffer slots × 8,192 page entries × 8 bytes = 786,432 bytes (768 KiB) of static page-address storage. The VirtIO-GPU scatter/gather backing ledger is 8,192 × 16 bytes = 131,072 bytes (128 KiB). The enlarged maximum attach request is 131,104 bytes and uses 33 command-DMA pages; with one response and one queue-ring page the control-DMA allocation is 35 pages (140 KiB, 0.1367 MiB). These static arrays and the PMM bitmap metadata are included in the built kernel image/RAM matrix; control-DMA pages consume free PMM frames but are outside client-buffer quotas. The PMM uses five bitmaps, each `ceil(frame_count/8)` bytes, rounded together to pages: 3 pages at 64 MiB, 5 pages at 128 MiB, and 10 pages at 256 MiB in this matrix.
+
+After the M3 changes, the updated Phase 6B2 matrix reported baseline/final free PMM frames as follows. Successful cases released exactly two architecture page-table frames. Subtracting the 2,048-page reserve from each **final** value gives the post-reserve upper bound shown; runtime driver/control allocations and other consumers further reduce what a display request can obtain.
+
+| Backend / firmware | RAM | Baseline/final free pages | Beyond 8 MiB reserve |
+| --- | ---: | ---: | ---: |
+| ECAM BIOS | 64 MiB | `14282/14280` | 12,232 pages / 47.781 MiB |
+| ECAM BIOS | 128 MiB | `30632/30630` | 28,582 pages / 111.648 MiB |
+| ECAM BIOS | 256 MiB | `63331/63329` | 61,281 pages / 239.379 MiB |
+| ECAM UEFI | 128 MiB | `18588/18586` | 16,538 pages / 64.602 MiB |
+| ECAM UEFI | 256 MiB | `51287/51285` | 49,237 pages / 192.332 MiB |
+| Legacy BIOS | 64 MiB | `14284/14282` | 12,234 pages / 47.789 MiB |
+| Legacy BIOS | 128 MiB | `30634/30632` | 28,584 pages / 111.656 MiB |
+| Legacy BIOS | 256 MiB | `63333/63331` | 61,283 pages / 239.387 MiB |
+| Legacy UEFI | 128 MiB | `18590/18588` | 16,540 pages / 64.609 MiB |
+| Legacy UEFI | 256 MiB | `51289/51287` | 49,239 pages / 192.340 MiB |
+
+UEFI at 64 MiB is unsupported before Seyrix kernel startup because Limine reports high-memory allocator exhaustion; it is not counted as a kernel pass. A 4K triple-buffer set fits within the 96 MiB policy but cannot fit in the 47.781 MiB post-reserve low-RAM bound. Two such buffers only narrowly fit the 64.602 MiB UEFI 128 MiB bound before runtime control allocations, so availability is not promised there. Three 2560×1440 XRGB8888 buffers total 42.188 MiB and fit the 64 MiB BIOS post-reserve bound, subject to other allocations. The PMM reserve-preserving allocator provides the safety condition independently of the quota ceiling.
+
+M3 verification: `tests/DisplayHost.ps1`, `tests/DmaHost.ps1`, and `tests/VirtioGpuProtocolHost.ps1` passed; `scripts/Build.ps1 -BootCheckpoint 0` passed; `tests/Phase9G2Qemu.ps1` passed in BIOS and UEFI QEMU TCG using its separate `build/virtio-gpu-test/seyrix-virtio-gpu-test.iso`; and the updated `tests/Phase6B2.ps1 -RuntimeOnly` passed the ECAM/legacy BIOS 64/128/256 MiB and UEFI 128/256 MiB matrix plus its USB interrupt and production ELF/initramfs/build/link/ISO checks. The first updated matrix attempt failed in the test harness when a partial ANSI CSI sequence obscured the pre-kernel Limine panic prefix; the classifier was corrected to normalize an incomplete trailing sequence and the full rerun passed. `git diff --check` passed with a line-ending normalization warning for `tests/display_host.py`. The post-run canonical production ISO was `build/seyrix.iso`, 5,509,120 bytes, SHA-256 `5D44927982DAD5DFD9F76B1A6E16AC250CC2D89C4BC10708BEAE745EDF8281CA`; the isolated GPU test ISO remained at its separate path. An independent read-only ABI/memory review found no concrete blocker. This report does not claim physical GPU testing.
+
 The first isolated compile after the xHCI address rename found one stale local identifier, `command`; it was corrected and the isolated kernel build passed on retry. No unresolved M2 memory-safety or DMA-lifetime issue remains in the tested paths. QEMU results are emulator-only. No physical GPU, physical disk, passthrough device, or physical display mode was used.
 
 ## Remaining milestones and risks
 
-- **M3:** Add the opt-in versioned Display capability interface while preserving Display ABI v1 byte-for-byte; complete RAM and buffer accounting; choose and document session/global quotas only from that evidence.
 - **M4:** Add reusable backend/resource lifecycle support with reset-timeout and allocation-failure cases.
 - **M5:** Extend deterministic fault injection for stale completions, process teardown, and uncertain DMA. Verify that no possibly device-accessible page is freed early.
 - **M6:** Run the full BIOS/UEFI QEMU and host regression suite, production build/link audits, confirm the canonical production ISO was not replaced by GPU test output, and finalize this report with all executed tests, memory policy, limitations, and remaining risks.

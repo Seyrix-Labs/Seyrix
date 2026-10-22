@@ -25,6 +25,12 @@ static void finish_edid_checksum(uint8_t *block)
 
 __declspec(dllexport) int virtio_gpu_protocol_host_test(void)
 {
+    CHECK(DISPLAY_ABI_VERSION == 1u && DISPLAY_ABI_VERSION_2 == 2u);
+    CHECK(VGPU_MAX_BACKING_PAGES == DISPLAY_V2_MAX_BUFFER_BYTES / 4096u);
+    CHECK(VGPU_ATTACH_REQUEST_MAX_BYTES == 32u + 8192u * sizeof(struct vgpu_mem_entry));
+    CHECK(VGPU_ATTACH_REQUEST_MAX_BYTES <= 33u * 4096u &&
+          VGPU_ATTACH_REQUEST_MAX_BYTES > 32u * 4096u);
+
     struct vgpu_ctrl_hdr response = {0};
     uint32_t response_type = 0;
     init_hdr(&response, VGPU_RESP_OK_NODATA, 7);

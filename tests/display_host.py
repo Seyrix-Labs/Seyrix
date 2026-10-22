@@ -12,4 +12,4 @@ output.mkdir(parents=True, exist_ok=True)
     json.dumps({"status": "PASS", "suite": "Display Core host"}, indent=2) + "\n",
     encoding="utf-8",
 )
-print("PASS: Display Core ABI validation, capability denial, handles, leases, limits, copy faults, lifecycle, events, overflow, reset, teardown, and PMM recovery")
+print("PASS: Display ABI v1 compatibility, opt-in v2 capabilities/modes, quotas, 4K triple-buffer accounting, lifecycle, events, teardown, and PMM recovery")

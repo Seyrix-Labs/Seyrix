@@ -4,6 +4,7 @@
 
 #define SEYRIX_SYS_DISPLAY 26u
 #define DISPLAY_ABI_VERSION 1u
+#define DISPLAY_ABI_VERSION_2 2u
 #define DISPLAY_HEADER_BYTES 8u
 #define DISPLAY_MAX_STRUCT_BYTES 256u
 
@@ -18,6 +19,14 @@
 #define DISPLAY_MAX_SESSION_BYTES (UINT64_C(10) * 1024u * 1024u)
 #define DISPLAY_GLOBAL_BYTES (UINT64_C(16) * 1024u * 1024u)
 #define DISPLAY_FREE_RESERVE_BYTES (UINT64_C(8) * 1024u * 1024u)
+#define DISPLAY_V2_MAX_WIDTH 3840u
+#define DISPLAY_V2_MAX_HEIGHT 2160u
+#define DISPLAY_V2_MAX_STRIDE 16384u
+#define DISPLAY_V2_MAX_BUFFER_BYTES (UINT64_C(32) * 1024u * 1024u)
+#define DISPLAY_V2_MAX_SESSION_BYTES (UINT64_C(96) * 1024u * 1024u)
+/* Keep the v1 16 MiB account available; v1 + v2 account for 128 MiB total. */
+#define DISPLAY_V2_GLOBAL_BYTES (UINT64_C(112) * 1024u * 1024u)
+#define DISPLAY_TOTAL_GLOBAL_BYTES (DISPLAY_GLOBAL_BYTES + DISPLAY_V2_GLOBAL_BYTES)
 #define DISPLAY_MAX_PENDING 8u
 #define DISPLAY_EVENT_QUEUE_DEPTH 32u
 #define DISPLAY_BACKEND_MOCK UINT32_C(0x4d4f434b)
@@ -151,6 +160,19 @@ struct display_query_caps {
     uint64_t max_buffer_bytes, reserved;
 };
 
+/* ABI v2 capabilities are a distinct layout. The v1 reserved field remains
+ * untouched and retains its original meaning. Global v2 bytes are the v2
+ * backing account; combined display backing is reported separately. */
+struct display_query_caps_v2 {
+    struct display_abi_header header;
+    uint64_t object_handle, capabilities;
+    uint32_t max_width, max_height, max_stride, max_buffers;
+    uint32_t max_pending, event_queue_depth;
+    uint32_t max_modes, max_sessions, max_total_buffers, page_size;
+    uint64_t max_buffer_bytes, max_session_bytes, max_global_bytes;
+    uint64_t max_combined_display_bytes, free_reserve_bytes;
+};
+
 struct display_session_acquire {
     struct display_abi_header header;
     uint64_t mode_handle, session_handle, mode_generation;
@@ -211,6 +233,7 @@ DISPLAY_ABI_ASSERT(sizeof(struct display_enum_output) == 96, "Display output enu
 DISPLAY_ABI_ASSERT(sizeof(struct display_query_output) == 80, "Display output query ABI");
 DISPLAY_ABI_ASSERT(sizeof(struct display_enum_mode) == 64, "Display mode enumeration ABI");
 DISPLAY_ABI_ASSERT(sizeof(struct display_query_caps) == 64, "Display capabilities ABI");
+DISPLAY_ABI_ASSERT(sizeof(struct display_query_caps_v2) == 104, "Display v2 capabilities ABI");
 DISPLAY_ABI_ASSERT(sizeof(struct display_session_acquire) == 32, "Display session acquire ABI");
 DISPLAY_ABI_ASSERT(sizeof(struct display_session_release) == 8, "Display session release ABI");
 DISPLAY_ABI_ASSERT(sizeof(struct display_buffer_create) == 40, "Display buffer create ABI");

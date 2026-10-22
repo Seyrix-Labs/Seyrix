@@ -8,7 +8,7 @@ struct mock_pending {
 };
 
 static const struct display_backend_ops mock_ops;
-static uint64_t mock_device, mock_outputs[2], mock_active[DISPLAY_MAX_OUTPUTS];
+static uint64_t mock_device, mock_outputs[3], mock_active[DISPLAY_MAX_OUTPUTS];
 static uint64_t mock_owner_session[DISPLAY_MAX_OUTPUTS];
 static struct mock_pending pending[DISPLAY_MAX_OUTPUTS];
 static int64_t fail_next;
@@ -30,13 +30,13 @@ static int64_t mock_prepare(void *context, uint64_t output_handle, uint32_t widt
 {
     (void)context; (void)output_handle; (void)height; (void)stride;
     if (!width || format != DISPLAY_FORMAT_XRGB8888 ||
-        byte_size > DISPLAY_MAX_BUFFER_BYTES) { return -SEYRIX_ERR_INVAL; }
+        byte_size > DISPLAY_V2_MAX_BUFFER_BYTES) { return -SEYRIX_ERR_INVAL; }
     return 0;
 }
 
 static int output_index_from_handle(uint64_t handle)
 {
-    for (uint32_t i = 0; i < 2; ++i) { if (mock_outputs[i] == handle) { return (int)i; } }
+    for (uint32_t i = 0; i < 3; ++i) { if (mock_outputs[i] == handle) { return (int)i; } }
     return -1;
 }
 
@@ -106,24 +106,37 @@ int64_t display_mock_initialize(void)
     int64_t rc = display_register_device(&device, &mock_ops, 0, &mock_device);
     if (rc) { return rc; }
     const struct display_output_spec primary = {
-        UINT64_C(0x4d4f434b00000101), DISPLAY_CAP_COPY_SUBMIT, 2,
+        UINT64_C(0x4d4f434b00000101), DISPLAY_CAP_COPY_SUBMIT, 5,
         {
             {1280, 1024, 5120, DISPLAY_FORMAT_XRGB8888, 0, 0},
-            {1280, 800, 5120, DISPLAY_FORMAT_XRGB8888, 0, 0}
+            {1280, 800, 5120, DISPLAY_FORMAT_XRGB8888, 0, 0},
+            {1920, 1080, 7680, DISPLAY_FORMAT_XRGB8888, 0, 0},
+            {2560, 1440, 10240, DISPLAY_FORMAT_XRGB8888, 0, 0},
+            {3840, 2160, 15360, DISPLAY_FORMAT_XRGB8888, 0, 0}
         }
     };
     const struct display_output_spec secondary = {
-        UINT64_C(0x4d4f434b00000102), DISPLAY_CAP_COPY_SUBMIT, 2,
+        UINT64_C(0x4d4f434b00000102), DISPLAY_CAP_COPY_SUBMIT, 4,
         {
             {800, 600, 3200, DISPLAY_FORMAT_XRGB8888, 0, 0},
-            {640, 480, 2560, DISPLAY_FORMAT_XRGB8888, 0, 0}
+            {640, 480, 2560, DISPLAY_FORMAT_XRGB8888, 0, 0},
+            {1280, 1024, 5120, DISPLAY_FORMAT_XRGB8888, 0, 0},
+            {3840, 2160, 15360, DISPLAY_FORMAT_XRGB8888, 0, 0}
+        }
+    };
+    const struct display_output_spec tertiary = {
+        UINT64_C(0x4d4f434b00000103), DISPLAY_CAP_COPY_SUBMIT, 2,
+        {
+            {1280, 1024, 5120, DISPLAY_FORMAT_XRGB8888, 0, 0},
+            {3840, 2160, 15360, DISPLAY_FORMAT_XRGB8888, 0, 0}
         }
     };
     rc = display_register_output(mock_device, &primary, &mock_outputs[0]);
     if (!rc) { rc = display_register_output(mock_device, &secondary, &mock_outputs[1]); }
+    if (!rc) { rc = display_register_output(mock_device, &tertiary, &mock_outputs[2]); }
     if (rc) {
         (void)display_test_unregister_all();
-        mock_device = 0; mock_outputs[0] = mock_outputs[1] = 0;
+        mock_device = 0; memset(mock_outputs, 0, sizeof(mock_outputs));
         return rc;
     }
     memset(mock_active, 0, sizeof(mock_active));
@@ -166,7 +179,7 @@ int64_t display_mock_complete_next(int64_t status, bool active, bool safe_to_reu
 
 int64_t display_mock_disconnect(uint32_t output_index, bool connected)
 {
-    if (!initialized || output_index >= 2) { return -SEYRIX_ERR_INVAL; }
+    if (!initialized || output_index >= 3) { return -SEYRIX_ERR_INVAL; }
     if (!connected) {
         for (uint32_t i = 0; i < DISPLAY_MAX_OUTPUTS; ++i) {
             if (pending[i].used && pending[i].request.output_handle == mock_outputs[output_index]) {

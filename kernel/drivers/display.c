@@ -13,7 +13,7 @@
 #include <seyrix/usercopy.h>
 #include <stddef.h>
 
-#define DISPLAY_PAGES_PER_BUFFER ((unsigned int)(DISPLAY_MAX_BUFFER_BYTES / PAGE_SIZE))
+#define DISPLAY_PAGES_PER_BUFFER ((unsigned int)((DISPLAY_V2_MAX_BUFFER_BYTES + PAGE_SIZE - 1) / PAGE_SIZE))
 #define DISPLAY_SLOT_MASK UINT64_C(0x00ffffff)
 #define DISPLAY_SESSION_NONE UINT32_MAX
 
@@ -44,6 +44,7 @@ struct display_buffer_event {
 struct display_session {
     bool used, retired, closing, uncertain, overflow_reported;
     uint32_t generation, output_slot, operations;
+    uint16_t abi_version;
     uint64_t owner_pid, mode_generation, bytes_used;
     uint32_t event_head, event_count;
     uint64_t event_sequence, lost_events, waiter;
@@ -70,11 +71,11 @@ static struct display_output outputs[DISPLAY_MAX_OUTPUTS];
 static struct display_session sessions[DISPLAY_MAX_SESSIONS];
 static struct display_buffer buffers[DISPLAY_MAX_SESSIONS * DISPLAY_MAX_BUFFERS_PER_SESSION];
 static struct spinlock display_lock = SPINLOCK_INIT;
-static uint64_t memory_used, next_submission_sequence = 1;
+static uint64_t memory_used, memory_used_v1, memory_used_v2, next_submission_sequence = 1;
 static uint32_t pending_submissions;
 
 static int64_t release_session_storage(uint32_t session_index, uint32_t output_index);
-static int64_t release_session(uint64_t handle, uint64_t pid);
+static int64_t release_session(uint64_t handle, uint64_t pid, uint16_t version);
 
 static irq_state lock_display(void) { return spin_lock_irqsave(&display_lock); }
 static void unlock_display(irq_state flags) { spin_unlock_irqrestore(&display_lock, flags); }
@@ -97,7 +98,7 @@ static uint32_t next_generation(uint32_t generation, bool *retired)
     return generation ? generation + 1 : 1;
 }
 
-static bool valid_mode(const struct display_mode_spec *mode)
+static bool valid_mode_v1(const struct display_mode_spec *mode)
 {
     uint64_t minimum_stride, bytes;
     if (!mode || !mode->width || mode->width > DISPLAY_MAX_WIDTH ||
@@ -111,6 +112,60 @@ static bool valid_mode(const struct display_mode_spec *mode)
     bytes = (uint64_t)mode->stride * mode->height;
     /* The byte cap takes precedence over dimensions, including padded stride. */
     return bytes <= DISPLAY_MAX_BUFFER_BYTES;
+}
+
+static bool valid_mode_v2(const struct display_mode_spec *mode)
+{
+    uint64_t minimum_stride, bytes;
+    if (!mode || !mode->width || mode->width > DISPLAY_V2_MAX_WIDTH ||
+        !mode->height || mode->height > DISPLAY_V2_MAX_HEIGHT ||
+        mode->format != DISPLAY_FORMAT_XRGB8888 ||
+        mode->width > UINT32_MAX / 4u) { return false; }
+    minimum_stride = (uint64_t)mode->width * 4u;
+    if (mode->stride < minimum_stride || mode->stride > DISPLAY_V2_MAX_STRIDE ||
+        (mode->stride & 3u) || (mode->refresh_num == 0) != (mode->refresh_den == 0)) {
+        return false;
+    }
+    if ((uint64_t)mode->stride > UINT64_MAX / mode->height) { return false; }
+    bytes = (uint64_t)mode->stride * mode->height;
+    return bytes <= DISPLAY_V2_MAX_BUFFER_BYTES;
+}
+
+static bool valid_mode_for_version(const struct display_mode_spec *mode, uint16_t version)
+{
+    return version == DISPLAY_ABI_VERSION ? valid_mode_v1(mode) :
+           version == DISPLAY_ABI_VERSION_2 ? valid_mode_v2(mode) : false;
+}
+
+static uint64_t session_quota(uint16_t version)
+{
+    return version == DISPLAY_ABI_VERSION_2 ? DISPLAY_V2_MAX_SESSION_BYTES :
+           DISPLAY_MAX_SESSION_BYTES;
+}
+
+static uint64_t global_quota(uint16_t version)
+{
+    return version == DISPLAY_ABI_VERSION_2 ? DISPLAY_V2_GLOBAL_BYTES : DISPLAY_GLOBAL_BYTES;
+}
+
+static uint32_t visible_mode_count(const struct display_output *output, uint16_t version)
+{
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < output->mode_count; ++i) {
+        if (valid_mode_for_version(&output->modes[i].spec, version)) { ++count; }
+    }
+    return count;
+}
+
+static bool visible_mode_at(const struct display_output *output, uint16_t version,
+                            uint32_t visible_index, uint32_t *mode_index)
+{
+    uint32_t seen = 0;
+    for (uint32_t i = 0; i < output->mode_count; ++i) {
+        if (!valid_mode_for_version(&output->modes[i].spec, version)) { continue; }
+        if (seen++ == visible_index) { *mode_index = i; return true; }
+    }
+    return false;
 }
 
 static int decode_handle(uint64_t handle, uint8_t expected_type, uint32_t limit,
@@ -243,14 +298,19 @@ static bool zero_tail(const union display_request *request, uint32_t from, uint3
     return true;
 }
 
-static int64_t request_read(uint64_t address, uint32_t expected, union display_request *request,
-                            uint32_t *actual_size)
+static int64_t request_read(uint64_t address, uint32_t expected_v1, uint32_t expected_v2,
+                            union display_request *request, uint32_t *actual_size,
+                            uint16_t *abi_version)
 {
     struct display_abi_header header;
+    uint32_t expected;
     if (!address || !usercopy_from(&header, address, sizeof(header))) { return -SEYRIX_ERR_FAULT; }
+    if (header.version == DISPLAY_ABI_VERSION) { expected = expected_v1; }
+    else if (header.version == DISPLAY_ABI_VERSION_2) { expected = expected_v2; }
+    else { return -DISPLAY_ERR_NOTSUP; }
+    if (!expected) { return -DISPLAY_ERR_NOTSUP; }
     if (header.size < expected || header.size > DISPLAY_MAX_STRUCT_BYTES ||
         header.size < DISPLAY_HEADER_BYTES || header.flags) { return -SEYRIX_ERR_INVAL; }
-    if (header.version != DISPLAY_ABI_VERSION) { return -DISPLAY_ERR_NOTSUP; }
     memset(request, 0, sizeof(*request));
     if (!usercopy_from(request->bytes, address, header.size)) { return -SEYRIX_ERR_FAULT; }
     struct display_abi_header *copied = (struct display_abi_header *)request->bytes;
@@ -259,6 +319,7 @@ static int64_t request_read(uint64_t address, uint32_t expected, union display_r
     }
     if (!zero_tail(request, expected, header.size)) { return -SEYRIX_ERR_INVAL; }
     *actual_size = header.size;
+    *abi_version = header.version;
     return 0;
 }
 
@@ -339,7 +400,8 @@ void display_init(void)
     for (uint32_t i = 0; i < DISPLAY_MAX_SESSIONS * DISPLAY_MAX_BUFFERS_PER_SESSION; ++i) {
         buffers[i].generation = 1;
     }
-    memory_used = 0; pending_submissions = 0; next_submission_sequence = 1;
+    memory_used = 0; memory_used_v1 = 0; memory_used_v2 = 0;
+    pending_submissions = 0; next_submission_sequence = 1;
     arch_irq_restore(flags);
 }
 
@@ -369,7 +431,7 @@ int64_t display_register_output(uint64_t device, const struct display_output_spe
     if (!spec || !handle || !spec->stable_id || !spec->mode_count ||
         spec->mode_count > DISPLAY_MAX_MODES) { return -SEYRIX_ERR_INVAL; }
     for (uint32_t i = 0; i < spec->mode_count; ++i) {
-        if (!valid_mode(&spec->modes[i])) { return -SEYRIX_ERR_INVAL; }
+        if (!valid_mode_v2(&spec->modes[i])) { return -SEYRIX_ERR_INVAL; }
     }
     irq_state flags = lock_display();
     uint32_t device_index, output_index;
@@ -511,7 +573,8 @@ int64_t display_backend_complete(const struct display_backend_completion *comple
     return rc;
 }
 
-static int64_t read_output_info(uint64_t handle, struct display_query_output *result)
+static int64_t read_output_info(uint64_t handle, uint16_t version,
+                                struct display_query_output *result)
 {
     irq_state flags = lock_display();
     uint32_t output_index;
@@ -523,9 +586,13 @@ static int64_t read_output_info(uint64_t handle, struct display_query_output *re
         if (output->uncertain) { result->state = DISPLAY_STATE_UNCERTAIN; }
         result->mode_generation = output->mode_generation;
         result->capabilities = output->capabilities;
-        if (output->mode_count) {
-            const struct display_mode_spec *mode = &output->modes[0].spec;
-            result->mode_handle = mode_handle(output_index, 0);
+        uint32_t mode_index;
+        result->mode_handle = 0;
+        result->width = result->height = result->stride = result->format = 0;
+        result->refresh_num = result->refresh_den = 0;
+        if (visible_mode_at(output, version, 0, &mode_index)) {
+            const struct display_mode_spec *mode = &output->modes[mode_index].spec;
+            result->mode_handle = mode_handle(output_index, mode_index);
             result->width = mode->width; result->height = mode->height;
             result->stride = mode->stride; result->format = mode->format;
             result->refresh_num = mode->refresh_num; result->refresh_den = mode->refresh_den;
@@ -558,7 +625,7 @@ static int64_t enum_device(uint32_t index, struct display_enum_device *result)
     return 0;
 }
 
-static int64_t enum_output(uint64_t device_handle_value, uint32_t index,
+static int64_t enum_output(uint64_t device_handle_value, uint16_t version, uint32_t index,
                            struct display_enum_output *result)
 {
     irq_state flags = lock_display();
@@ -578,9 +645,13 @@ static int64_t enum_output(uint64_t device_handle_value, uint32_t index,
             if (output->uncertain) { result->state = DISPLAY_STATE_UNCERTAIN; }
             result->mode_generation = output->mode_generation;
             result->capabilities = output->capabilities;
-            if (output->mode_count) {
-                const struct display_mode_spec *mode = &output->modes[0].spec;
-                result->mode_handle = mode_handle(selected, 0);
+            uint32_t mode_index;
+            result->mode_handle = 0;
+            result->width = result->height = result->stride = result->format = 0;
+            result->refresh_num = result->refresh_den = 0;
+            if (visible_mode_at(output, version, 0, &mode_index)) {
+                const struct display_mode_spec *mode = &output->modes[mode_index].spec;
+                result->mode_handle = mode_handle(selected, mode_index);
                 result->width = mode->width; result->height = mode->height;
                 result->stride = mode->stride; result->format = mode->format;
                 result->refresh_num = mode->refresh_num; result->refresh_den = mode->refresh_den;
@@ -591,7 +662,7 @@ static int64_t enum_output(uint64_t device_handle_value, uint32_t index,
     return rc;
 }
 
-static int64_t enum_mode(uint64_t output_handle_value, uint32_t index,
+static int64_t enum_mode(uint64_t output_handle_value, uint16_t version, uint32_t index,
                          struct display_enum_mode *result)
 {
     irq_state flags = lock_display();
@@ -599,11 +670,12 @@ static int64_t enum_mode(uint64_t output_handle_value, uint32_t index,
     int rc = get_output_locked(output_handle_value, &output_index);
     if (!rc) {
         struct display_output *output = &outputs[output_index];
-        result->total = output->mode_count; result->output_handle = output_handle_value;
+        result->total = visible_mode_count(output, version); result->output_handle = output_handle_value;
         result->handle = 0; result->mode_generation = output->mode_generation;
-        if (index < output->mode_count) {
-            const struct display_mode_spec *mode = &output->modes[index].spec;
-            result->handle = mode_handle(output_index, index);
+        uint32_t mode_index;
+        if (visible_mode_at(output, version, index, &mode_index)) {
+            const struct display_mode_spec *mode = &output->modes[mode_index].spec;
+            result->handle = mode_handle(output_index, mode_index);
             result->width = mode->width; result->height = mode->height;
             result->stride = mode->stride; result->format = mode->format;
             result->refresh_num = mode->refresh_num; result->refresh_den = mode->refresh_den;
@@ -613,24 +685,32 @@ static int64_t enum_mode(uint64_t output_handle_value, uint32_t index,
     return rc;
 }
 
-static int64_t query_caps(uint64_t object, struct display_query_caps *result)
+static int64_t object_capabilities_locked(uint64_t object, uint16_t version, uint64_t *caps)
 {
-    irq_state flags = lock_display();
-    uint64_t caps = 0;
     uint8_t type = handle_type(object);
     int rc = 0;
     if (type == DISPLAY_HANDLE_DEVICE) {
         uint32_t index; rc = get_device_locked(object, &index);
-        if (!rc) { caps = devices[index].capabilities; }
+        if (!rc) { *caps = devices[index].capabilities; }
     } else if (type == DISPLAY_HANDLE_OUTPUT) {
         uint32_t index; rc = get_output_locked(object, &index);
-        if (!rc) { caps = outputs[index].capabilities; }
+        if (!rc) { *caps = outputs[index].capabilities; }
     } else if (type == DISPLAY_HANDLE_SESSION) {
         uint32_t index; rc = get_session_locked(object, &index);
-        if (!rc) { caps = outputs[sessions[index].output_slot].capabilities; }
+        if (!rc && sessions[index].abi_version != version) { rc = -DISPLAY_ERR_NOTSUP; }
+        if (!rc) { *caps = outputs[sessions[index].output_slot].capabilities; }
     } else {
         rc = -SEYRIX_ERR_INVAL;
     }
+    return rc;
+}
+
+static int64_t query_caps(uint64_t object, uint16_t version,
+                          struct display_query_caps *result)
+{
+    irq_state flags = lock_display();
+    uint64_t caps = 0;
+    int rc = object_capabilities_locked(object, version, &caps);
     if (!rc) {
         result->object_handle = object; result->capabilities = caps;
         result->max_width = DISPLAY_MAX_WIDTH; result->max_height = DISPLAY_MAX_HEIGHT;
@@ -644,13 +724,42 @@ static int64_t query_caps(uint64_t object, struct display_query_caps *result)
     return rc;
 }
 
-static int64_t session_enter(uint64_t handle, uint64_t pid, uint32_t *index)
+static int64_t query_caps_v2(uint64_t object, struct display_query_caps_v2 *result)
+{
+    irq_state flags = lock_display();
+    uint64_t caps = 0;
+    int rc = object_capabilities_locked(object, DISPLAY_ABI_VERSION_2, &caps);
+    if (!rc) {
+        result->object_handle = object; result->capabilities = caps;
+        result->max_width = DISPLAY_V2_MAX_WIDTH;
+        result->max_height = DISPLAY_V2_MAX_HEIGHT;
+        result->max_stride = DISPLAY_V2_MAX_STRIDE;
+        result->max_buffers = DISPLAY_MAX_BUFFERS_PER_SESSION;
+        result->max_pending = DISPLAY_MAX_PENDING;
+        result->event_queue_depth = DISPLAY_EVENT_QUEUE_DEPTH;
+        result->max_modes = DISPLAY_MAX_MODES;
+        result->max_sessions = DISPLAY_MAX_SESSIONS;
+        result->max_total_buffers = DISPLAY_MAX_SESSIONS * DISPLAY_MAX_BUFFERS_PER_SESSION;
+        result->page_size = (uint32_t)PAGE_SIZE;
+        result->max_buffer_bytes = DISPLAY_V2_MAX_BUFFER_BYTES;
+        result->max_session_bytes = DISPLAY_V2_MAX_SESSION_BYTES;
+        result->max_global_bytes = DISPLAY_V2_GLOBAL_BYTES;
+        result->max_combined_display_bytes = DISPLAY_TOTAL_GLOBAL_BYTES;
+        result->free_reserve_bytes = DISPLAY_FREE_RESERVE_BYTES;
+    }
+    unlock_display(flags);
+    return rc;
+}
+
+static int64_t session_enter(uint64_t handle, uint64_t pid, uint16_t version,
+                             uint32_t *index)
 {
     irq_state flags = lock_display();
     int rc = get_session_locked(handle, index);
     if (!rc) {
         struct display_session *session = &sessions[*index];
         if (session->owner_pid != pid) { rc = -SEYRIX_ERR_ACCESS; }
+        else if (session->abi_version != version) { rc = -DISPLAY_ERR_NOTSUP; }
         else if (session->closing) { rc = -DISPLAY_ERR_CANCELED; }
         else if (session->operations == UINT32_MAX) { rc = -SEYRIX_ERR_OVERFLOW; }
         else { ++session->operations; }
@@ -666,7 +775,7 @@ static void session_leave(uint32_t index)
     unlock_display(flags);
 }
 
-static int64_t acquire_session(uint64_t output_handle_value, uint64_t pid,
+static int64_t acquire_session(uint64_t output_handle_value, uint64_t pid, uint16_t version,
                                struct display_session_acquire *request)
 {
     uint32_t output_index, mode_index, device_index, session_index;
@@ -684,6 +793,9 @@ static int64_t acquire_session(uint64_t output_handle_value, uint64_t pid,
         else if (request->mode_generation != output->mode_generation) { rc = -DISPLAY_ERR_STALE; }
         else {
             rc = get_mode_locked(request->mode_handle, output_index, &mode_index);
+            if (!rc && !valid_mode_for_version(&output->modes[mode_index].spec, version)) {
+                rc = -DISPLAY_ERR_NOTSUP;
+            }
             if (!rc) {
                 device_index = output->device_slot;
                 ops = devices[device_index].ops; context = devices[device_index].context;
@@ -712,6 +824,7 @@ static int64_t acquire_session(uint64_t output_handle_value, uint64_t pid,
             memset(session, 0, sizeof(*session));
             session->generation = generation; session->retired = retired;
             session->used = true; session->owner_pid = pid;
+            session->abi_version = version;
             session->output_slot = output_index; session->mode_generation = mode_generation;
             outputs[output_index].session_slot = session_index;
             request->session_handle = session_handle(session_index);
@@ -722,7 +835,8 @@ static int64_t acquire_session(uint64_t output_handle_value, uint64_t pid,
     return rc;
 }
 
-static int64_t allocate_buffer(uint32_t session_index, struct display_buffer_create *request,
+static int64_t allocate_buffer(uint32_t session_index, uint16_t version,
+                               struct display_buffer_create *request,
                                uint64_t *created_handle)
 {
     uint32_t output_index, device_index, slot;
@@ -730,8 +844,14 @@ static int64_t allocate_buffer(uint32_t session_index, struct display_buffer_cre
     struct display_backend_ops const *ops;
     void *context;
     struct display_mode_spec mode;
-    if (!request->width || request->width > DISPLAY_MAX_WIDTH ||
-        !request->height || request->height > DISPLAY_MAX_HEIGHT ||
+    uint32_t max_width = version == DISPLAY_ABI_VERSION_2 ? DISPLAY_V2_MAX_WIDTH : DISPLAY_MAX_WIDTH;
+    uint32_t max_height = version == DISPLAY_ABI_VERSION_2 ? DISPLAY_V2_MAX_HEIGHT : DISPLAY_MAX_HEIGHT;
+    uint32_t max_stride = version == DISPLAY_ABI_VERSION_2 ? DISPLAY_V2_MAX_STRIDE : UINT32_MAX;
+    uint64_t max_buffer_bytes = version == DISPLAY_ABI_VERSION_2 ?
+                               DISPLAY_V2_MAX_BUFFER_BYTES : DISPLAY_MAX_BUFFER_BYTES;
+    if (!request->width || request->width > max_width ||
+        !request->height || request->height > max_height ||
+        request->stride > max_stride ||
         request->width > UINT32_MAX / 4u ||
         request->format != DISPLAY_FORMAT_XRGB8888 ||
         request->stride < request->width * 4u || (request->stride & 3u)) {
@@ -739,8 +859,8 @@ static int64_t allocate_buffer(uint32_t session_index, struct display_buffer_cre
     }
     if ((uint64_t)request->stride > UINT64_MAX / request->height) { return -SEYRIX_ERR_OVERFLOW; }
     byte_size = (uint64_t)request->stride * request->height;
-    /* Maximum dimensions do not override the 5 MiB payload cap. */
-    if (byte_size > DISPLAY_MAX_BUFFER_BYTES) { return -SEYRIX_ERR_NOMEM; }
+    /* Versioned dimension limits do not override the payload byte cap. */
+    if (byte_size > max_buffer_bytes) { return -SEYRIX_ERR_NOMEM; }
     allocation_size = allocation_pages(byte_size) * PAGE_SIZE;
 
     irq_state flags = lock_display();
@@ -760,14 +880,20 @@ static int64_t allocate_buffer(uint32_t session_index, struct display_buffer_cre
     }
     if (mode_index == output->mode_count) { unlock_display(flags); return -DISPLAY_ERR_NOTSUP; }
     if (request->stride < mode.stride) { unlock_display(flags); return -DISPLAY_ERR_NOTSUP; }
-    if (session->bytes_used > DISPLAY_MAX_SESSION_BYTES ||
-        memory_used > DISPLAY_GLOBAL_BYTES ||
-        allocation_size > DISPLAY_MAX_SESSION_BYTES - session->bytes_used ||
-        allocation_size > DISPLAY_GLOBAL_BYTES - memory_used) {
+    uint64_t abi_memory_used = version == DISPLAY_ABI_VERSION_2 ? memory_used_v2 : memory_used_v1;
+    uint64_t max_session_bytes = session_quota(version);
+    uint64_t max_global_bytes = global_quota(version);
+    if (session->abi_version != version || session->bytes_used > max_session_bytes ||
+        abi_memory_used > max_global_bytes || memory_used > DISPLAY_TOTAL_GLOBAL_BYTES ||
+        allocation_size > max_session_bytes - session->bytes_used ||
+        allocation_size > max_global_bytes - abi_memory_used ||
+        allocation_size > DISPLAY_TOTAL_GLOBAL_BYTES - memory_used) {
         unlock_display(flags); return -SEYRIX_ERR_NOMEM;
     }
-    if (pmm_free_count() < allocation_pages(allocation_size) +
-                           DISPLAY_FREE_RESERVE_BYTES / PAGE_SIZE) {
+    uint64_t page_count = allocation_pages(allocation_size);
+    uint64_t reserve_pages = DISPLAY_FREE_RESERVE_BYTES / PAGE_SIZE;
+    if (page_count > UINT64_MAX - reserve_pages ||
+        pmm_free_count() < page_count + reserve_pages) {
         unlock_display(flags); return -SEYRIX_ERR_NOMEM;
     }
     int rc = allocate_buffer_locked(session_index, &slot);
@@ -783,6 +909,8 @@ static int64_t allocate_buffer(uint32_t session_index, struct display_buffer_cre
     buffer->byte_size = byte_size; buffer->allocation_size = allocation_size;
     buffer->state = DISPLAY_BUFFER_WRITING;
     session->bytes_used += allocation_size; memory_used += allocation_size;
+    if (version == DISPLAY_ABI_VERSION_2) { memory_used_v2 += allocation_size; }
+    else { memory_used_v1 += allocation_size; }
     output_handle_value = output_handle(output_index);
     *created_handle = buffer_handle(slot);
     device_index = output->device_slot;
@@ -792,17 +920,14 @@ static int64_t allocate_buffer(uint32_t session_index, struct display_buffer_cre
     rc = (int)ops->prepare_buffer(context, output_handle_value, request->width,
                                   request->height, request->stride, request->format, byte_size);
     if (rc) { goto rollback; }
-    uint32_t page_count = (uint32_t)allocation_pages(allocation_size);
+    page_count = allocation_pages(allocation_size);
     for (uint32_t i = 0; i < page_count; ++i) {
-        irq_state allocation_flags = arch_irq_save();
-        uint64_t physical = pmm_alloc_page();
+        uint64_t physical = pmm_alloc_page_preserving(reserve_pages);
         if (!physical) {
-            arch_irq_restore(allocation_flags);
             rc = -SEYRIX_ERR_NOMEM; goto rollback;
         }
         buffers[slot].pages[i] = physical;
         buffers[slot].page_count = i + 1;
-        arch_irq_restore(allocation_flags);
         memset((void *)(uintptr_t)(boot_info.hhdm + physical), 0, (size_t)PAGE_SIZE);
     }
 
@@ -823,6 +948,9 @@ rollback:
         struct display_session *owner = &sessions[session_index];
         if (owner->bytes_used >= allocation_size) { owner->bytes_used -= allocation_size; }
         if (memory_used >= allocation_size) { memory_used -= allocation_size; }
+        if (version == DISPLAY_ABI_VERSION_2) {
+            if (memory_used_v2 >= allocation_size) { memory_used_v2 -= allocation_size; }
+        } else if (memory_used_v1 >= allocation_size) { memory_used_v1 -= allocation_size; }
         retire_buffer_locked(slot);
     }
     unlock_display(flags);
@@ -876,6 +1004,7 @@ static int64_t copy_buffer(uint32_t session_index, struct display_buffer_copy *r
 static int64_t destroy_buffer(uint32_t session_index, uint64_t handle)
 {
     uint32_t slot;
+    uint16_t version = 0;
     irq_state flags = lock_display();
     int rc = get_buffer_locked(handle, &slot);
     if (!rc && buffers[slot].session_slot != session_index) { rc = -SEYRIX_ERR_ACCESS; }
@@ -885,6 +1014,7 @@ static int64_t destroy_buffer(uint32_t session_index, uint64_t handle)
     if (!rc) {
         buffers[slot].state = DISPLAY_BUFFER_WRITING;
         allocation_size = buffers[slot].allocation_size;
+        version = sessions[session_index].abi_version;
     }
     unlock_display(flags);
     if (rc) { return rc; }
@@ -893,6 +1023,9 @@ static int64_t destroy_buffer(uint32_t session_index, uint64_t handle)
     struct display_session *session = &sessions[session_index];
     if (session->bytes_used >= allocation_size) { session->bytes_used -= allocation_size; }
     if (memory_used >= allocation_size) { memory_used -= allocation_size; }
+    if (version == DISPLAY_ABI_VERSION_2) {
+        if (memory_used_v2 >= allocation_size) { memory_used_v2 -= allocation_size; }
+    } else if (memory_used_v1 >= allocation_size) { memory_used_v1 -= allocation_size; }
     retire_buffer_locked(slot);
     unlock_display(flags);
     return 0;
@@ -1013,7 +1146,7 @@ int64_t display_virtio_gpu_test_run(uint64_t output_handle_value)
         .mode_handle = mode_object,
         .mode_generation = mode_generation
     };
-    rc = (int)acquire_session(output_handle_value, test_pid, &acquire);
+    rc = (int)acquire_session(output_handle_value, test_pid, DISPLAY_ABI_VERSION, &acquire);
     if (rc) { return rc; }
     session_object = acquire.session_handle;
     session_index = handle_slot(session_object);
@@ -1022,7 +1155,7 @@ int64_t display_virtio_gpu_test_run(uint64_t output_handle_value)
         .width = 640, .height = 480, .stride = 640u * 4u,
         .format = DISPLAY_FORMAT_XRGB8888
     };
-    rc = (int)allocate_buffer(session_index, &create, &first_handle);
+    rc = (int)allocate_buffer(session_index, DISPLAY_ABI_VERSION, &create, &first_handle);
     if (rc) { goto fail; }
     flags = lock_display();
     rc = get_buffer_locked(first_handle, &first_index);
@@ -1055,7 +1188,7 @@ int64_t display_virtio_gpu_test_run(uint64_t output_handle_value)
     virtio_gpu_test_wait_ns(UINT64_C(1200000000));
 
     create.buffer_handle = 0; create.byte_size = 0;
-    rc = (int)allocate_buffer(session_index, &create, &second_handle);
+    rc = (int)allocate_buffer(session_index, DISPLAY_ABI_VERSION, &create, &second_handle);
     if (rc) { goto fail; }
     flags = lock_display();
     rc = get_buffer_locked(second_handle, &second_index);
@@ -1094,13 +1227,13 @@ int64_t display_virtio_gpu_test_run(uint64_t output_handle_value)
     rc = (int)destroy_buffer(session_index, first_handle);
     if (rc) { goto fail; }
     first_handle = 0;
-    rc = (int)release_session(session_object, test_pid);
+    rc = (int)release_session(session_object, test_pid, DISPLAY_ABI_VERSION);
     if (rc) { goto fail; }
     log_text("PASS: VirtIO-GPU two-buffer replacement, safe backing release, resource teardown, and reset\n");
     return 0;
 
 fail:
-    if (session_object) { (void)release_session(session_object, test_pid); }
+    if (session_object) { (void)release_session(session_object, test_pid, DISPLAY_ABI_VERSION); }
     return rc ? rc : -DISPLAY_ERR_UNCERTAIN;
 }
 #endif
@@ -1123,6 +1256,7 @@ static int64_t query_buffer(uint32_t session_index, struct display_buffer_query 
 }
 
 static int64_t take_event(uint32_t session_index, uint64_t session_handle_value,
+                          uint16_t version,
                           uint64_t address, uint32_t size, union display_request *request,
                           bool wait)
 {
@@ -1192,7 +1326,7 @@ static int64_t take_event(uint32_t session_index, uint64_t session_handle_value,
 
         struct display_event *output = (struct display_event *)request->bytes;
         *output = event;
-        output->header.size = size; output->header.version = DISPLAY_ABI_VERSION;
+        output->header.size = size; output->header.version = version;
         if (!request_write(address, size, request)) {
             flags = lock_display();
             session = &sessions[session_index];
@@ -1223,7 +1357,7 @@ static int64_t take_event(uint32_t session_index, uint64_t session_handle_value,
     }
 }
 
-static int64_t release_session(uint64_t handle, uint64_t pid)
+static int64_t release_session(uint64_t handle, uint64_t pid, uint16_t version)
 {
     uint32_t session_index, output_index, device_index;
     struct display_backend_ops const *ops;
@@ -1233,6 +1367,7 @@ static int64_t release_session(uint64_t handle, uint64_t pid)
     if (!rc) {
         struct display_session *session = &sessions[session_index];
         if (session->owner_pid != pid) { rc = -SEYRIX_ERR_ACCESS; }
+        else if (session->abi_version != version) { rc = -DISPLAY_ERR_NOTSUP; }
         else if (session->operations || session->waiter || session->event_reserved) { rc = -SEYRIX_ERR_BUSY; }
         else if (session->output_slot >= DISPLAY_MAX_OUTPUTS || !outputs[session->output_slot].used) {
             rc = -DISPLAY_ERR_STALE;
@@ -1260,10 +1395,12 @@ static int64_t release_session_storage(uint32_t session_index, uint32_t output_i
     uint32_t slots[DISPLAY_MAX_BUFFERS_PER_SESSION] = {0};
     uint32_t count = 0;
     uint64_t allocated = 0;
+    uint16_t version;
     irq_state flags = lock_display();
     if (!sessions[session_index].used || !sessions[session_index].closing) {
         unlock_display(flags); return -DISPLAY_ERR_STALE;
     }
+    version = sessions[session_index].abi_version;
     if (sessions[session_index].operations) { unlock_display(flags); return -SEYRIX_ERR_BUSY; }
     for (uint32_t i = session_index * DISPLAY_MAX_BUFFERS_PER_SESSION;
          i < (session_index + 1) * DISPLAY_MAX_BUFFERS_PER_SESSION; ++i) {
@@ -1287,6 +1424,9 @@ static int64_t release_session_storage(uint32_t session_index, uint32_t output_i
     for (uint32_t i = 0; i < count; ++i) { retire_buffer_locked(slots[i]); }
     if (sessions[session_index].bytes_used >= allocated) { sessions[session_index].bytes_used -= allocated; }
     if (memory_used >= allocated) { memory_used -= allocated; }
+    if (version == DISPLAY_ABI_VERSION_2) {
+        if (memory_used_v2 >= allocated) { memory_used_v2 -= allocated; }
+    } else if (memory_used_v1 >= allocated) { memory_used_v1 -= allocated; }
     if (outputs[output_index].used && outputs[output_index].session_slot == session_index) {
         outputs[output_index].active_buffer = 0;
         outputs[output_index].session_slot = DISPLAY_SESSION_NONE;
@@ -1302,14 +1442,14 @@ static int64_t release_session_storage(uint32_t session_index, uint32_t output_i
 
 static int64_t dispatch_session(uint64_t operation, uint64_t handle, uint64_t address,
                                 struct process *process, union display_request *request,
-                                uint32_t size)
+                                uint32_t size, uint16_t version)
 {
     uint32_t index;
-    int64_t rc = session_enter(handle, process->pid, &index);
+    int64_t rc = session_enter(handle, process->pid, version, &index);
     if (rc) { return rc; }
     switch (operation) {
     case DISPLAY_BUFFER_CREATE:
-        rc = allocate_buffer(index, (struct display_buffer_create *)request->bytes,
+        rc = allocate_buffer(index, version, (struct display_buffer_create *)request->bytes,
                              &((struct display_buffer_create *)request->bytes)->buffer_handle);
         break;
     case DISPLAY_BUFFER_COPY:
@@ -1326,7 +1466,8 @@ static int64_t dispatch_session(uint64_t operation, uint64_t handle, uint64_t ad
         break;
     case DISPLAY_EVENT_POLL:
     case DISPLAY_EVENT_WAIT:
-        rc = take_event(index, handle, address, size, request, operation == DISPLAY_EVENT_WAIT);
+        rc = take_event(index, handle, version, address, size, request,
+                        operation == DISPLAY_EVENT_WAIT);
         break;
     default:
         rc = -SEYRIX_ERR_INVAL;
@@ -1340,26 +1481,41 @@ int64_t display_syscall(struct syscall_frame *frame, struct process *process)
 {
     if (!frame || !process_has_capability(process, PROCESS_CAP_DISPLAY)) { return -SEYRIX_ERR_ACCESS; }
     uint64_t operation = frame->rdi, primary = frame->rsi, address = frame->rdx;
-    uint32_t expected;
+    uint32_t expected_v1, expected_v2;
     switch (operation) {
-    case DISPLAY_ENUM_DEVICES: expected = sizeof(struct display_enum_device); break;
-    case DISPLAY_ENUM_OUTPUTS: expected = sizeof(struct display_enum_output); break;
-    case DISPLAY_QUERY_OUTPUT: expected = sizeof(struct display_query_output); break;
-    case DISPLAY_ENUM_MODES: expected = sizeof(struct display_enum_mode); break;
-    case DISPLAY_QUERY_CAPS: expected = sizeof(struct display_query_caps); break;
-    case DISPLAY_SESSION_ACQUIRE: expected = sizeof(struct display_session_acquire); break;
-    case DISPLAY_SESSION_RELEASE: expected = sizeof(struct display_session_release); break;
-    case DISPLAY_BUFFER_CREATE: expected = sizeof(struct display_buffer_create); break;
-    case DISPLAY_BUFFER_COPY: expected = sizeof(struct display_buffer_copy); break;
-    case DISPLAY_BUFFER_DESTROY: expected = sizeof(struct display_buffer_destroy); break;
-    case DISPLAY_PRESENT: expected = sizeof(struct display_present); break;
-    case DISPLAY_BUFFER_QUERY: expected = sizeof(struct display_buffer_query); break;
-    case DISPLAY_EVENT_POLL: case DISPLAY_EVENT_WAIT: expected = sizeof(struct display_event); break;
+    case DISPLAY_ENUM_DEVICES:
+        expected_v1 = expected_v2 = sizeof(struct display_enum_device); break;
+    case DISPLAY_ENUM_OUTPUTS:
+        expected_v1 = expected_v2 = sizeof(struct display_enum_output); break;
+    case DISPLAY_QUERY_OUTPUT:
+        expected_v1 = expected_v2 = sizeof(struct display_query_output); break;
+    case DISPLAY_ENUM_MODES:
+        expected_v1 = expected_v2 = sizeof(struct display_enum_mode); break;
+    case DISPLAY_QUERY_CAPS:
+        expected_v1 = sizeof(struct display_query_caps);
+        expected_v2 = sizeof(struct display_query_caps_v2); break;
+    case DISPLAY_SESSION_ACQUIRE:
+        expected_v1 = expected_v2 = sizeof(struct display_session_acquire); break;
+    case DISPLAY_SESSION_RELEASE:
+        expected_v1 = expected_v2 = sizeof(struct display_session_release); break;
+    case DISPLAY_BUFFER_CREATE:
+        expected_v1 = expected_v2 = sizeof(struct display_buffer_create); break;
+    case DISPLAY_BUFFER_COPY:
+        expected_v1 = expected_v2 = sizeof(struct display_buffer_copy); break;
+    case DISPLAY_BUFFER_DESTROY:
+        expected_v1 = expected_v2 = sizeof(struct display_buffer_destroy); break;
+    case DISPLAY_PRESENT:
+        expected_v1 = expected_v2 = sizeof(struct display_present); break;
+    case DISPLAY_BUFFER_QUERY:
+        expected_v1 = expected_v2 = sizeof(struct display_buffer_query); break;
+    case DISPLAY_EVENT_POLL: case DISPLAY_EVENT_WAIT:
+        expected_v1 = expected_v2 = sizeof(struct display_event); break;
     default: return -SEYRIX_ERR_INVAL;
     }
     union display_request request;
     uint32_t size;
-    int64_t rc = request_read(address, expected, &request, &size);
+    uint16_t abi_version;
+    int64_t rc = request_read(address, expected_v1, expected_v2, &request, &size, &abi_version);
     if (rc) { return rc; }
     bool write_back = false;
     switch (operation) {
@@ -1368,51 +1524,55 @@ int64_t display_syscall(struct syscall_frame *frame, struct process *process)
                          (struct display_enum_device *)request.bytes);
         write_back = !rc; break;
     case DISPLAY_ENUM_OUTPUTS:
-        rc = enum_output(primary, ((struct display_enum_output *)request.bytes)->index,
+        rc = enum_output(primary, abi_version, ((struct display_enum_output *)request.bytes)->index,
                          (struct display_enum_output *)request.bytes);
         write_back = !rc; break;
     case DISPLAY_QUERY_OUTPUT:
-        rc = read_output_info(primary, (struct display_query_output *)request.bytes);
+        rc = read_output_info(primary, abi_version, (struct display_query_output *)request.bytes);
         write_back = !rc; break;
     case DISPLAY_ENUM_MODES:
-        rc = enum_mode(primary, ((struct display_enum_mode *)request.bytes)->index,
+        rc = enum_mode(primary, abi_version, ((struct display_enum_mode *)request.bytes)->index,
                        (struct display_enum_mode *)request.bytes);
         write_back = !rc; break;
     case DISPLAY_QUERY_CAPS:
-        rc = query_caps(primary, (struct display_query_caps *)request.bytes);
+        rc = abi_version == DISPLAY_ABI_VERSION_2 ?
+             query_caps_v2(primary, (struct display_query_caps_v2 *)request.bytes) :
+             query_caps(primary, abi_version, (struct display_query_caps *)request.bytes);
         write_back = !rc; break;
     case DISPLAY_SESSION_ACQUIRE:
-        rc = acquire_session(primary, process->pid, (struct display_session_acquire *)request.bytes);
+        rc = acquire_session(primary, process->pid, abi_version,
+                             (struct display_session_acquire *)request.bytes);
         write_back = !rc; break;
     case DISPLAY_SESSION_RELEASE:
-        rc = release_session(primary, process->pid);
+        rc = release_session(primary, process->pid, abi_version);
         break;
     case DISPLAY_BUFFER_CREATE: case DISPLAY_BUFFER_COPY: case DISPLAY_BUFFER_DESTROY:
     case DISPLAY_PRESENT: case DISPLAY_BUFFER_QUERY:
-        rc = dispatch_session(operation, primary, address, process, &request, size);
+        rc = dispatch_session(operation, primary, address, process, &request, size, abi_version);
         write_back = !rc && operation != DISPLAY_BUFFER_COPY && operation != DISPLAY_BUFFER_DESTROY;
         break;
     case DISPLAY_EVENT_POLL: case DISPLAY_EVENT_WAIT:
-        rc = dispatch_session(operation, primary, address, process, &request, size);
+        rc = dispatch_session(operation, primary, address, process, &request, size, abi_version);
         break;
     default:
         rc = -SEYRIX_ERR_INVAL;
         break;
     }
+    if (write_back) { ((struct display_abi_header *)request.bytes)->version = abi_version; }
     if (write_back && !request_write(address, size, &request)) {
         if (operation == DISPLAY_SESSION_ACQUIRE) {
             struct display_session_acquire *acquire = (struct display_session_acquire *)request.bytes;
-            (void)release_session(acquire->session_handle, process->pid);
+            (void)release_session(acquire->session_handle, process->pid, abi_version);
         } else if (operation == DISPLAY_BUFFER_CREATE) {
             struct display_buffer_create *create = (struct display_buffer_create *)request.bytes;
             struct display_buffer_destroy cleanup = {
-                { sizeof(cleanup), DISPLAY_ABI_VERSION, 0 }, create->buffer_handle
+                { sizeof(cleanup), abi_version, 0 }, create->buffer_handle
             };
             union display_request cleanup_request;
             memset(&cleanup_request, 0, sizeof(cleanup_request));
             *(struct display_buffer_destroy *)cleanup_request.bytes = cleanup;
             (void)dispatch_session(DISPLAY_BUFFER_DESTROY, primary, address, process,
-                                   &cleanup_request, sizeof(cleanup));
+                                   &cleanup_request, sizeof(cleanup), abi_version);
         }
         return -SEYRIX_ERR_FAULT;
     }

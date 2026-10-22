@@ -15,6 +15,11 @@ __declspec(dllexport) int dma_host_validate(void)
     boot_info.hhdm=(uint64_t)memory-4096; boot_info.count=1;
     boot_info.regions[0]=(struct memory_region){.base=4096,.length=sizeof(memory),.type=MEMORY_USABLE};
     pmm_init(); uint64_t before=pmm_free_count();
+    CHECK(!pmm_alloc_page_preserving(before) && pmm_free_count()==before);
+    uint64_t reserved_floor=pmm_alloc_page_preserving(before-1);
+    CHECK(reserved_floor && pmm_free_count()==before-1 &&
+          !pmm_alloc_page_preserving(before-1) && pmm_free_page(reserved_floor) &&
+          pmm_free_count()==before);
     uint64_t pinned=pmm_alloc_page();
     CHECK(pinned && pmm_pin_page(pinned) && pmm_pin_page(pinned) && pmm_pin_page(pinned));
     CHECK(!pmm_pin_page(pinned) && pmm_free_page(pinned) && !pmm_free_page(pinned) &&

@@ -17,7 +17,7 @@
 
 #define VGPU_MMIO_BASE UINT64_C(0xffffffffb1000000)
 #define VGPU_MMIO_STRIDE UINT64_C(0x10000)
-#define VGPU_COMMAND_DMA_PAGES 6u
+#define VGPU_COMMAND_DMA_PAGES ((VGPU_ATTACH_REQUEST_MAX_BYTES + PAGE_SIZE - 1) / PAGE_SIZE)
 #define VGPU_RESPONSE_DMA_PAGES 1u
 #define VGPU_RING_DMA_PAGES 1u
 #define VGPU_COMMAND_TIMEOUT_NS UINT64_C(5000000000)
@@ -25,6 +25,12 @@
 #define PCI_COMMAND_MEMORY UINT16_C(0x0002)
 #define PCI_COMMAND_BUS_MASTER UINT16_C(0x0004)
 #define PCI_COMMAND_INTX_DISABLE UINT16_C(0x0400)
+
+_Static_assert(VGPU_MAX_BACKING_PAGES == DISPLAY_V2_MAX_BUFFER_BYTES / PAGE_SIZE,
+               "VirtIO-GPU backing ledger covers one ABI v2 maximum buffer");
+_Static_assert(VGPU_COMMAND_DMA_PAGES * PAGE_SIZE >= VGPU_ATTACH_REQUEST_MAX_BYTES &&
+               (VGPU_COMMAND_DMA_PAGES - 1) * PAGE_SIZE < VGPU_ATTACH_REQUEST_MAX_BYTES,
+               "VirtIO-GPU command DMA exactly covers maximum attach request");
 
 struct virtio_gpu_state {
     struct pci_device pci;
@@ -536,7 +542,8 @@ static int64_t backend_prepare_buffer(void *context, uint64_t output_handle,
     if (!state || output_handle != state->output_handle || width != state->width ||
         height != state->height || format != DISPLAY_FORMAT_XRGB8888 ||
         stride != state->stride || stride != width * 4u ||
-        byte_size != (uint64_t)stride * height) { return -DISPLAY_ERR_NOTSUP; }
+        byte_size != (uint64_t)stride * height ||
+        byte_size > DISPLAY_V2_MAX_BUFFER_BYTES) { return -DISPLAY_ERR_NOTSUP; }
     return 0;
 }
 
@@ -548,7 +555,9 @@ static int64_t backend_submit(void *context, const struct display_submit_request
         submit->stride != state->stride || submit->format != DISPLAY_FORMAT_XRGB8888 ||
         submit->stride != submit->width * 4u ||
         submit->byte_size != (uint64_t)submit->stride * submit->height ||
-        !submit->page_physical || !submit->page_count) { return -DISPLAY_ERR_NOTSUP; }
+        submit->byte_size > DISPLAY_V2_MAX_BUFFER_BYTES ||
+        !submit->page_physical || !submit->page_count ||
+        submit->page_count > VGPU_MAX_BACKING_PAGES) { return -DISPLAY_ERR_NOTSUP; }
     if (state->session_handle && state->session_handle != submit->session_handle) {
         return -DISPLAY_ERR_STALE;
     }
@@ -728,8 +737,10 @@ static bool initialize_output(struct virtio_gpu_state *state, uint32_t *edid_rea
     if (scanout == VGPU_MAX_SCANOUTS) { return false; }
     uint32_t width = info->scanouts[scanout].rect.width;
     uint32_t height = info->scanouts[scanout].rect.height;
-    if (!width || width > 1280 || !height || height > 1024 || width > UINT32_MAX / 4u ||
-        (uint64_t)width * height * 4u > DISPLAY_MAX_BUFFER_BYTES) { return false; }
+    if (!width || width > DISPLAY_V2_MAX_WIDTH || !height || height > DISPLAY_V2_MAX_HEIGHT ||
+        width > UINT32_MAX / 4u || (uint64_t)width * height * 4u > DISPLAY_V2_MAX_BUFFER_BYTES) {
+        return false;
+    }
     state->scanout_id = scanout;
     state->width = width; state->height = height; state->stride = width * 4u;
     log_text("VirtIO-GPU enabled scanout: "); log_hex("width ", width); log_hex("height ", height);

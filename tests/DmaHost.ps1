@@ -7,4 +7,4 @@ foreach ($source in @('kernel/core/string.c','kernel/memory/pmm.c','kernel/memor
 }
 Invoke-Tool $tools.Lld (@('-flavor','link','/dll','/noentry','/nodefaultlib',"/out:$script:Build/dma_host.dll")+$objects)
 $python=if ($env:SEYRIX_PYTHON) {$env:SEYRIX_PYTHON} else {Join-Path $env:USERPROFILE '.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe'}
-Invoke-Tool $python @('-c',"import ctypes; d=ctypes.CDLL(r'$script:Build/dma_host.dll'); n=d.dma_host_validate(); assert not n, f'dma_host.c:{n}'; print('PASS: PMM pin saturation, DMA ownership transitions, constrained allocation, stale handles, SG teardown, and permanent uncertain-DMA quarantine.')")
+Invoke-Tool $python @('-c',"import ctypes; d=ctypes.CDLL(r'$script:Build/dma_host.dll'); n=d.dma_host_validate(); assert not n, f'dma_host.c:{n}'; print('PASS: PMM reserve-preserving allocation, pin saturation, DMA ownership transitions, constrained allocation, stale handles, SG teardown, and permanent uncertain-DMA quarantine.')")

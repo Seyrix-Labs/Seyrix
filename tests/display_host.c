@@ -15,7 +15,7 @@
 #define USER_BYTES (8u * 1024u * 1024u)
 #define REQUEST_ADDRESS (USER_BASE + 0x200u)
 #define SOURCE_ADDRESS (USER_BASE + 0x10000u)
-#define HOST_PMM_PAGES 8192u
+#define HOST_PMM_PAGES 40000u
 #define CHECK(expression) do { if (!(expression)) { return __LINE__; } } while (0)
 
 _Static_assert(PROCESS_CAP_ALL == 31u, "normal administrator capability mask");
@@ -26,6 +26,7 @@ struct boot_info boot_info;
 static uint8_t host_user[USER_BYTES];
 static _Alignas(4096) uint8_t host_pages[HOST_PMM_PAGES * 4096u];
 static bool host_page_used[HOST_PMM_PAGES];
+static uint64_t host_free_pages = HOST_PMM_PAGES;
 static int64_t fail_alloc_after = -1;
 static uint64_t fail_copy_from_at, fail_copy_to_at, host_ticks;
 static bool irq_enabled = true;
@@ -64,7 +65,10 @@ uint64_t pmm_alloc_page(void)
     if (fail_alloc_after == 0) { fail_alloc_after = -1; return 0; }
     if (fail_alloc_after > 0) { --fail_alloc_after; }
     for (uint32_t i = 0; i < HOST_PMM_PAGES; ++i) {
-        if (!host_page_used[i]) { host_page_used[i] = true; return (uint64_t)(i + 1) * PAGE_SIZE; }
+        if (!host_page_used[i]) {
+            host_page_used[i] = true; --host_free_pages;
+            return (uint64_t)(i + 1) * PAGE_SIZE;
+        }
     }
     return 0;
 }
@@ -74,14 +78,18 @@ bool pmm_free_page(uint64_t physical)
     if (!physical || (physical & (PAGE_SIZE - 1))) { return false; }
     uint64_t index = physical / PAGE_SIZE - 1;
     if (index >= HOST_PMM_PAGES || !host_page_used[index]) { return false; }
-    host_page_used[index] = false; return true;
+    host_page_used[index] = false; ++host_free_pages; return true;
+}
+
+uint64_t pmm_alloc_page_preserving(uint64_t minimum_free_pages)
+{
+    if (host_free_pages <= minimum_free_pages) { return 0; }
+    return pmm_alloc_page();
 }
 
 uint64_t pmm_free_count(void)
 {
-    uint64_t free_pages = 0;
-    for (uint32_t i = 0; i < HOST_PMM_PAGES; ++i) { free_pages += !host_page_used[i]; }
-    return free_pages;
+    return host_free_pages;
 }
 
 static bool user_range(uint64_t address, size_t length)
@@ -130,17 +138,22 @@ static int64_t call(struct process *process, uint64_t operation, uint64_t handle
 static void request_header(struct display_abi_header *header, uint32_t size)
 { *header = (struct display_abi_header){size, DISPLAY_ABI_VERSION, 0}; }
 
-static int64_t open_session(uint64_t output, uint64_t *mode_out, uint64_t *generation_out,
-                            uint64_t *session_out)
+static void request_header_version(struct display_abi_header *header, uint32_t size,
+                                   uint16_t version)
+{ *header = (struct display_abi_header){size, version, 0}; }
+
+static int64_t open_session_mode_version(uint64_t output, uint16_t version, uint32_t mode_index,
+                                         uint64_t *mode_out, uint64_t *generation_out,
+                                         uint64_t *session_out)
 {
     struct display_enum_mode mode = {0};
-    request_header(&mode.header, sizeof(mode)); mode.index = 0;
+    request_header_version(&mode.header, sizeof(mode), version); mode.index = mode_index;
     if (!usercopy_to(REQUEST_ADDRESS, &mode, sizeof(mode))) { return -SEYRIX_ERR_FAULT; }
     int64_t rc = call(&privileged, DISPLAY_ENUM_MODES, output, REQUEST_ADDRESS);
     if (rc) { return rc; }
     if (!usercopy_from(&mode, REQUEST_ADDRESS, sizeof(mode))) { return -SEYRIX_ERR_FAULT; }
     struct display_session_acquire acquire = {0};
-    request_header(&acquire.header, sizeof(acquire));
+    request_header_version(&acquire.header, sizeof(acquire), version);
     acquire.mode_handle = mode.handle; acquire.mode_generation = mode.mode_generation;
     if (!usercopy_to(REQUEST_ADDRESS, &acquire, sizeof(acquire))) { return -SEYRIX_ERR_FAULT; }
     rc = call(&privileged, DISPLAY_SESSION_ACQUIRE, output, REQUEST_ADDRESS);
@@ -151,12 +164,22 @@ static int64_t open_session(uint64_t output, uint64_t *mode_out, uint64_t *gener
     return 0;
 }
 
-static int64_t create_buffer(struct process *process, uint64_t session, uint32_t width,
+static int64_t open_session_version(uint64_t output, uint16_t version,
+                                   uint64_t *mode_out, uint64_t *generation_out,
+                                   uint64_t *session_out)
+{ return open_session_mode_version(output, version, 0, mode_out, generation_out, session_out); }
+
+static int64_t open_session(uint64_t output, uint64_t *mode_out, uint64_t *generation_out,
+                            uint64_t *session_out)
+{ return open_session_version(output, DISPLAY_ABI_VERSION, mode_out, generation_out, session_out); }
+
+static int64_t create_buffer_version(struct process *process, uint64_t session, uint16_t version,
+                             uint32_t width,
                              uint32_t height, uint32_t stride, uint64_t *handle,
                              uint64_t *byte_size)
 {
     struct display_buffer_create request = {0};
-    request_header(&request.header, sizeof(request));
+    request_header_version(&request.header, sizeof(request), version);
     request.width = width; request.height = height;
     request.stride = stride; request.format = DISPLAY_FORMAT_XRGB8888;
     if (!usercopy_to(REQUEST_ADDRESS, &request, sizeof(request))) { return -SEYRIX_ERR_FAULT; }
@@ -166,6 +189,12 @@ static int64_t create_buffer(struct process *process, uint64_t session, uint32_t
     *handle = request.buffer_handle; *byte_size = request.byte_size;
     return 0;
 }
+
+static int64_t create_buffer(struct process *process, uint64_t session, uint32_t width,
+                             uint32_t height, uint32_t stride, uint64_t *handle,
+                             uint64_t *byte_size)
+{ return create_buffer_version(process, session, DISPLAY_ABI_VERSION, width, height, stride,
+                               handle, byte_size); }
 
 static int64_t copy_buffer(struct process *process, uint64_t session, uint64_t buffer,
                            uint64_t source, uint64_t size)
@@ -207,10 +236,29 @@ static int64_t release_session_call(struct process *process, uint64_t session)
     return call(process, DISPLAY_SESSION_RELEASE, session, REQUEST_ADDRESS);
 }
 
+static int64_t release_session_call_version(struct process *process, uint64_t session,
+                                            uint16_t version)
+{
+    struct display_session_release request = {0};
+    request_header_version(&request.header, sizeof(request), version);
+    if (!usercopy_to(REQUEST_ADDRESS, &request, sizeof(request))) { return -SEYRIX_ERR_FAULT; }
+    return call(process, DISPLAY_SESSION_RELEASE, session, REQUEST_ADDRESS);
+}
+
 static int64_t destroy_buffer(struct process *process, uint64_t session, uint64_t buffer)
 {
     struct display_buffer_destroy request = {0};
     request_header(&request.header, sizeof(request)); request.buffer_handle = buffer;
+    if (!usercopy_to(REQUEST_ADDRESS, &request, sizeof(request))) { return -SEYRIX_ERR_FAULT; }
+    return call(process, DISPLAY_BUFFER_DESTROY, session, REQUEST_ADDRESS);
+}
+
+static int64_t destroy_buffer_version(struct process *process, uint64_t session,
+                                      uint64_t buffer, uint16_t version)
+{
+    struct display_buffer_destroy request = {0};
+    request_header_version(&request.header, sizeof(request), version);
+    request.buffer_handle = buffer;
     if (!usercopy_to(REQUEST_ADDRESS, &request, sizeof(request))) { return -SEYRIX_ERR_FAULT; }
     return call(process, DISPLAY_BUFFER_DESTROY, session, REQUEST_ADDRESS);
 }
@@ -242,7 +290,12 @@ __declspec(dllexport) int display_host_test(void)
     request_header(&device.header, sizeof(device) - 1);
     CHECK(usercopy_to(REQUEST_ADDRESS, &device, sizeof(device)));
     CHECK(call(&privileged, DISPLAY_ENUM_DEVICES, 0, REQUEST_ADDRESS) == -SEYRIX_ERR_INVAL);
-    request_header(&device.header, sizeof(device)); device.header.version = 2;
+    request_header_version(&device.header, sizeof(device), DISPLAY_ABI_VERSION_2);
+    CHECK(usercopy_to(REQUEST_ADDRESS, &device, sizeof(device)));
+    CHECK(call(&privileged, DISPLAY_ENUM_DEVICES, 0, REQUEST_ADDRESS) == 0);
+    CHECK(usercopy_from(&device, REQUEST_ADDRESS, sizeof(device)) &&
+          device.header.version == DISPLAY_ABI_VERSION_2 && device.total == 1);
+    request_header_version(&device.header, sizeof(device), 3);
     CHECK(usercopy_to(REQUEST_ADDRESS, &device, sizeof(device)));
     CHECK(call(&privileged, DISPLAY_ENUM_DEVICES, 0, REQUEST_ADDRESS) == -DISPLAY_ERR_NOTSUP);
     request_header(&device.header, sizeof(device)); device.header.flags = 1;
@@ -254,7 +307,8 @@ __declspec(dllexport) int display_host_test(void)
     memset(host_user + (REQUEST_ADDRESS - USER_BASE) + sizeof(device), 0, 8);
     CHECK(call(&privileged, DISPLAY_ENUM_DEVICES, 0, REQUEST_ADDRESS) == 0);
     CHECK(usercopy_from(&device, REQUEST_ADDRESS, sizeof(device)));
-    CHECK(device.total == 1 && device.handle && device.output_count == 2);
+    CHECK(device.header.version == DISPLAY_ABI_VERSION && device.total == 1 &&
+          device.handle && device.output_count == 3);
     memset(host_user + (REQUEST_ADDRESS - USER_BASE) + sizeof(device), 0x5a, 8);
     CHECK(call(&privileged, DISPLAY_ENUM_DEVICES, 0, REQUEST_ADDRESS) == -SEYRIX_ERR_INVAL);
     CHECK(call(&privileged, DISPLAY_ENUM_DEVICES, 0, USER_BASE + USER_BYTES + 8) == -SEYRIX_ERR_FAULT);
@@ -264,18 +318,9 @@ __declspec(dllexport) int display_host_test(void)
     CHECK(usercopy_to(REQUEST_ADDRESS, &output, sizeof(output)));
     CHECK(call(&privileged, DISPLAY_ENUM_OUTPUTS, device.handle, REQUEST_ADDRESS) == 0);
     CHECK(usercopy_from(&output, REQUEST_ADDRESS, sizeof(output)));
-    CHECK(output.total == 2 && output.handle && output.mode_handle &&
+    CHECK(output.total == 3 && output.handle && output.mode_handle &&
           output.mode_generation == 1 && output.width == 1280 && output.height == 1024);
     uint64_t primary = output.handle, primary_mode = output.mode_handle, primary_generation = output.mode_generation;
-
-    struct display_query_caps caps = {0};
-    request_header(&caps.header, sizeof(caps));
-    CHECK(usercopy_to(REQUEST_ADDRESS, &caps, sizeof(caps)));
-    CHECK(call(&privileged, DISPLAY_QUERY_CAPS, primary, REQUEST_ADDRESS) == 0);
-    CHECK(usercopy_from(&caps, REQUEST_ADDRESS, sizeof(caps)));
-    CHECK((caps.capabilities & DISPLAY_CAP_COPY_SUBMIT) != 0);
-    CHECK(!(caps.capabilities & (DISPLAY_CAP_VBLANK_EVENTS | DISPLAY_CAP_HARDWARE_PAGE_FLIP)));
-    CHECK(caps.max_buffer_bytes == DISPLAY_MAX_BUFFER_BYTES && caps.event_queue_depth == 32);
 
     struct display_enum_output second_output = {0};
     request_header(&second_output.header, sizeof(second_output)); second_output.index = 1;
@@ -283,6 +328,135 @@ __declspec(dllexport) int display_host_test(void)
     CHECK(call(&privileged, DISPLAY_ENUM_OUTPUTS, device.handle, REQUEST_ADDRESS) == 0);
     CHECK(usercopy_from(&second_output, REQUEST_ADDRESS, sizeof(second_output)));
     uint64_t secondary = second_output.handle;
+    struct display_enum_output third_output = {0};
+    request_header(&third_output.header, sizeof(third_output)); third_output.index = 2;
+    CHECK(usercopy_to(REQUEST_ADDRESS, &third_output, sizeof(third_output)));
+    CHECK(call(&privileged, DISPLAY_ENUM_OUTPUTS, device.handle, REQUEST_ADDRESS) == 0);
+    CHECK(usercopy_from(&third_output, REQUEST_ADDRESS, sizeof(third_output)));
+    uint64_t tertiary = third_output.handle;
+
+    struct display_query_caps caps = {0};
+    request_header(&caps.header, sizeof(caps));
+    caps.reserved = UINT64_C(0xa5a55a5a12345678);
+    CHECK(usercopy_to(REQUEST_ADDRESS, &caps, sizeof(caps)));
+    CHECK(call(&privileged, DISPLAY_QUERY_CAPS, primary, REQUEST_ADDRESS) == 0);
+    CHECK(usercopy_from(&caps, REQUEST_ADDRESS, sizeof(caps)));
+    CHECK((caps.capabilities & DISPLAY_CAP_COPY_SUBMIT) != 0);
+    CHECK(!(caps.capabilities & (DISPLAY_CAP_VBLANK_EVENTS | DISPLAY_CAP_HARDWARE_PAGE_FLIP)));
+    CHECK(caps.max_buffer_bytes == DISPLAY_MAX_BUFFER_BYTES && caps.event_queue_depth == 32 &&
+          caps.reserved == UINT64_C(0xa5a55a5a12345678));
+
+    struct display_query_caps_v2 caps_v2 = {0};
+    request_header_version(&caps_v2.header, sizeof(caps_v2), DISPLAY_ABI_VERSION_2);
+    caps_v2.object_handle = primary;
+    CHECK(usercopy_to(REQUEST_ADDRESS, &caps_v2, sizeof(caps_v2)));
+    CHECK(call(&privileged, DISPLAY_QUERY_CAPS, primary, REQUEST_ADDRESS) == 0);
+    CHECK(usercopy_from(&caps_v2, REQUEST_ADDRESS, sizeof(caps_v2)) &&
+          caps_v2.header.version == DISPLAY_ABI_VERSION_2 && caps_v2.max_width == 3840 &&
+          caps_v2.max_height == 2160 && caps_v2.max_stride == 16384 &&
+          caps_v2.max_buffer_bytes == UINT64_C(32) * 1024 * 1024 &&
+          caps_v2.max_session_bytes == UINT64_C(96) * 1024 * 1024 &&
+          caps_v2.max_global_bytes == UINT64_C(112) * 1024 * 1024 &&
+          caps_v2.max_combined_display_bytes == UINT64_C(128) * 1024 * 1024 &&
+          caps_v2.free_reserve_bytes == DISPLAY_FREE_RESERVE_BYTES && caps_v2.page_size == PAGE_SIZE);
+
+    struct display_enum_mode modes_v1 = {0};
+    request_header(&modes_v1.header, sizeof(modes_v1));
+    CHECK(usercopy_to(REQUEST_ADDRESS, &modes_v1, sizeof(modes_v1)));
+    CHECK(call(&privileged, DISPLAY_ENUM_MODES, primary, REQUEST_ADDRESS) == 0);
+    CHECK(usercopy_from(&modes_v1, REQUEST_ADDRESS, sizeof(modes_v1)) && modes_v1.total == 2);
+    struct display_enum_mode modes_v2 = {0};
+    request_header_version(&modes_v2.header, sizeof(modes_v2), DISPLAY_ABI_VERSION_2);
+    modes_v2.index = 4;
+    CHECK(usercopy_to(REQUEST_ADDRESS, &modes_v2, sizeof(modes_v2)));
+    CHECK(call(&privileged, DISPLAY_ENUM_MODES, primary, REQUEST_ADDRESS) == 0);
+    CHECK(usercopy_from(&modes_v2, REQUEST_ADDRESS, sizeof(modes_v2)) && modes_v2.total == 5 &&
+          modes_v2.width == 3840 && modes_v2.height == 2160 && modes_v2.handle);
+
+    struct display_session_acquire wrong_version_acquire = {0};
+    request_header(&wrong_version_acquire.header, sizeof(wrong_version_acquire));
+    wrong_version_acquire.mode_handle = modes_v2.handle;
+    wrong_version_acquire.mode_generation = modes_v2.mode_generation;
+    CHECK(usercopy_to(REQUEST_ADDRESS, &wrong_version_acquire, sizeof(wrong_version_acquire)));
+    CHECK(call(&privileged, DISPLAY_SESSION_ACQUIRE, primary, REQUEST_ADDRESS) == -DISPLAY_ERR_NOTSUP);
+
+    uint64_t ignored, bytes;
+    uint64_t v2_mode, v2_generation, v2_session;
+    CHECK(open_session_mode_version(primary, DISPLAY_ABI_VERSION_2, 4,
+                                    &v2_mode, &v2_generation, &v2_session) == 0);
+    CHECK(v2_mode == modes_v2.handle && v2_generation == modes_v2.mode_generation);
+    memset(&caps, 0, sizeof(caps)); request_header(&caps.header, sizeof(caps));
+    caps.object_handle = v2_session;
+    CHECK(usercopy_to(REQUEST_ADDRESS, &caps, sizeof(caps)));
+    CHECK(call(&privileged, DISPLAY_QUERY_CAPS, v2_session, REQUEST_ADDRESS) == -DISPLAY_ERR_NOTSUP);
+    memset(&caps_v2, 0, sizeof(caps_v2));
+    request_header_version(&caps_v2.header, sizeof(caps_v2), DISPLAY_ABI_VERSION_2);
+    caps_v2.object_handle = v2_session;
+    CHECK(usercopy_to(REQUEST_ADDRESS, &caps_v2, sizeof(caps_v2)));
+    CHECK(call(&privileged, DISPLAY_QUERY_CAPS, v2_session, REQUEST_ADDRESS) == 0);
+    CHECK(usercopy_from(&caps_v2, REQUEST_ADDRESS, sizeof(caps_v2)) &&
+          caps_v2.object_handle == v2_session && caps_v2.header.version == DISPLAY_ABI_VERSION_2);
+    CHECK(create_buffer_version(&privileged, v2_session, DISPLAY_ABI_VERSION_2,
+                                3840, 2160, 15360, &ignored, &bytes) == 0);
+    CHECK(bytes == UINT64_C(3840) * 2160 * 4 && pmm_free_count() == baseline - 8100);
+    CHECK(create_buffer_version(&privileged, v2_session, DISPLAY_ABI_VERSION_2,
+                                3840, 2160, 16384, &ignored, &bytes) == -SEYRIX_ERR_NOMEM);
+    CHECK(create_buffer_version(&privileged, v2_session, DISPLAY_ABI_VERSION_2,
+                                3841, 2160, 15364, &ignored, &bytes) == -SEYRIX_ERR_INVAL);
+    CHECK(create_buffer_version(&privileged, v2_session, DISPLAY_ABI_VERSION_2,
+                                3840, 2160, 16388, &ignored, &bytes) == -SEYRIX_ERR_INVAL);
+    struct display_buffer_query version_mismatch_query;
+    CHECK(query_buffer(&privileged, v2_session, ignored, &version_mismatch_query) ==
+          -DISPLAY_ERR_NOTSUP);
+    uint64_t v2_buffer_a = ignored, v2_buffer_b, v2_buffer_c;
+    CHECK(create_buffer_version(&privileged, v2_session, DISPLAY_ABI_VERSION_2,
+                                3840, 2160, 15360, &v2_buffer_b, &bytes) == 0);
+    CHECK(create_buffer_version(&privileged, v2_session, DISPLAY_ABI_VERSION_2,
+                                3840, 2160, 15360, &v2_buffer_c, &bytes) == 0);
+    CHECK(pmm_free_count() == baseline - 24300);
+    CHECK(create_buffer_version(&privileged, v2_session, DISPLAY_ABI_VERSION_2,
+                                3840, 2160, 15360, &ignored, &bytes) == -SEYRIX_ERR_NOMEM);
+    CHECK(release_session_call(&privileged, v2_session) == -DISPLAY_ERR_NOTSUP);
+
+    uint64_t second_v2_mode, second_v2_generation, second_v2_session;
+    CHECK(open_session_mode_version(secondary, DISPLAY_ABI_VERSION_2, 3,
+                                    &second_v2_mode, &second_v2_generation,
+                                    &second_v2_session) == 0);
+    CHECK(second_v2_mode && second_v2_generation == v2_generation);
+    CHECK(create_buffer_version(&privileged, second_v2_session, DISPLAY_ABI_VERSION_2,
+                                3840, 2160, 15360, &ignored, &bytes) == -SEYRIX_ERR_NOMEM);
+    CHECK(pmm_free_count() == baseline - 24300);
+    CHECK(release_session_call_version(&privileged, second_v2_session,
+                                       DISPLAY_ABI_VERSION_2) == 0);
+
+    uint64_t coexist_mode, coexist_generation, coexist_session;
+    CHECK(open_session(secondary, &coexist_mode, &coexist_generation, &coexist_session) == 0);
+    uint64_t coexist_a, coexist_b;
+    CHECK(create_buffer(&privileged, coexist_session, 1280, 1024, 5120,
+                        &coexist_a, &bytes) == 0);
+    CHECK(bytes == DISPLAY_MAX_BUFFER_BYTES);
+    CHECK(create_buffer(&privileged, coexist_session, 1280, 1024, 5120,
+                        &coexist_b, &bytes) == 0);
+    CHECK(bytes == DISPLAY_MAX_BUFFER_BYTES);
+    uint64_t legacy_global_mode, legacy_global_generation, legacy_global_session;
+    CHECK(open_session(tertiary, &legacy_global_mode, &legacy_global_generation,
+                       &legacy_global_session) == 0);
+    uint64_t legacy_global_a, legacy_global_b;
+    CHECK(create_buffer(&privileged, legacy_global_session, 1280, 1024, 5120,
+                        &legacy_global_a, &bytes) == 0);
+    CHECK(create_buffer(&privileged, legacy_global_session, 1280, 1024, 5120,
+                        &legacy_global_b, &bytes) == -SEYRIX_ERR_NOMEM);
+    CHECK(destroy_buffer(&privileged, legacy_global_session, legacy_global_a) == 0);
+    CHECK(release_session_call(&privileged, legacy_global_session) == 0);
+    CHECK(destroy_buffer(&privileged, coexist_session, coexist_a) == 0);
+    CHECK(destroy_buffer(&privileged, coexist_session, coexist_b) == 0);
+    CHECK(release_session_call(&privileged, coexist_session) == 0);
+    CHECK(pmm_free_count() == baseline - 24300);
+    CHECK(destroy_buffer_version(&privileged, v2_session, v2_buffer_a,
+                                 DISPLAY_ABI_VERSION_2) == 0);
+    CHECK(pmm_free_count() == baseline - 16200);
+    CHECK(release_session_call_version(&privileged, v2_session, DISPLAY_ABI_VERSION_2) == 0);
+    CHECK(pmm_free_count() == baseline);
 
     uint64_t mode, generation, session;
     CHECK(open_session(primary, &mode, &generation, &session) == 0);
@@ -292,12 +466,11 @@ __declspec(dllexport) int display_host_test(void)
     struct display_buffer_query query;
     CHECK(query_buffer(&other, session, 0, &query) == -SEYRIX_ERR_ACCESS);
 
-    uint64_t big_a, big_b, bytes;
+    uint64_t big_a, big_b;
     CHECK(create_buffer(&privileged, session, 1280, 1024, 5120, &big_a, &bytes) == 0);
     CHECK(bytes == DISPLAY_MAX_BUFFER_BYTES);
     CHECK(create_buffer(&privileged, session, 1280, 1024, 5120, &big_b, &bytes) == 0);
     CHECK(bytes == DISPLAY_MAX_BUFFER_BYTES);
-    uint64_t ignored;
     CHECK(create_buffer(&privileged, session, 1280, 1024, 5120, &ignored, &bytes) == -SEYRIX_ERR_NOMEM);
     CHECK(create_buffer(&privileged, session, 1280, 1024, 5124, &ignored, &bytes) == -SEYRIX_ERR_NOMEM);
     CHECK(create_buffer(&privileged, session, 1281, 1024, 5124, &ignored, &bytes) == -SEYRIX_ERR_INVAL);

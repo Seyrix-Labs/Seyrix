@@ -153,6 +153,12 @@ static uint64_t alloc_pages_below(unsigned int pages, uint64_t limit)
 
 uint64_t pmm_alloc_page(void)
 { irq_state f=arch_irq_save(); uint64_t p=alloc_page(); arch_irq_restore(f); return p; }
+uint64_t pmm_alloc_page_preserving(uint64_t minimum_free_pages)
+{
+    irq_state f=arch_irq_save();
+    uint64_t p=free_frames>minimum_free_pages ? alloc_page() : 0;
+    arch_irq_restore(f); return p;
+}
 bool pmm_free_page(uint64_t physical)
 { irq_state f=arch_irq_save(); bool ok=free_page(physical); arch_irq_restore(f); return ok; }
 bool pmm_pin_page(uint64_t physical)

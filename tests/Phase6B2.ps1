@@ -36,21 +36,22 @@ foreach ($legacy in @($false,$true)) {
                 do {
                     $text=''; if (Test-Path -LiteralPath $serial) { $text=[string](Get-Content -LiteralPath $serial -Raw) }
                     $text=$text -replace '\x1b\[[0-9;=]*[A-Za-z]',''
-                    if ($uefi -and $ram -eq 64 -and ($text -like '*PANIC: High memory allocator: Out of memory*') -and ($text -notlike '*Seyrix Kernel*')) {
+                    $classificationText=$text -replace '\x1b\[[0-9;=]*$',''
+                    if ($uefi -and $ram -eq 64 -and ($classificationText -like '*PANIC: High memory allocator: Out of memory*') -and ($classificationText -notlike '*Seyrix Kernel*')) {
                         @{status='UNSUPPORTED';layer='Limine';ramMiB=64} | ConvertTo-Json | Set-Content "$directory/$tag-unsupported.json"
                         Write-Host "UNSUPPORTED: $tag pre-kernel Limine failure; not a Seyrix pass."; break
                     }
                     # Firmware serial output can end mid-message. Wait only for
                     # a prefix of the known pre-kernel failure, within this boot's
                     # deadline; never classify a partial panic as unsupported.
-                    if ($uefi -and $ram -eq 64 -and $text -notlike '*Seyrix Kernel*' -and
-                        $text -match '(PANIC:[^\r\n]*)$' -and
+                    if ($uefi -and $ram -eq 64 -and $classificationText -notlike '*Seyrix Kernel*' -and
+                        $classificationText -match '(PANIC:[^\r\n]*)$' -and
                         'PANIC: High memory allocator: Out of memory'.StartsWith($Matches[1].TrimEnd()) -and
                         !$qemu.HasExited -and [DateTime]::UtcNow -lt $until) {
                         Start-Sleep -Milliseconds 100
                         continue
                     }
-                    if ($text -match 'PANIC|SEYRIX EXCEPTION') { throw $text }
+                    if ($classificationText -match 'PANIC|SEYRIX EXCEPTION') { throw $classificationText }
                     if (($text -like '*PASS: Phase6B2 complete runtime tests.*')) {
                         $values=@{status='PASS';backend=$(if ($legacy) {'legacy'} else {'ecam'});firmware=$(if ($uefi) {'UEFI'} else {'BIOS'});ramMiB=$ram}
                         foreach ($label in @('PMM baseline','PMM final','architecture page-table frames','config pages','bridges','released IRQ handles','quarantined vectors final','live BAR pages final')) {
