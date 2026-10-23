@@ -13,7 +13,9 @@ struct pci_probe_quarantine {
 static struct pci_probe_quarantine probe_quarantines[PCI_PROBE_QUARANTINE_LIMIT];
 static bool probe_quarantine_overflow;
 static struct spinlock probe_quarantine_lock = SPINLOCK_INIT;
+#if !defined(SEYRIX_FRAMEBUFFER_OWNERSHIP_DIAGNOSTIC)
 static struct spinlock bar_probe_lock = SPINLOCK_INIT;
+#endif
 
 static bool same_function(const struct pci_probe_quarantine *entry, struct pci_device device)
 {
@@ -32,6 +34,7 @@ bool pci_resource_probe_quarantined(struct pci_device device)
     return quarantined;
 }
 
+#if !defined(SEYRIX_FRAMEBUFFER_OWNERSHIP_DIAGNOSTIC)
 static void quarantine_probe_resource(struct pci_device device)
 {
     irq_state flags = spin_lock_irqsave(&probe_quarantine_lock);
@@ -56,6 +59,7 @@ static void quarantine_probe_resource(struct pci_device device)
     }
     spin_unlock_irqrestore(&probe_quarantine_lock, flags);
 }
+#endif
 
 void pci_command(struct pci_device d, uint16_t command)
 {
@@ -164,6 +168,7 @@ bool pci_decode_mmio_bar(uint32_t low, uint32_t high, uint32_t ml, uint32_t mh, 
     *bar = (struct pci_bar){.base=base,.size=size,.assigned=true,.size_known=true,
                             .wide=wide,.prefetchable=(low & 8)!=0}; return true;
 }
+#if !defined(SEYRIX_FRAMEBUFFER_OWNERSHIP_DIAGNOSTIC)
 static bool probe_bar_size_locked(struct pci_device d, unsigned int index,
                                   bool require_mmio, struct pci_bar *bar)
 {
@@ -265,13 +270,20 @@ static bool probe_bar_size_locked(struct pci_device d, unsigned int index,
         (wide && high_mask == high)) { return false; }
     return pci_decode_mmio_bar(low, high, low_mask, high_mask, bar);
 }
+#endif
 
 bool pci_probe_mmio_bar_size(struct pci_device d, unsigned int index, struct pci_bar *bar)
 {
+#if defined(SEYRIX_FRAMEBUFFER_OWNERSHIP_DIAGNOSTIC)
+    (void)d; (void)index; (void)bar;
+    pci_diagnostic_note_bar_probe_attempt();
+    return false;
+#else
     irq_state flags = spin_lock_irqsave(&bar_probe_lock);
     bool result = probe_bar_size_locked(d, index, true, bar);
     spin_unlock_irqrestore(&bar_probe_lock, flags);
     return result;
+#endif
 }
 void pci_self_test(void)
 {
@@ -342,10 +354,16 @@ bool pci_probe_capabilities(struct pci_device d, uint8_t *msi, uint8_t *msix)
 }
 bool pci_probe_bar_size(struct pci_device d, unsigned int index, struct pci_bar *bar)
 {
+#if defined(SEYRIX_FRAMEBUFFER_OWNERSHIP_DIAGNOSTIC)
+    (void)d; (void)index; (void)bar;
+    pci_diagnostic_note_bar_probe_attempt();
+    return false;
+#else
     irq_state flags = spin_lock_irqsave(&bar_probe_lock);
     bool result = probe_bar_size_locked(d, index, false, bar);
     spin_unlock_irqrestore(&bar_probe_lock, flags);
     return result;
+#endif
 }
 
 bool pci_find_capability(struct pci_device d, uint8_t id, uint8_t *location)

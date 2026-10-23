@@ -278,8 +278,10 @@ void vmm_init(void)
     if (!vmm_query_page(rsp, &mapping) || !mapping.writable || mapping.executable) {
         kernel_panic("Boot stack absent from owned page tables");
     }
+#if !defined(SEYRIX_FRAMEBUFFER_OWNERSHIP_DIAGNOSTIC)
     framebuffer_map();
     framebuffer_probe_prepared();
+#endif
     /* A CR3 reload does not flush global translations. Drop inherited PGE
      * before switching; Seyrix does not create global entries in Phase 1. */
     /* General-register-only user ABI: do not inherit enabled extended state.
@@ -287,12 +289,16 @@ void vmm_init(void)
     cr4 &= ~((UINT64_C(1) << 7) | (UINT64_C(1) << 9) |
              (UINT64_C(1) << 10) | (UINT64_C(1) << 18));
     __asm__ volatile ("mov %0, %%cr4" : : "r"(cr4) : "memory");
+#if !defined(SEYRIX_FRAMEBUFFER_OWNERSHIP_DIAGNOSTIC)
     framebuffer_probe_switching();
+#endif
     boot_checkpoint(BOOT_PAGING,BOOT_ENTER);
     __asm__ volatile ("mov %0, %%cr3" : : "r"(root) : "memory");
     active = true;
+#if !defined(SEYRIX_FRAMEBUFFER_OWNERSHIP_DIAGNOSTIC)
     framebuffer_probe_switched();
     framebuffer_owned();
+#endif
     boot_checkpoint(BOOT_PAGING,BOOT_DONE);
     uint64_t cr0;
     __asm__ volatile ("mov %%cr0, %0" : "=r"(cr0));

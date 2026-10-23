@@ -60,6 +60,11 @@ bool pci_request_interrupt_ex(struct pci_device device,irq_handler handler,void 
 struct pci_irq_accounting { uint64_t live, released, quarantined, table_pages, architecture_frames; };
 void pci_interrupt_accounting(struct pci_irq_accounting *out);
 bool pci_bar_region(const struct pci_bar *bar,unsigned int bir,uint64_t offset,uint64_t bytes,uint64_t *physical);
+#if defined(SEYRIX_FRAMEBUFFER_OWNERSHIP_DIAGNOSTIC)
+uint64_t pci_diagnostic_config_write_attempts(void);
+uint64_t pci_diagnostic_bar_probe_attempts(void);
+void pci_diagnostic_note_bar_probe_attempt(void);
+#endif
 enum pci_irq_mode { PCI_IRQ_INTX=1, PCI_IRQ_MSI=2, PCI_IRQ_MSIX=4, PCI_IRQ_DEFAULT=7 };
 bool pci_request_interrupt(struct pci_device device, irq_handler handler, void *context,
                            unsigned int allowed, struct pci_irq **handle);

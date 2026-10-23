@@ -18,6 +18,7 @@ static struct limine_framebuffer screen;
 static uint64_t physical, length, map_start, map_end;
 static bool owned_mapping;
 static uint64_t selected_index;
+static uint64_t framebuffer_count;
 static void checkpoint(char stage, uint8_t r, uint8_t g, uint8_t b);
 static volatile uint8_t *pixels;
 static bool graphics_mode, graphics_writer;
@@ -104,6 +105,7 @@ void framebuffer_early(const struct limine_framebuffer_response *response, uint6
     if (response->revision > 1 || !response->framebuffers || !response->framebuffer_count || response->framebuffer_count > 64) {
         log_text("FB rejected: response revision/count/pointer.\n"); return;
     }
+    framebuffer_count = response->framebuffer_count;
     if (!vmm_boot_range((uint64_t)response->framebuffers, response->framebuffer_count * sizeof(void *), hhdm, false)) {
         log_text("FB rejected: inherited descriptor-list mapping.\n"); return;
     }
@@ -270,9 +272,23 @@ static void text(const char *message, uint64_t x, uint64_t y, unsigned int scale
 }
 
 bool framebuffer_available(void) { return pixels && length; }
+#if defined(SEYRIX_FRAMEBUFFER_OWNERSHIP_DIAGNOSTIC)
+bool framebuffer_ownership_observe(struct framebuffer_ownership_observation *out)
+{
+    if (!out || !length || !pixels || !framebuffer_count) { return false; }
+    *out = (struct framebuffer_ownership_observation){
+        .physical=physical, .bytes=length, .width=screen.width, .height=screen.height,
+        .pitch=screen.pitch, .bpp=screen.bpp, .selected_index=selected_index,
+        .framebuffer_count=framebuffer_count
+    };
+    return true;
+}
+#endif
 void framebuffer_checkpoint_status(unsigned int stage, unsigned int event, unsigned int last)
 {
-#if !SEYRIX_EARLY_FB && !SEYRIX_CONSOLE_VISIBILITY && !SEYRIX_STARTUP_STOP
+#if defined(SEYRIX_FRAMEBUFFER_OWNERSHIP_DIAGNOSTIC)
+    (void)stage; (void)event; (void)last;
+#elif !SEYRIX_EARLY_FB && !SEYRIX_CONSOLE_VISIBILITY && !SEYRIX_STARTUP_STOP
     if (!pixels || !length) { return; }
     char label[]="BOOT 00 E0 LAST 00";
     label[5]=(char)('0'+stage/10); label[6]=(char)('0'+stage%10);
@@ -290,6 +306,10 @@ void framebuffer_checkpoint_status(unsigned int stage, unsigned int event, unsig
 
 static void checkpoint(char stage, uint8_t r, uint8_t g, uint8_t b)
 {
+#if defined(SEYRIX_FRAMEBUFFER_OWNERSHIP_DIAGNOSTIC)
+    (void)stage; (void)r; (void)g; (void)b;
+    return;
+#else
     char label[] = "FB CHECKPOINT A\n";
     label[14] = stage;
     log_text(label);
@@ -305,6 +325,7 @@ static void checkpoint(char stage, uint8_t r, uint8_t g, uint8_t b)
         for (uint64_t x = 0; x < screen.width; ++x) { pixel(x, y, color); }
     }
     __asm__ volatile ("sfence" : : : "memory");
+#endif
 }
 
 void framebuffer_boot_message(void)

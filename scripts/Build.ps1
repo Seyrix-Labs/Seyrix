@@ -1,4 +1,4 @@
-param([switch]$Patriot4KActivation, [switch]$Patriot4KActivationVerifier, [switch]$Patriot4KActivationFixture, [switch]$Patriot4KActivationVerifierFixture, [switch]$Patriot4KCandidate, [switch]$Patriot4KVerifier, [switch]$GraphicsTest, [switch]$DisplayTest, [switch]$VirtioGpuTest, [switch]$NoFramebuffer, [switch]$PhysicalAcceptance, [switch]$PhysicalPartitionPreflight, [switch]$PhysicalBootTrace, [ValidateRange(0,8)][int]$ConsoleVisibility=0, [ValidateRange(0,24)][int]$StartupCheckpoint=0, [ValidateRange(0,20)][int]$DescriptorCheckpoint=0, [switch]$EarlyFramebufferDiagnostic, [ValidateRange(0,11)][int]$BootCheckpoint=11, [switch]$NvmeDiagnostic, [switch]$DisableNvme, [switch]$PanicTest, [switch]$Regression, [switch]$UsbPoll, [switch]$Phase6B1, [switch]$Phase6B2, [switch]$Phase7A, [switch]$PciLegacy, [switch]$PciIrqDeliveryTest,
+param([switch]$Patriot4KActivation, [switch]$Patriot4KActivationVerifier, [switch]$Patriot4KActivationFixture, [switch]$Patriot4KActivationVerifierFixture, [switch]$Patriot4KCandidate, [switch]$Patriot4KVerifier, [switch]$GraphicsTest, [switch]$DisplayTest, [switch]$VirtioGpuTest, [switch]$FramebufferOwnershipDiagnostic, [switch]$NoFramebuffer, [switch]$PhysicalAcceptance, [switch]$PhysicalPartitionPreflight, [switch]$PhysicalBootTrace, [ValidateRange(0,8)][int]$ConsoleVisibility=0, [ValidateRange(0,24)][int]$StartupCheckpoint=0, [ValidateRange(0,20)][int]$DescriptorCheckpoint=0, [switch]$EarlyFramebufferDiagnostic, [ValidateRange(0,11)][int]$BootCheckpoint=11, [switch]$NvmeDiagnostic, [switch]$DisableNvme, [switch]$PanicTest, [switch]$Regression, [switch]$UsbPoll, [switch]$Phase6B1, [switch]$Phase6B2, [switch]$Phase7A, [switch]$PciLegacy, [switch]$PciIrqDeliveryTest,
     [ValidateSet('None','Bar','Reset','Cnr','Capability','CommandError','CompletionTimeout')]
     [string]$UsbFault='None',
     [ValidateSet('Default','MSI','INTx')][string]$NvmeIrq='Default',
@@ -19,6 +19,11 @@ $runWriter=$Patriot4KActivation -or $Patriot4KActivationFixture
 $runVerifier=$Patriot4KActivationVerifier -or $Patriot4KActivationVerifierFixture
 $runFixture=$Patriot4KActivationFixture -or $Patriot4KActivationVerifierFixture
 $profileSerial=if ($runFixture) {'QEMU4K-ACTIVATION-01'} else {'7FEF070A0C0800285881'}
+if ($FramebufferOwnershipDiagnostic) {
+    $unexpectedOwnershipArguments=@($PSBoundParameters.Keys | Where-Object { $_ -notin @('FramebufferOwnershipDiagnostic','LogLevel') })
+    if ($unexpectedOwnershipArguments.Count) { throw "FramebufferOwnershipDiagnostic is an exclusive build profile; unsupported overrides: $($unexpectedOwnershipArguments -join ', ')." }
+    $BootCheckpoint=0
+}
 if ($UsbStoragePhysicalPreflight) {
     $identityPinValues=@($UsbPreflightUsbVid,$UsbPreflightUsbPid,$UsbPreflightInquiryVendor,$UsbPreflightInquiryProduct,$UsbPreflightInquiryRevision)
     $hasIdentityPin=[bool]($identityPinValues | Where-Object { $_ })
@@ -211,7 +216,8 @@ $rebootVerifierBuildRoot=Join-Path $script:Build 'usb-storage-reboot-verifier'
 $physicalPreflightBuildRoot=Join-Path $script:Build 'usb-storage-physical-preflight'
 $experimentalBuildRoot=Join-Path $script:Build 'usb-write-experimental'
 $virtioGpuTestBuildRoot=Join-Path $script:Build 'virtio-gpu-test'
-$buildRoot=if ($UsbStorageWriteExperimental) {$experimentalBuildRoot} elseif ($UsbStorageRebootVerifier) {$rebootVerifierBuildRoot} elseif ($UsbStoragePhysicalPreflight) {$physicalPreflightBuildRoot} elseif ($VirtioGpuTest) {$virtioGpuTestBuildRoot} else {$script:Build}
+$framebufferOwnershipBuildRoot=Join-Path $script:Build 'framebuffer-ownership-diagnostic'
+$buildRoot=if ($UsbStorageWriteExperimental) {$experimentalBuildRoot} elseif ($UsbStorageRebootVerifier) {$rebootVerifierBuildRoot} elseif ($UsbStoragePhysicalPreflight) {$physicalPreflightBuildRoot} elseif ($FramebufferOwnershipDiagnostic) {$framebufferOwnershipBuildRoot} elseif ($VirtioGpuTest) {$virtioGpuTestBuildRoot} else {$script:Build}
 $temporaryBuild = Join-Path $buildRoot '.tmp/build'
 if (Test-Path -LiteralPath $temporaryBuild) {
     if (!$VirtioGpuTest) { Remove-Item -LiteralPath $temporaryBuild -Recurse -Force }
@@ -288,7 +294,7 @@ if ($DescriptorCheckpoint -and (!$EarlyFramebufferDiagnostic -or $BootCheckpoint
 if ($StartupCheckpoint -and (!$EarlyFramebufferDiagnostic -or $BootCheckpoint -ne 0 -or $DescriptorCheckpoint -or !$DisableNvme -or $NvmeDiagnostic -or $Regression -or $Phase7A -or $Phase6B1 -or $Phase6B2 -or $PanicTest -or $Test -ne 'Normal')) { throw 'StartupCheckpoint requires EarlyFramebufferDiagnostic, BootCheckpoint 0, DisableNvme and the normal startup path.' }
 # A failed build must leave no usable stale deliverable.
 if ($ConsoleVisibility -and ($EarlyFramebufferDiagnostic -or $StartupCheckpoint -or $DescriptorCheckpoint -or !$DisableNvme -or $NvmeDiagnostic -or $Regression -or $Phase7A -or $Phase6B1 -or $Phase6B2 -or $PanicTest -or $Test -ne 'Normal')) { throw 'ConsoleVisibility requires DisableNvme and ordinary startup without early fills, startup checkpoints or alternate test modes.' }
-foreach ($name in $(if ($UsbStorageWriteExperimental) {@('seyrix-kernel.elf','kernel.map','initramfs.sxr','seyrix-usb-write-experimental.iso','experimental-build.json')} elseif ($UsbStorageRebootVerifier) {@('seyrix-kernel.elf','kernel.map','seyrix-usb-storage-reboot-verifier.iso','verifier-build.json')} elseif ($UsbStoragePhysicalPreflight) {@('seyrix-kernel.elf','kernel.map','initramfs.sxr','seyrix-usb-physical-preflight.iso','physical-preflight-build.json')} elseif ($VirtioGpuTest) {@('seyrix-kernel.elf','kernel.map','initramfs.sxr','virtio-gpu-test-build.json')} else {@('seyrix-kernel.elf','libseyrix.o','hello.elf','abihello.elf','filetest.elf','fatfiletest.elf','sh.elf','ttytest.elf','ttyfault.elf','ttyprogress.elf','sxfstest.elf','initramfs.sxr','seyrix.iso')})) {
+foreach ($name in $(if ($UsbStorageWriteExperimental) {@('seyrix-kernel.elf','kernel.map','initramfs.sxr','seyrix-usb-write-experimental.iso','experimental-build.json')} elseif ($UsbStorageRebootVerifier) {@('seyrix-kernel.elf','kernel.map','seyrix-usb-storage-reboot-verifier.iso','verifier-build.json')} elseif ($UsbStoragePhysicalPreflight) {@('seyrix-kernel.elf','kernel.map','initramfs.sxr','seyrix-usb-physical-preflight.iso','physical-preflight-build.json')} elseif ($FramebufferOwnershipDiagnostic) {@('seyrix-kernel.elf','kernel.map','initramfs.sxr','seyrix-framebuffer-ownership-diagnostic.iso','framebuffer-ownership-build.json')} elseif ($VirtioGpuTest) {@('seyrix-kernel.elf','kernel.map','initramfs.sxr','virtio-gpu-test-build.json')} else {@('seyrix-kernel.elf','libseyrix.o','hello.elf','abihello.elf','filetest.elf','fatfiletest.elf','sh.elf','ttytest.elf','ttyfault.elf','ttyprogress.elf','sxfstest.elf','initramfs.sxr','seyrix.iso')})) {
     $outputPath = Join-Path $buildRoot $name
     # New-Image publishes the production ISO only after validating its staged replacement.
     if (!$UsbStorageWriteExperimental -and !$UsbStorageRebootVerifier -and !$UsbStoragePhysicalPreflight -and $name -ceq 'seyrix.iso') { continue }
@@ -372,6 +378,20 @@ if ($UsbStorageRebootVerifier) {
         'kernel/drivers/usb/usb_preflight_support.c'
     )
 }
+if ($FramebufferOwnershipDiagnostic) {
+    # Positive allowlist: the guest can inspect firmware-provided framebuffer
+    # metadata and passive PCI state only. GPU, DMA, storage, display activation,
+    # and scheduler sources are not linked into this diagnostic image.
+    $sources = @(
+        'kernel/arch/x86_64/boot.c','kernel/arch/x86_64/serial.c','kernel/arch/x86_64/cpu.S',
+        'kernel/arch/x86_64/descriptors.c','kernel/arch/x86_64/interrupts.S','kernel/arch/x86_64/paging.c',
+        'kernel/arch/x86_64/irq_state.c','kernel/arch/x86_64/physical.c','kernel/arch/x86_64/pci.c',
+        'kernel/core/main.c','kernel/core/framebuffer_ownership.c','kernel/core/framebuffer_ownership_support.c','kernel/core/boot_checkpoint.c',
+        'kernel/core/panic.c','kernel/core/log.c','kernel/core/string.c','kernel/memory/pmm.c',
+        'kernel/interrupts/exceptions.c','kernel/drivers/framebuffer.c','kernel/drivers/pci.c',
+        'kernel/firmware/acpi.c','kernel/firmware/acpi_boot.c','kernel/firmware/acpi_routing.c'
+    )
+}
 if ($PanicTest -and $Test -ne 'Normal') { throw 'PanicTest cannot be combined with another test mode.' }
 $flags = @('--target=x86_64-unknown-none-elf', '-ffreestanding', '-fno-stack-protector',
     '-fno-pic', '-fno-pie', '-mno-red-zone', '-mcmodel=kernel', '-mgeneral-regs-only',
@@ -382,7 +402,8 @@ $flags += "-DSEYRIX_LOG_LEVEL=$logLevelValue"
 if ($GraphicsTest) { $flags += '-DSEYRIX_GRAPHICS_TEST' }
 if ($DisplayTest) { $flags += '-DSEYRIX_DISPLAY_TEST=1' }
 if ($VirtioGpuTest) { $flags += '-DSEYRIX_VIRTIO_GPU_TEST=1' }
-if ($UsbStorageRebootVerifier -or $UsbStoragePhysicalPreflight) { $flags += @('-ffunction-sections','-fdata-sections') }
+if ($FramebufferOwnershipDiagnostic) { $flags += '-DSEYRIX_FRAMEBUFFER_OWNERSHIP_DIAGNOSTIC=1' }
+if ($UsbStorageRebootVerifier -or $UsbStoragePhysicalPreflight -or $FramebufferOwnershipDiagnostic) { $flags += @('-ffunction-sections','-fdata-sections') }
 foreach ($source in $sources) {
     $object = Join-Path $temporaryBuild (($source -replace '[/\\.]', '_') + '.o')
     $arguments = $flags
@@ -458,7 +479,7 @@ foreach ($source in $sources) {
     Invoke-Tool $tools.Clang ($arguments + @('-c', "$script:Root/$source", '-o', $object))
     $objects += $object
 }
-Invoke-Tool $tools.Lld (@('-m', 'elf_x86_64', '-static', '--no-undefined', '--fatal-warnings') + $(if ($UsbStorageRebootVerifier -or $UsbStoragePhysicalPreflight) {@('--gc-sections')} else {@()} ) + @(
+Invoke-Tool $tools.Lld (@('-m', 'elf_x86_64', '-static', '--no-undefined', '--fatal-warnings') + $(if ($UsbStorageRebootVerifier -or $UsbStoragePhysicalPreflight -or $FramebufferOwnershipDiagnostic) {@('--gc-sections')} else {@()} ) + @(
     '-z', 'max-page-size=0x1000', '-z', 'noexecstack', '-T', "$script:Root/kernel/arch/x86_64/linker.ld",
     '-Map', (Join-Path $buildRoot 'kernel.map'), '-o', (Join-Path $buildRoot 'seyrix-kernel.elf')) + $objects)
 if ($UsbStorageRebootVerifier) {
@@ -540,6 +561,44 @@ if ($UsbStoragePhysicalPreflight) {
     & "$PSScriptRoot/New-Image.ps1" -UsbStoragePhysicalPreflight -PhysicalPreflightOutputRoot $buildRoot
     if (!$?) { throw 'USB physical preflight ISO packaging failed.' }
     Write-Host "Built isolated read-only USB physical preflight at $(Join-Path $buildRoot 'seyrix-usb-physical-preflight.iso')."
+    return
+}
+if ($FramebufferOwnershipDiagnostic) {
+    [IO.File]::WriteAllBytes((Join-Path $buildRoot 'initramfs.sxr'),[byte[]]::new(64))
+    $mapPath=Join-Path $buildRoot 'kernel.map'
+    $mapText=Get-Content -LiteralPath $mapPath -Raw
+    $forbiddenSources=@($sources | Where-Object { $_ -match '(?i)(virtio_gpu|virtio_block|dma\.c|/nvme|/ahci|/storage|/display\.c|/graphics\.c|scheduler)' })
+    if ($forbiddenSources.Count) { throw "Framebuffer ownership allowlist contains forbidden source: $($forbiddenSources -join ', ')" }
+    $forbiddenSymbols=@('virtio_gpu_test_boot','virtio_gpu_init','virtio_block_init','dma_alloc','dma_allocate','nvme_init',
+        'ahci_init','display_init','framebuffer_map','framebuffer_owned','pci_probe_bar_size','pci_probe_mmio_bar_size')
+    foreach ($symbol in $forbiddenSymbols) {
+        if ($mapText -match "(?i)(?:^|[^\w])$([Regex]::Escape($symbol))(?:$|[^\w])") { throw "Framebuffer ownership link map contains forbidden symbol: $symbol" }
+    }
+    $script:FramebufferOwnershipLinkAudit=[ordered]@{
+        status='PASS'
+        source_allowlist=$sources
+        forbidden_sources_absent=@('virtio_gpu.c','virtio_block.c','dma.c','nvme.c','ahci.c','display.c','graphics.c','scheduler')
+        forbidden_symbols_absent=$forbiddenSymbols
+        kernel_map_sha256=(Get-FileHash -LiteralPath $mapPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
+    $ownershipMarker=[ordered]@{
+        read_only_framebuffer_ownership_diagnostic=$true
+        guest_run_id_source='QEMU fw_cfg read-only entry opt/org.seyrix/framebuffer-ownership/run-id'
+        pci_config_writes_hard_disabled=$true
+        active_bar_sizing_compiled_out=$true
+        framebuffer_aperture_mapping_and_painting_disabled=$true
+        contains_virtio_gpu_driver=$false
+        contains_dma_driver=$false
+        contains_storage_drivers=$false
+        source_allowlist=$sources
+        linked_symbol_audit=$script:FramebufferOwnershipLinkAudit
+        created_utc=[DateTimeOffset]::UtcNow.ToString('o')
+    }
+    $ownershipMarker | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $buildRoot 'framebuffer-ownership-build.json') -Encoding ascii
+    Remove-Item -LiteralPath $temporaryBuild -Recurse -Force
+    & "$PSScriptRoot/New-Image.ps1" -FramebufferOwnershipDiagnostic -OwnershipOutputRoot $buildRoot
+    if (!$?) { throw 'Framebuffer ownership diagnostic ISO packaging failed.' }
+    Write-Host "Built isolated read-only framebuffer ownership diagnostic at $(Join-Path $buildRoot 'seyrix-framebuffer-ownership-diagnostic.iso')."
     return
 }
 if ($VirtioGpuTest) {

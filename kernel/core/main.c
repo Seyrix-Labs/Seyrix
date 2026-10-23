@@ -36,6 +36,7 @@
 #include <seyrix/virtio_gpu.h>
 #endif
 
+#if !defined(SEYRIX_FRAMEBUFFER_OWNERSHIP_DIAGNOSTIC)
 static _Noreturn void phase1_on_stack(void)
 {
     boot_checkpoint(BOOT_STACK,BOOT_DONE);
@@ -442,7 +443,26 @@ static _Noreturn void phase1_on_stack(void)
 #endif
 #endif
 }
+#endif
 
+#if defined(SEYRIX_FRAMEBUFFER_OWNERSHIP_DIAGNOSTIC)
+void framebuffer_ownership_diagnostic_run(void);
+
+_Noreturn void kernel_main(void)
+{
+    log_text("SEYRIX Phase 9G.5B read-only framebuffer ownership diagnostic.\n");
+    arch_gdt_init();
+    arch_diagnostic_idt_init();
+    arch_tss_init();
+    arch_idt_init();
+    boot_memory_init();
+    pmm_init();
+    vmm_init();
+    acpi_init(boot_rsdp);
+    pci_config_init();
+    arch_enter_stack(vmm_stack_init(), framebuffer_ownership_diagnostic_run);
+}
+#else
 _Noreturn void kernel_main(void)
 {
 #ifdef SEYRIX_TEST_PANIC
@@ -505,3 +525,4 @@ _Noreturn void kernel_main(void)
     uint64_t stack = vmm_stack_init();
     arch_enter_stack(stack, phase1_on_stack);
 }
+#endif

@@ -11,6 +11,13 @@ static uint64_t pages[CONFIG_PAGES];
 static unsigned int page_count;
 static uint64_t scratch_page;
 static bool exhausted;
+#if defined(SEYRIX_FRAMEBUFFER_OWNERSHIP_DIAGNOSTIC)
+static uint64_t diagnostic_config_write_attempts;
+static uint64_t diagnostic_bar_probe_attempts;
+uint64_t pci_diagnostic_config_write_attempts(void) { return diagnostic_config_write_attempts; }
+uint64_t pci_diagnostic_bar_probe_attempts(void) { return diagnostic_bar_probe_attempts; }
+void pci_diagnostic_note_bar_probe_attempt(void) { ++diagnostic_bar_probe_attempts; }
+#endif
 static uint32_t port_read(uint16_t port, unsigned int width)
 {
     uint32_t value;
@@ -78,6 +85,11 @@ static bool access(struct pci_device d, unsigned int offset, unsigned int width,
                    uint32_t *value, bool write, bool legacy)
 {
     if (!value || !valid(d,offset,width,4096)) { return false; }
+#if defined(SEYRIX_FRAMEBUFFER_OWNERSHIP_DIAGNOSTIC)
+    /* The ownership image is read-only by construction. Reject every PCI
+     * configuration write before it can reach ECAM or mechanism #1. */
+    if (write) { ++diagnostic_config_write_attempts; return false; }
+#endif
 #if SEYRIX_PHASE6B2
     if (d.segment==0xfffe) {
         extern bool pci_fixture_access(unsigned int,unsigned int,uint32_t *,bool);
