@@ -80,6 +80,16 @@ bool arch_serial_write(const char *text)
     return true;
 }
 
+bool arch_serial_try_read(uint8_t *value)
+{
+    if (!serial_ready || !value) { return false; }
+    uint8_t status = inb(COM1 + 5);
+    if (status == 0xff) { serial_ready = false; return false; }
+    if (!(status & 1u)) { return false; }
+    *value = inb(COM1);
+    return true;
+}
+
 #ifdef SEYRIX_USB_STORAGE_FAULT_INJECTION
 bool arch_fault_control_read(uint8_t *value)
 {

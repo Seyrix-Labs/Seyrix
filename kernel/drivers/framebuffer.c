@@ -272,7 +272,6 @@ static void text(const char *message, uint64_t x, uint64_t y, unsigned int scale
 }
 
 bool framebuffer_available(void) { return pixels && length; }
-#if defined(SEYRIX_FRAMEBUFFER_OWNERSHIP_DIAGNOSTIC)
 bool framebuffer_ownership_observe(struct framebuffer_ownership_observation *out)
 {
     if (!out || !length || !pixels || !framebuffer_count) { return false; }
@@ -283,7 +282,18 @@ bool framebuffer_ownership_observe(struct framebuffer_ownership_observation *out
     };
     return true;
 }
-#endif
+
+bool framebuffer_mapping_stable(void)
+{
+    if (!owned_mapping || !pixels || !length || map_start >= map_end) { return false; }
+    for (uint64_t physical_page = map_start; physical_page < map_end; physical_page += 4096) {
+        struct page_mapping mapping;
+        if (!vmm_query_page(boot_info.hhdm + physical_page, &mapping) ||
+            mapping.physical != physical_page || !mapping.writable ||
+            mapping.executable || mapping.user) { return false; }
+    }
+    return true;
+}
 void framebuffer_checkpoint_status(unsigned int stage, unsigned int event, unsigned int last)
 {
 #if defined(SEYRIX_FRAMEBUFFER_OWNERSHIP_DIAGNOSTIC)

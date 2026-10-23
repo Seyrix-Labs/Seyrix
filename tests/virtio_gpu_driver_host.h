@@ -28,6 +28,8 @@ void virtio_gpu_driver_host_begin(volatile struct vgpu_common_cfg *common,
                                   volatile uint8_t *notify,
                                   uint32_t width, uint32_t height);
 bool virtio_gpu_driver_host_start(void);
+void virtio_gpu_driver_host_reset_model(void);
+void virtio_gpu_driver_host_rearm(void);
 int64_t virtio_gpu_driver_host_submit(const struct display_submit_request *request);
 int64_t virtio_gpu_driver_host_quiesce(uint64_t session_handle);
 #ifdef SEYRIX_VGPU_DISPLAY_CORE_HOST_TEST

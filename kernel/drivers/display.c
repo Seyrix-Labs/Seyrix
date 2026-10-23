@@ -452,6 +452,53 @@ int64_t display_register_output(uint64_t device, const struct display_output_spe
     return rc;
 }
 
+int64_t display_register_device_output(const struct display_device_spec *device,
+                                       const struct display_backend_ops *ops, void *context,
+                                       const struct display_output_spec *spec,
+                                       uint64_t *device_out, uint64_t *output_out)
+{
+    if (!device || !ops || !spec || !device_out || !output_out || !device->stable_id ||
+        !ops->validate_mode || !ops->prepare_buffer || !ops->submit || !ops->quiesce_session ||
+        !spec->stable_id || !spec->mode_count || spec->mode_count > DISPLAY_MAX_MODES) {
+        return -SEYRIX_ERR_INVAL;
+    }
+    for (uint32_t i = 0; i < spec->mode_count; ++i) {
+        if (!valid_mode_v2(&spec->modes[i])) { return -SEYRIX_ERR_INVAL; }
+    }
+
+    irq_state flags = lock_display();
+    uint32_t device_index = 0, output_index = 0;
+    int rc = allocate_device_locked(&device_index);
+    if (!rc) { rc = allocate_output_locked(&output_index); }
+    if (!rc) {
+        struct display_device *registered_device = &devices[device_index];
+        struct display_output *registered_output = &outputs[output_index];
+        registered_device->used = true;
+        registered_device->stable_id = device->stable_id;
+        registered_device->capabilities = device->capabilities | DISPLAY_CAP_COPY_SUBMIT;
+        registered_device->backend_type = device->backend_type;
+        registered_device->ops = ops;
+        registered_device->context = context;
+
+        registered_output->used = true;
+        registered_output->connected = true;
+        registered_output->device_slot = device_index;
+        registered_output->stable_id = spec->stable_id;
+        registered_output->capabilities = spec->capabilities | DISPLAY_CAP_COPY_SUBMIT;
+        registered_output->mode_count = spec->mode_count;
+        registered_output->mode_generation = 1;
+        registered_output->session_slot = DISPLAY_SESSION_NONE;
+        for (uint32_t i = 0; i < spec->mode_count; ++i) {
+            registered_output->modes[i].spec = spec->modes[i];
+        }
+        registered_device->output_count = 1;
+        *device_out = device_handle(device_index);
+        *output_out = output_handle(output_index);
+    }
+    unlock_display(flags);
+    return rc;
+}
+
 int64_t display_backend_output_changed(uint64_t handle, bool connected)
 {
     uint64_t waiter = 0;
@@ -1625,6 +1672,18 @@ bool display_reap(uint64_t pid)
 }
 
 #ifdef SEYRIX_DISPLAY_TEST
+void display_test_registration_counts(uint32_t *device_count, uint32_t *output_count)
+{
+    if (!device_count || !output_count) { return; }
+    uint32_t devices_used = 0, outputs_used = 0;
+    irq_state flags = lock_display();
+    for (uint32_t i = 0; i < DISPLAY_MAX_DEVICES; ++i) { devices_used += devices[i].used; }
+    for (uint32_t i = 0; i < DISPLAY_MAX_OUTPUTS; ++i) { outputs_used += outputs[i].used; }
+    unlock_display(flags);
+    *device_count = devices_used;
+    *output_count = outputs_used;
+}
+
 void display_test_force_next_generation(uint8_t type, uint32_t slot, uint32_t generation)
 {
     irq_state flags = lock_display();

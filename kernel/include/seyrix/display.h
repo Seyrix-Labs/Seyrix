@@ -72,12 +72,18 @@ int64_t display_register_device(const struct display_device_spec *device,
 int64_t display_register_output(uint64_t device_handle,
                                 const struct display_output_spec *output,
                                 uint64_t *output_handle);
+/* Publish a backend and its first output as one Display Core state change. */
+int64_t display_register_device_output(const struct display_device_spec *device,
+                                       const struct display_backend_ops *ops, void *context,
+                                       const struct display_output_spec *output,
+                                       uint64_t *device_handle, uint64_t *output_handle);
 int64_t display_backend_complete(const struct display_backend_completion *completion);
 int64_t display_backend_output_changed(uint64_t output_handle, bool connected);
 
 #ifdef SEYRIX_DISPLAY_TEST
 void display_test_boot(void);
 void display_test_force_next_generation(uint8_t type, uint32_t slot, uint32_t generation);
+void display_test_registration_counts(uint32_t *device_count, uint32_t *output_count);
 #endif
 #ifdef SEYRIX_VIRTIO_GPU_TEST
 int64_t display_virtio_gpu_test_run(uint64_t output_handle);

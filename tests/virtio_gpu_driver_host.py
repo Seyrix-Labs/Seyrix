@@ -24,5 +24,10 @@ elif len(sys.argv) == 3 and sys.argv[1] == "display-core":
     result = library.virtio_gpu_display_host_validate(scenarios[scenario_name])
     assert result == 0, f"virtio_gpu_driver_host.c:{result} ({scenario_name})"
     print(f"PASS: production Display Core process teardown and VirtIO-GPU {scenario_name} fault path.")
+elif len(sys.argv) == 2 and sys.argv[1] == "atomic-registration":
+    library = ctypes.CDLL(str(root / "build/virtio_gpu_display_host.dll"))
+    result = library.virtio_gpu_display_host_registration_atomic_validate()
+    assert result == 0, f"virtio_gpu_driver_host.c:{result} (atomic-registration)"
+    print("PASS: full output capacity rejects VirtIO-GPU device/output publication atomically.")
 else:
-    raise SystemExit("usage: virtio_gpu_driver_host.py [display-core <scenario>]")
+    raise SystemExit("usage: virtio_gpu_driver_host.py [display-core <scenario>|atomic-registration]")

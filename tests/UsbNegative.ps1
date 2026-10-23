@@ -2,7 +2,7 @@ param([ValidateSet('INTx','Both')][string]$IrqMode='INTx', [ValidateSet('Bar','R
 . "$PSScriptRoot/../scripts/Common.ps1"
 try {
     foreach ($fault in $Faults) {
-        & "$PSScriptRoot/../scripts/Build.ps1" -UsbFault $fault
+        & "$PSScriptRoot/../scripts/Build.ps1" -UsbFault $fault -LogLevel Debug
         & "$PSScriptRoot/../scripts/New-Image.ps1"
         $serial="$script:Build/phase6a-negative-$fault.log"
         if ($IrqMode -ne 'INTx') { $serial="$script:Build/phase6a-negative-$fault-$IrqMode.log" }

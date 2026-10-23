@@ -32,7 +32,7 @@
 #ifdef SEYRIX_DISPLAY_TEST
 #include <seyrix/display_test.h>
 #endif
-#ifdef SEYRIX_VIRTIO_GPU_TEST
+#if defined(SEYRIX_VIRTIO_GPU_TEST) || defined(SEYRIX_VIRTIO_GPU_PRODUCTION)
 #include <seyrix/virtio_gpu.h>
 #endif
 
@@ -144,6 +144,11 @@ static _Noreturn void phase1_on_stack(void)
     log_text("VirtIO-GPU test completed; entering idle loop.\n");
     for (;;) { arch_idle_wait(); }
 #else
+#ifdef SEYRIX_VIRTIO_GPU_PRODUCTION
+    if (!virtio_gpu_init()) {
+        log_text("VirtIO-GPU opt-in blocked by the ownership gate; Standard VGA remains active.\n");
+    }
+#endif
 #ifdef SEYRIX_DISPLAY_TEST
     display_test_boot();
 #endif

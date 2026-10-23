@@ -1,7 +1,9 @@
 #include <seyrix/abi.h>
+#include <seyrix/arch.h>
 #include <seyrix/boot.h>
 #include <seyrix/dma.h>
 #include <seyrix/display.h>
+#include <seyrix/framebuffer.h>
 #include <seyrix/log.h>
 #include <seyrix/memory.h>
 #include <seyrix/pci.h>
@@ -18,6 +20,7 @@
 #include "virtio_gpu_driver_host.h"
 #endif
 
+
 #define VGPU_MMIO_BASE UINT64_C(0xffffffffb1000000)
 #define VGPU_MMIO_STRIDE UINT64_C(0x10000)
 #define VGPU_COMMAND_DMA_PAGES ((VGPU_ATTACH_REQUEST_MAX_BYTES + PAGE_SIZE - 1) / PAGE_SIZE)
@@ -28,6 +31,29 @@
 #define PCI_COMMAND_MEMORY UINT16_C(0x0002)
 #define PCI_COMMAND_BUS_MASTER UINT16_C(0x0004)
 #define PCI_COMMAND_INTX_DISABLE UINT16_C(0x0400)
+#define GPU_FW_CFG_ENABLE "opt/org.seyrix/virtio-gpu/enable"
+#define GPU_FW_CFG_RUN_ID "opt/org.seyrix/virtio-gpu/run-id"
+#define GPU_FW_CFG_PROFILE "opt/org.seyrix/virtio-gpu/profile"
+#define GPU_PROFILE_ID "bios-pc-q35-9.2-tcg-single-v1"
+#define GPU_EXPECTED_BDF_BUS 0u
+#define GPU_EXPECTED_BDF_DEVICE 3u
+#define GPU_EXPECTED_VGA_DEVICE 2u
+#define GPU_EXPECTED_VGA_VENDOR UINT16_C(0x1234)
+#define GPU_EXPECTED_VGA_ID UINT16_C(0x1111)
+#define GPU_EXPECTED_VGA_BAR0 UINT64_C(0x00000000fd000000)
+#define GPU_EXPECTED_VGA_BAR0_SIZE UINT64_C(0x01000000)
+#define GPU_EXPECTED_BAR1 UINT64_C(0x00000000febf1000)
+#define GPU_EXPECTED_BAR1_SIZE UINT64_C(0x1000)
+#define GPU_EXPECTED_BAR4 UINT64_C(0x00000000fe000000)
+#define GPU_EXPECTED_BAR4_SIZE UINT64_C(0x4000)
+#define GPU_EXPECTED_FRAMEBUFFER_SIZE UINT64_C(4096000)
+#define GPU_EXPECTED_WIDTH 1280u
+#define GPU_EXPECTED_HEIGHT 800u
+#define GPU_EXPECTED_STRIDE 5120u
+#define GPU_GATE_TIMEOUT_NS UINT64_C(30000000000)
+#define FW_CFG_SELECTOR_PORT UINT16_C(0x510)
+#define FW_CFG_DATA_PORT UINT16_C(0x511)
+#define FW_CFG_FILE_DIR UINT16_C(0x0019)
 
 _Static_assert(VGPU_MAX_BACKING_PAGES == DISPLAY_V2_MAX_BUFFER_BYTES / PAGE_SIZE,
                "VirtIO-GPU backing ledger covers one ABI v2 maximum buffer");
@@ -37,6 +63,7 @@ _Static_assert(VGPU_COMMAND_DMA_PAGES * PAGE_SIZE >= VGPU_ATTACH_REQUEST_MAX_BYT
 
 struct virtio_gpu_state {
     struct pci_device pci;
+    struct pci_device vga;
     struct pci_bar bars[6];
     struct vgpu_pci_cap caps[5];
     uint32_t notify_multiplier;
@@ -53,21 +80,25 @@ struct virtio_gpu_state {
     volatile struct vgpu_virtq_used *used;
     uint16_t available_index, used_index;
     uint16_t original_pci_command;
-    uint64_t next_fence;
+    uint64_t next_fence, gate_challenge;
     uint32_t next_resource_id;
     uint32_t scanout_id, width, height, stride;
+    uint32_t expected_width, expected_height;
     uint32_t resources[VGPU_SCRATCH_RESOURCE_COUNT];
     uint32_t resource_count, active_resource_id;
+    uint32_t pci_device_count, display_device_count, virtio_device_count;
     uint64_t active_buffer_handle, session_handle, device_handle, output_handle;
     enum virtio_gpu_lifecycle lifecycle;
     bool pci_command_saved, pci_command_changed, status_accessible, queue_published;
     bool bar_valid[6], feature_edid;
+    char run_id[33];
 };
 
 static struct virtio_gpu_state gpu;
 
 #ifdef SEYRIX_VGPU_HOST_TEST
 static volatile struct vgpu_common_cfg *host_common;
+static volatile uint8_t *host_notify;
 #endif
 
 static void memory_barrier(void)
@@ -167,6 +198,13 @@ static bool find_gpu(struct pci_device device, uint32_t class_code, void *contex
 {
     (void)class_code;
     struct virtio_gpu_state *state = (struct virtio_gpu_state *)context;
+    ++state->pci_device_count;
+    if (device.vendor_id == GPU_EXPECTED_VGA_VENDOR && device.device_id == GPU_EXPECTED_VGA_ID) {
+        if (state->vga.vendor_id) { lifecycle_fail(state); return false; }
+        state->vga = device;
+    }
+    if (device.class_code == 0x03) { ++state->display_device_count; }
+    if (device.vendor_id == UINT16_C(0x1af4)) { ++state->virtio_device_count; }
     if (device.vendor_id != VGPU_PCI_VENDOR_ID || device.device_id != VGPU_PCI_DEVICE_ID) { return true; }
     if (state->pci.vendor_id) { lifecycle_fail(state); return false; }
     state->pci = device;
@@ -572,6 +610,43 @@ static int64_t backend_validate_mode(void *context, uint64_t output_handle,
     return 0;
 }
 
+static bool negotiate_and_start(struct virtio_gpu_state *state);
+static bool initialize_output(struct virtio_gpu_state *state, uint32_t *edid_readable_bound);
+static bool map_device_regions(struct virtio_gpu_state *state);
+static bool unmap_regions(struct virtio_gpu_state *state);
+static bool gpu_quiesce(uint64_t session_handle);
+
+static void disconnect_output(struct virtio_gpu_state *state)
+{
+    if (state && state->output_handle) {
+        (void)display_backend_output_changed(state->output_handle, false);
+    }
+}
+
+static bool backend_activate_transport(struct virtio_gpu_state *state)
+{
+    if (!state || (state->lifecycle != VGPU_LIFECYCLE_VALIDATED &&
+                   state->lifecycle != VGPU_LIFECYCLE_STOPPED)) { return false; }
+#ifdef SEYRIX_VGPU_HOST_TEST
+    if (!virtio_gpu_driver_host_start()) { return false; }
+    return true;
+#else
+    if (!state->common && !map_device_regions(state)) { goto fail; }
+    if (!negotiate_and_start(state)) { goto fail; }
+    uint32_t readable_edid = 0;
+    if (!initialize_output(state, &readable_edid) ||
+        state->width != state->expected_width || state->height != state->expected_height) {
+        goto fail;
+    }
+    return true;
+
+fail:
+    (void)gpu_quiesce(0);
+    disconnect_output(state);
+    return false;
+#endif
+}
+
 static int64_t backend_prepare_buffer(void *context, uint64_t output_handle,
                                       uint32_t width, uint32_t height,
                                       uint32_t stride, uint32_t format,
@@ -600,6 +675,20 @@ static int64_t backend_submit(void *context, const struct display_submit_request
     if (state->session_handle && state->session_handle != submit->session_handle) {
         return -DISPLAY_ERR_STALE;
     }
+    if (state->lifecycle != VGPU_LIFECYCLE_ACTIVE && !backend_activate_transport(state)) {
+        struct display_backend_completion completion = {
+            .session_handle = submit->session_handle,
+            .buffer_handle = submit->buffer_handle,
+            .mode_generation = submit->mode_generation,
+            .sequence = submit->sequence,
+            .status = -DISPLAY_ERR_DISCONNECTED,
+            .active = false,
+            .safe_to_reuse = true
+        };
+        (void)display_backend_complete(&completion);
+        disconnect_output(state);
+        return -DISPLAY_ERR_DISCONNECTED;
+    }
     if (state->lifecycle != VGPU_LIFECYCLE_ACTIVE) {
         struct display_backend_completion completion = {
             .session_handle = submit->session_handle,
@@ -611,6 +700,7 @@ static int64_t backend_submit(void *context, const struct display_submit_request
             .safe_to_reuse = true
         };
         (void)display_backend_complete(&completion);
+        disconnect_output(state);
         return -DISPLAY_ERR_UNCERTAIN;
     }
     state->session_handle = submit->session_handle;
@@ -651,7 +741,7 @@ static int64_t backend_submit(void *context, const struct display_submit_request
         .safe_to_reuse = false
     };
     int64_t complete_rc = display_backend_complete(&completion);
-    if (complete_rc) { lifecycle_fail(state); return complete_rc; }
+    if (complete_rc) { lifecycle_fail(state); disconnect_output(state); return complete_rc; }
     return 0;
 
 uncertain: {
@@ -667,6 +757,7 @@ uncertain: {
             .safe_to_reuse = !backing_exposed
         };
         (void)display_backend_complete(&completion);
+        disconnect_output(state);
         return -DISPLAY_ERR_UNCERTAIN;
     }
 }
@@ -898,7 +989,10 @@ static bool gpu_quiesce(uint64_t session_handle)
 
 static int64_t backend_quiesce_session(void *context, uint64_t session_handle)
 {
-    if (context != &gpu || !gpu_quiesce(session_handle)) { return -DISPLAY_ERR_UNCERTAIN; }
+    if (context != &gpu || !gpu_quiesce(session_handle)) {
+        disconnect_output(&gpu);
+        return -DISPLAY_ERR_UNCERTAIN;
+    }
     return 0;
 }
 
@@ -916,6 +1010,7 @@ void virtio_gpu_driver_host_begin(volatile struct vgpu_common_cfg *common,
 {
     memset(&gpu, 0, sizeof(gpu));
     host_common = common;
+    host_notify = notify;
     gpu.common = common;
     gpu.notify = notify;
     gpu.mappings[VGPU_PCI_CAP_NOTIFY].pointer = notify;
@@ -929,6 +1024,8 @@ void virtio_gpu_driver_host_begin(volatile struct vgpu_common_cfg *common,
     gpu.width = width;
     gpu.height = height;
     gpu.stride = width * 4u;
+    gpu.expected_width = width;
+    gpu.expected_height = height;
     gpu.output_handle = UINT64_C(0x5647505500000001);
     gpu.backing_dma.entries = gpu.backing_entries;
     gpu.backing_dma.capacity = VGPU_MAX_BACKING_PAGES;
@@ -941,9 +1038,19 @@ void virtio_gpu_driver_host_begin(volatile struct vgpu_common_cfg *common,
 
 bool virtio_gpu_driver_host_start(void)
 {
+#ifdef SEYRIX_VGPU_HOST_TEST
+    virtio_gpu_driver_host_rearm();
+    if (!gpu.common) {
+        gpu.common = host_common;
+        gpu.notify = host_notify;
+        gpu.mappings[VGPU_PCI_CAP_NOTIFY].pointer = host_notify;
+        gpu.caps[VGPU_PCI_CAP_NOTIFY].length = 2;
+    }
+#endif
     gpu.lifecycle = VGPU_LIFECYCLE_INITIALIZING;
     if (!gpu.common || !configure_queue(&gpu)) { return false; }
     gpu.lifecycle = VGPU_LIFECYCLE_ACTIVE;
+    gpu.status_accessible = true;
     gpu.next_fence = 1;
     gpu.next_resource_id = 1;
     return true;
@@ -965,9 +1072,6 @@ bool virtio_gpu_driver_host_register_display(uint64_t *output_handle)
         .backend_type = DISPLAY_BACKEND_VIRTIO_GPU,
         .name = "VirtIO-GPU host fault fixture"
     };
-    if (display_register_device(&device, &gpu_backend_ops, &gpu, &gpu.device_handle)) {
-        return false;
-    }
     struct display_output_spec output = {
         .stable_id = device.stable_id ^ 1u,
         .capabilities = DISPLAY_CAP_COPY_SUBMIT,
@@ -981,7 +1085,8 @@ bool virtio_gpu_driver_host_register_display(uint64_t *output_handle)
             .refresh_den = 0
         }}
     };
-    if (display_register_output(gpu.device_handle, &output, &gpu.output_handle)) {
+    if (display_register_device_output(&device, &gpu_backend_ops, &gpu, &output,
+                                       &gpu.device_handle, &gpu.output_handle)) {
         return false;
     }
     *output_handle = gpu.output_handle;
@@ -1010,6 +1115,7 @@ void virtio_gpu_driver_host_snapshot(struct virtio_gpu_driver_host_snapshot *sna
 }
 #endif
 
+#ifdef SEYRIX_VIRTIO_GPU_TEST
 bool virtio_gpu_test_boot(void)
 {
     memset(&gpu, 0, sizeof(gpu));
@@ -1072,10 +1178,6 @@ bool virtio_gpu_test_boot(void)
         .backend_type = DISPLAY_BACKEND_VIRTIO_GPU,
         .name = "VirtIO-GPU 2D"
     };
-    if (display_register_device(&device, &gpu_backend_ops, &gpu, &gpu.device_handle)) {
-        (void)gpu_quiesce(0);
-        return false;
-    }
     struct display_output_spec output = {
         .stable_id = device.stable_id ^ ((uint64_t)gpu.scanout_id + 1),
         .capabilities = DISPLAY_CAP_COPY_SUBMIT,
@@ -1089,7 +1191,9 @@ bool virtio_gpu_test_boot(void)
             .refresh_den = 0
         }}
     };
-    if (!output.stable_id || display_register_output(gpu.device_handle, &output, &gpu.output_handle)) {
+    if (!output.stable_id ||
+        display_register_device_output(&device, &gpu_backend_ops, &gpu, &output,
+                                       &gpu.device_handle, &gpu.output_handle)) {
         (void)gpu_quiesce(0);
         return false;
     }
@@ -1116,3 +1220,365 @@ bool virtio_gpu_test_boot(void)
     }
     return true;
 }
+#endif
+
+#ifndef SEYRIX_VIRTIO_GPU_TEST
+struct gate_line {
+    char text[640];
+    size_t length;
+    bool valid;
+};
+
+static void fw_cfg_select(uint16_t selector)
+{
+    __asm__ volatile ("outw %0,%w1" : : "a"(selector), "d"(FW_CFG_SELECTOR_PORT) : "memory");
+}
+
+static uint8_t fw_cfg_read_byte(void)
+{
+    uint8_t value;
+    __asm__ volatile ("inb %w1,%0" : "=a"(value) : "d"(FW_CFG_DATA_PORT) : "memory");
+    return value;
+}
+
+static uint16_t fw_cfg_be16(const uint8_t *bytes)
+{
+    return (uint16_t)((uint16_t)bytes[0] << 8 | bytes[1]);
+}
+
+static uint32_t fw_cfg_be32(const uint8_t *bytes)
+{
+    return (uint32_t)bytes[0] << 24 | (uint32_t)bytes[1] << 16 |
+           (uint32_t)bytes[2] << 8 | bytes[3];
+}
+
+static bool fw_cfg_read_file(const char *name, char *out, size_t capacity)
+{
+    uint8_t signature[4];
+    if (!name || !out || capacity < 2) { return false; }
+    fw_cfg_select(0);
+    for (size_t i = 0; i < sizeof(signature); ++i) { signature[i] = fw_cfg_read_byte(); }
+    if (signature[0] != 'Q' || signature[1] != 'E' || signature[2] != 'M' || signature[3] != 'U') {
+        return false;
+    }
+    fw_cfg_select(FW_CFG_FILE_DIR);
+    uint8_t count_bytes[4];
+    for (size_t i = 0; i < sizeof(count_bytes); ++i) { count_bytes[i] = fw_cfg_read_byte(); }
+    uint32_t count = fw_cfg_be32(count_bytes);
+    if (!count || count > 512u) { return false; }
+    for (uint32_t i = 0; i < count; ++i) {
+        uint8_t entry[64];
+        for (size_t j = 0; j < sizeof(entry); ++j) { entry[j] = fw_cfg_read_byte(); }
+        size_t j = 0;
+        while (j < 56 && name[j] && entry[8 + j] == (uint8_t)name[j]) { ++j; }
+        if (name[j] || (j < 56 && entry[8 + j] != 0)) { continue; }
+        uint32_t size = fw_cfg_be32(entry);
+        uint16_t selector = fw_cfg_be16(entry + 4);
+        if (!size || size >= capacity || selector < 0x20) { return false; }
+        fw_cfg_select(selector);
+        for (uint32_t k = 0; k < size; ++k) { out[k] = (char)fw_cfg_read_byte(); }
+        size_t length = size;
+        if (out[length - 1] == '\0') { --length; }
+        for (size_t k = 0; k < length; ++k) {
+            if (!out[k]) { return false; }
+        }
+        out[length] = '\0';
+        return true;
+    }
+    return false;
+}
+
+static bool gate_text_equal(const char *left, const char *right)
+{
+    if (!left || !right) { return false; }
+    while (*left && *left == *right) { ++left; ++right; }
+    return *left == '\0' && *right == '\0';
+}
+
+static bool gate_hex_string(const char *text, size_t length)
+{
+    if (!text) { return false; }
+    for (size_t i = 0; i < length; ++i) {
+        if (!((text[i] >= '0' && text[i] <= '9') ||
+              (text[i] >= 'a' && text[i] <= 'f'))) { return false; }
+    }
+    return true;
+}
+
+static void gate_line_text(struct gate_line *line, const char *text)
+{
+    if (!line || !line->valid || !text) { if (line) { line->valid = false; } return; }
+    while (*text) {
+        if (line->length + 1 >= sizeof(line->text)) { line->valid = false; return; }
+        line->text[line->length++] = *text++;
+    }
+    line->text[line->length] = '\0';
+}
+
+static void gate_line_hex(struct gate_line *line, const char *name,
+                          uint64_t value, unsigned int digits)
+{
+    static const char alphabet[] = "0123456789abcdef";
+    gate_line_text(line, name);
+    gate_line_text(line, "=0x");
+    if (digits > 16) { line->valid = false; return; }
+    for (unsigned int i = 0; i < digits; ++i) {
+        unsigned int shift = (digits - i - 1) * 4;
+        if (line->length + 1 >= sizeof(line->text)) { line->valid = false; return; }
+        line->text[line->length++] = alphabet[(value >> shift) & 15u];
+    }
+    line->text[line->length] = '\0';
+}
+
+static uint64_t gate_challenge(const char run_id[33])
+{
+    uint32_t low, high;
+    __asm__ volatile ("rdtsc" : "=a"(low), "=d"(high));
+    uint64_t challenge = ((uint64_t)high << 32) | low;
+    for (unsigned int i = 0; i < 16; ++i) {
+        char c = run_id[i];
+        unsigned int nibble = c <= '9' ? (unsigned int)(c - '0') : (unsigned int)(c - 'a' + 10);
+        challenge ^= (uint64_t)nibble << ((i & 15u) * 4u);
+    }
+    return challenge ? challenge : UINT64_C(1);
+}
+
+static void emit_gate_ready(const struct framebuffer_ownership_observation *fb,
+                            uint16_t command, uint64_t challenge)
+{
+    struct gate_line line = {.valid = true};
+    gate_line_text(&line, "SEYRIX_GPU_GATE_READY run_id=");
+    gate_line_text(&line, gpu.run_id);
+    gate_line_text(&line, " nonce=0x");
+    static const char alphabet[] = "0123456789abcdef";
+    for (unsigned int i = 0; i < 16; ++i) {
+        unsigned int shift = (15u - i) * 4u;
+        if (line.length + 1 >= sizeof(line.text)) { line.valid = false; break; }
+        line.text[line.length++] = alphabet[(challenge >> shift) & 15u];
+    }
+    line.text[line.length] = '\0';
+    gate_line_text(&line, " firmware=BIOS profile=" GPU_PROFILE_ID
+                   " gpu_bdf=0000:00:03.0 gpu_vendor=0x1af4 gpu_device=0x1050 gpu_class=0x03");
+    gate_line_hex(&line, " gpu_bar1", gpu.pci.bars[1].base, 16);
+    gate_line_hex(&line, " gpu_bar4", gpu.pci.bars[4].base, 16);
+    gate_line_hex(&line, " gpu_command", command, 4);
+    gate_line_text(&line, " vga_bdf=0000:00:02.0 vga_vendor=0x1234 vga_device=0x1111");
+    gate_line_hex(&line, " vga_bar0", gpu.vga.bars[0].base, 16);
+    gate_line_hex(&line, " fb_base", fb->physical, 16);
+    gate_line_hex(&line, " fb_bytes", fb->bytes, 16);
+    gate_line_hex(&line, " fb_width", fb->width, 8);
+    gate_line_hex(&line, " fb_height", fb->height, 8);
+    gate_line_hex(&line, " fb_pitch", fb->pitch, 8);
+    gate_line_hex(&line, " fb_bpp", fb->bpp, 4);
+    gate_line_text(&line, " fb_selected=0 fb_count=1 fb_mapping_stable=1\n");
+    if (line.valid) { log_text(line.text); }
+    else { log_text("SEYRIX_GPU_GATE_BLOCKED reason=ready-record-overflow\n"); }
+}
+
+static bool gate_continue_line_valid(const char *line)
+{
+    static const char prefix[] = "SEYRIX_GPU_GATE_CONTINUE|1|";
+    static const char alphabet[] = "0123456789abcdef";
+    char nonce[17];
+    for (unsigned int i = 0; i < 16; ++i) {
+        nonce[i] = alphabet[(gpu.gate_challenge >> ((15u - i) * 4u)) & 15u];
+    }
+    nonce[16] = '\0';
+    size_t at = 0;
+    for (size_t i = 0; prefix[i]; ++i) {
+        if (!line[at] || line[at++] != prefix[i]) { return false; }
+    }
+    for (size_t i = 0; i < 32; ++i) {
+        if (!line[at] || line[at++] != gpu.run_id[i]) { return false; }
+    }
+    if (!line[at] || line[at++] != '|') { return false; }
+    for (size_t i = 0; i < 16; ++i) {
+        if (!line[at] || line[at++] != nonce[i]) { return false; }
+    }
+    return line[at] == '\0';
+}
+
+static bool wait_for_gate_continue(uint64_t challenge)
+{
+    char line[96];
+    size_t length = 0;
+    uint64_t period = timer_period_ns();
+    if (!period) { return false; }
+    uint64_t timeout = GPU_GATE_TIMEOUT_NS / period +
+                       (GPU_GATE_TIMEOUT_NS % period != 0);
+    uint64_t start = kernel_ticks();
+    if (timeout > UINT64_MAX - start) { return false; }
+    gpu.gate_challenge = challenge;
+    log_text("SEYRIX_GPU_GATE_BLOCKED run_id=");
+    log_text(gpu.run_id);
+    log_text(" reason=secure-host-attestation-unavailable\n");
+    log_text("SEYRIX_GPU_GATE_WAIT awaiting non-authorizing normal-boot release.\n");
+    while (kernel_ticks() < start + timeout) {
+        uint8_t value;
+        if (!arch_serial_try_read(&value)) { thread_yield(); continue; }
+        if (value == '\n' || value == '\r') {
+            line[length] = '\0';
+            if (gate_continue_line_valid(line)) {
+                log_text("SEYRIX_GPU_GATE_RELEASED run_id=");
+                log_text(gpu.run_id);
+                log_text(" reason=normal-boot-only\n");
+                return true;
+            }
+            return false;
+        }
+        if (value < 0x20 || value > 0x7e || length + 1 >= sizeof(line)) { return false; }
+        line[length++] = (char)value;
+    }
+    return false;
+}
+
+static bool framebuffer_matches_profile(struct framebuffer_ownership_observation *fb)
+{
+    if (!framebuffer_ownership_observe(fb) || !framebuffer_mapping_stable()) { return false; }
+    return fb->physical == GPU_EXPECTED_VGA_BAR0 && fb->bytes == GPU_EXPECTED_FRAMEBUFFER_SIZE &&
+           fb->width == GPU_EXPECTED_WIDTH && fb->height == GPU_EXPECTED_HEIGHT &&
+           fb->pitch == GPU_EXPECTED_STRIDE && fb->bpp == 32 &&
+           fb->selected_index == 0 && fb->framebuffer_count == 1;
+}
+
+static bool guest_passive_identity_valid(uint16_t *command,
+                                         struct framebuffer_ownership_observation *fb)
+{
+    if (gpu.lifecycle == VGPU_LIFECYCLE_FAILED || !gpu.pci.vendor_id || !gpu.vga.vendor_id ||
+        gpu.pci.segment || gpu.pci.bus != GPU_EXPECTED_BDF_BUS ||
+        gpu.pci.device != GPU_EXPECTED_BDF_DEVICE || gpu.pci.function ||
+        gpu.pci.class_code != 0x03 || gpu.pci.vendor_id != VGPU_PCI_VENDOR_ID ||
+        gpu.pci.device_id != VGPU_PCI_DEVICE_ID || gpu.vga.segment || gpu.vga.bus ||
+        gpu.vga.device != GPU_EXPECTED_VGA_DEVICE || gpu.vga.function ||
+        gpu.vga.class_code != 0x03 || gpu.vga.subclass != 0 ||
+        gpu.display_device_count != 2 || gpu.virtio_device_count != 1 ||
+        !gpu.pci.bars[1].assigned || gpu.pci.bars[1].io || gpu.pci.bars[1].upper_half ||
+        gpu.pci.bars[1].base != GPU_EXPECTED_BAR1 ||
+        !gpu.pci.bars[4].assigned || gpu.pci.bars[4].io || gpu.pci.bars[4].upper_half ||
+        gpu.pci.bars[4].base != GPU_EXPECTED_BAR4 ||
+        !gpu.vga.bars[0].assigned || gpu.vga.bars[0].io || gpu.vga.bars[0].upper_half ||
+        gpu.vga.bars[0].base != GPU_EXPECTED_VGA_BAR0 ||
+        !pci_config_read16(gpu.pci, 4, command) || *command != UINT16_C(0x0103) ||
+        (*command & PCI_COMMAND_BUS_MASTER) || !framebuffer_matches_profile(fb)) {
+        return false;
+    }
+    return true;
+}
+
+static bool probed_resources_match_profile(void)
+{
+    const struct pci_bar *bar1 = &gpu.bars[1], *bar4 = &gpu.bars[4];
+    uint64_t fb_start = GPU_EXPECTED_VGA_BAR0;
+    uint64_t fb_end = fb_start + GPU_EXPECTED_FRAMEBUFFER_SIZE;
+    if (!gpu.bar_valid[1] || !gpu.bar_valid[4] || !bar1->assigned || !bar4->assigned ||
+        bar1->io || bar4->io || bar1->base != GPU_EXPECTED_BAR1 ||
+        bar1->size != GPU_EXPECTED_BAR1_SIZE || bar4->base != GPU_EXPECTED_BAR4 ||
+        bar4->size != GPU_EXPECTED_BAR4_SIZE || bar1->base > UINT64_MAX - bar1->size ||
+        bar4->base > UINT64_MAX - bar4->size) { return false; }
+    bool bar1_overlap = fb_start < bar1->base + bar1->size && bar1->base < fb_end;
+    bool bar4_overlap = fb_start < bar4->base + bar4->size && bar4->base < fb_end;
+    return !bar1_overlap && !bar4_overlap;
+}
+
+static bool active_gpu_registration(void)
+{
+    uint16_t command = 0;
+    struct framebuffer_ownership_observation before, after;
+    if (!guest_passive_identity_valid(&command, &before)) { return false; }
+    gpu.original_pci_command = command;
+    gpu.pci_command_saved = true;
+    gpu.lifecycle = VGPU_LIFECYCLE_DISCOVERED;
+    if (!disable_bus_master_for_probe(&gpu) || !parse_pci_capabilities(&gpu) ||
+        !probed_resources_match_profile() ||
+        !pci_config_read16(gpu.pci, 4, &command) || command != UINT16_C(0x0103) ||
+        !map_device_regions(&gpu) || !framebuffer_matches_profile(&after) ||
+        before.physical != after.physical || before.bytes != after.bytes ||
+        before.width != after.width || before.height != after.height ||
+        before.pitch != after.pitch || before.bpp != after.bpp ||
+        !framebuffer_mapping_stable()) {
+        (void)unmap_regions(&gpu);
+        return false;
+    }
+    gpu.lifecycle = VGPU_LIFECYCLE_VALIDATED;
+    gpu.expected_width = GPU_EXPECTED_WIDTH;
+    gpu.expected_height = GPU_EXPECTED_HEIGHT;
+    gpu.width = GPU_EXPECTED_WIDTH;
+    gpu.height = GPU_EXPECTED_HEIGHT;
+    gpu.stride = GPU_EXPECTED_STRIDE;
+    struct display_device_spec device = {
+        .stable_id = UINT64_C(0x5647505500000000) |
+                     ((uint64_t)gpu.pci.bus << 16) |
+                     ((uint64_t)gpu.pci.device << 8) | gpu.pci.function,
+        .capabilities = DISPLAY_CAP_COPY_SUBMIT,
+        .backend_type = DISPLAY_BACKEND_VIRTIO_GPU,
+        .name = "VirtIO-GPU 2D"
+    };
+    struct display_output_spec output = {
+        .stable_id = device.stable_id ^ UINT64_C(1),
+        .capabilities = DISPLAY_CAP_COPY_SUBMIT,
+        .mode_count = 1,
+        .modes = {{
+            .width = GPU_EXPECTED_WIDTH,
+            .height = GPU_EXPECTED_HEIGHT,
+            .stride = GPU_EXPECTED_STRIDE,
+            .format = DISPLAY_FORMAT_XRGB8888,
+            .refresh_num = 0,
+            .refresh_den = 0
+        }}
+    };
+    if (display_register_device_output(&device, &gpu_backend_ops, &gpu, &output,
+                                       &gpu.device_handle, &gpu.output_handle)) {
+        (void)unmap_regions(&gpu);
+        return false;
+    }
+    return true;
+}
+
+bool virtio_gpu_init(void)
+{
+    char enabled[8], run_id[40], profile[64];
+    memset(&gpu, 0, sizeof(gpu));
+    gpu.backing_dma.entries = gpu.backing_entries;
+    gpu.backing_dma.capacity = VGPU_MAX_BACKING_PAGES;
+    if (!fw_cfg_read_file(GPU_FW_CFG_ENABLE, enabled, sizeof(enabled))) {
+        log_text("SEYRIX_GPU_GATE_DISABLED reason=boot-option-absent\n");
+        return true;
+    }
+    if (!gate_text_equal(enabled, "1")) {
+        log_text("SEYRIX_GPU_GATE_DISABLED reason=boot-option-not-enabled\n");
+        return true;
+    }
+    if (boot_info.uefi || !qemu_tcg_environment() ||
+        !fw_cfg_read_file(GPU_FW_CFG_RUN_ID, run_id, sizeof(run_id)) ||
+        !gate_hex_string(run_id, 32) || run_id[32] != '\0' ||
+        !fw_cfg_read_file(GPU_FW_CFG_PROFILE, profile, sizeof(profile)) ||
+        !gate_text_equal(profile, GPU_PROFILE_ID)) {
+        log_text("SEYRIX_GPU_GATE_BLOCKED reason=boot-profile-or-run-identity\n");
+        return false;
+    }
+    for (size_t i = 0; i < 32; ++i) { gpu.run_id[i] = run_id[i]; }
+    gpu.run_id[32] = '\0';
+    gpu.lifecycle = VGPU_LIFECYCLE_NEW;
+    pci_enumerate(find_gpu, &gpu);
+    uint16_t command = 0;
+    struct framebuffer_ownership_observation fb;
+    if (!guest_passive_identity_valid(&command, &fb)) {
+        log_text("SEYRIX_GPU_GATE_BLOCKED reason=passive-pci-or-framebuffer-identity\n");
+        return false;
+    }
+    uint64_t challenge = gate_challenge(gpu.run_id);
+    emit_gate_ready(&fb, command, challenge);
+    (void)wait_for_gate_continue(challenge);
+    /* The line above can only release normal kernel startup. No guest-verifiable
+     * host proof exists, so all explicit opt-ins remain blocked unconditionally. */
+    return false;
+    if (!active_gpu_registration()) {
+        log_text("SEYRIX_GPU_GATE_BLOCKED reason=post-permit-resource-or-atomic-registration\n");
+        return false;
+    }
+    log_text("SEYRIX_GPU_GATE_RESULT run_id=");
+    log_text(gpu.run_id);
+    log_text(" status=REGISTERED dormant=1 aero_migration=0\n");
+    return true;
+}
+#endif

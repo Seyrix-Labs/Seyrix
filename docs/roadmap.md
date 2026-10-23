@@ -1,17 +1,20 @@
 # Development roadmap
 
-## Current status — 2026-10-22
+## Current status — 2026-10-23
 
-Phase 9G.2 is the latest implementation verified in this checkout. The isolated
-VirtIO-GPU 2D profile passed BIOS and UEFI QEMU tests, and the protocol, Display
-Core, GFX/USB, and production Aero host suites passed. This does not verify
-physical GPU behavior or VBlank. Phase 9G.3 has not started. Earlier Phase 8B.5
-physical target-specific storage inspection and Phase 8H security review remain
-pending; no physical disk was accessed during Phase 9G.2.
+Phase 9G.5C is the latest verified phase. The production BIOS/QEMU TCG kernel
+links the Phase 9G.2 VirtIO-GPU backend, but explicit activation fails closed
+because the guest cannot authenticate same-run host ownership evidence. BIOS
+boot with the GPU absent or present-but-disabled passes; production GPU
+initialization and the next integration stage remain NO-GO. The isolated
+VirtIO-GPU driver, PCI, DMA, Display Core, GFX/Aero, USB, storage, and process
+lifecycle regressions passed their recorded suites. This does not verify
+physical GPU behavior or VBlank. UEFI remains blocked pending separate firmware
+and GOP provenance verification. No physical disk was accessed.
 
 See the [Phase 8B.5 physical USB preflight report](phase8b5-physical-usb-preflight-report.md)
-for that phase's history. See [the current Phase 9G.2 report](latest-2026-10-22-phase9g2-virtio-gpu.md)
-for current evidence, limitations, and next steps.
+for that phase's history. See [the current Phase 9G.5C report](latest-2026-10-23-phase9g5c.md)
+for evidence, limitations, and the next-step decision.
 
 ## Delivered capabilities
 

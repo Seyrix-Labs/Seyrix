@@ -22,12 +22,11 @@ uint64_t framebuffer_console_memory_bytes(void);
 void console_benchmark(void);
 struct limine_framebuffer_response;
 struct limine_memmap_response;
-#if defined(SEYRIX_FRAMEBUFFER_OWNERSHIP_DIAGNOSTIC)
 struct framebuffer_ownership_observation {
     uint64_t physical, bytes, width, height, pitch, bpp, selected_index, framebuffer_count;
 };
 bool framebuffer_ownership_observe(struct framebuffer_ownership_observation *out);
-#endif
+bool framebuffer_mapping_stable(void);
 /* Opt-in physical boot probe; inert in normal/regression builds. */
 void framebuffer_probe_start(const struct limine_framebuffer_response *, uint64_t, const struct limine_memmap_response *);
 void framebuffer_probe_stage(unsigned int stage);

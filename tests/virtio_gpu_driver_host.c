@@ -198,6 +198,30 @@ void virtio_gpu_driver_host_reset_model(void)
 #endif
     memset(&late_completion, 0, sizeof(late_completion));
     memset(&host_common, 0, sizeof(host_common));
+    host_common.num_queues = 1;
+    host_common.queue_select = VGPU_QUEUE_CONTROL;
+    host_common.queue_size = VGPU_QUEUE_SIZE;
+    host_common.device_status = VGPU_STATUS_DRIVER_OK;
+    memset(host_notify, 0, sizeof(host_notify));
+}
+
+void virtio_gpu_driver_host_rearm(void)
+{
+    host_ticks = 0;
+    pci_write_count = 0;
+    host_commands = 0;
+    reset_timeout = false;
+    fault = HOST_FAULT_NONE;
+    fake_seen_available = 0;
+#ifdef SEYRIX_VGPU_DISPLAY_CORE_HOST_TEST
+    host_process_cleanup_during_attach = false;
+#endif
+    memset(&late_completion, 0, sizeof(late_completion));
+    memset(&host_common, 0, sizeof(host_common));
+    host_common.num_queues = 1;
+    host_common.queue_select = VGPU_QUEUE_CONTROL;
+    host_common.queue_size = VGPU_QUEUE_SIZE;
+    host_common.device_status = VGPU_STATUS_DRIVER_OK;
     memset(host_notify, 0, sizeof(host_notify));
 }
 
@@ -262,6 +286,14 @@ int64_t display_register_device(const struct display_device_spec *device,
 int64_t display_register_output(uint64_t device_handle, const struct display_output_spec *output,
                                uint64_t *output_handle)
 { (void)device_handle; (void)output; if (output_handle) { *output_handle = OUTPUT_HANDLE; } return 0; }
+int64_t display_register_device_output(const struct display_device_spec *device,
+                                      const struct display_backend_ops *ops, void *context,
+                                      const struct display_output_spec *output,
+                                      uint64_t *device_handle, uint64_t *output_handle)
+{ (void)device; (void)ops; (void)context; (void)output;
+  if (device_handle) { *device_handle = 1; }
+  if (output_handle) { *output_handle = OUTPUT_HANDLE; }
+  return 0; }
 int64_t display_backend_complete(const struct display_backend_completion *completion)
 {
     if (!completion) { return -1; }
@@ -348,6 +380,7 @@ static int test_fragmented_allocation(void)
 
 static int submit_one(uint64_t pages[4])
 {
+    uint32_t completions_before = completions;
     for (uint32_t i = 0; i < 4; ++i) {
         pages[i] = pmm_alloc_page();
         if (!pages[i]) { return __LINE__; }
@@ -367,7 +400,7 @@ static int submit_one(uint64_t pages[4])
         .page_physical = pages
     };
     int64_t rc = virtio_gpu_driver_host_submit(&request);
-    if (rc || completions != 1 || last_completion.status || !last_completion.active ||
+    if (rc || completions != completions_before + 1 || last_completion.status || !last_completion.active ||
         dma_live_pages() != 35 || dma_pinned_pages() != 35) { return __LINE__; }
     return 0;
 }
@@ -386,9 +419,20 @@ static int test_normal_lifecycle(void)
     if (virtio_gpu_driver_host_quiesce(SESSION_HANDLE) || host_pci_command != 0 ||
         snapshot.lifecycle == VGPU_LIFECYCLE_QUARANTINED) { return __LINE__; }
     virtio_gpu_driver_host_snapshot(&snapshot);
-    if (snapshot.lifecycle != VGPU_LIFECYCLE_STOPPED || snapshot.queue_published ||
-        dma_live_pages() || dma_pinned_pages() || dma_quarantined_pages() ||
-        pmm_free_count() != baseline - 4) { return __LINE__; }
+    if (snapshot.lifecycle != VGPU_LIFECYCLE_STOPPED || snapshot.queue_published) { return __LINE__; }
+    if (dma_live_pages() || dma_pinned_pages() || dma_quarantined_pages()) { return __LINE__; }
+    if (pmm_free_count() != baseline - 4) { return __LINE__; }
+    for (uint32_t i = 0; i < 4; ++i) { if (!pmm_free_page(pages[i])) { return __LINE__; } }
+    if (pmm_free_count() != baseline) { return __LINE__; }
+    if (submit_one(pages)) { return __LINE__; }
+    virtio_gpu_driver_host_snapshot(&snapshot);
+    if (snapshot.lifecycle != VGPU_LIFECYCLE_ACTIVE || !snapshot.queue_published ||
+        dma_live_pages() != 35 || dma_pinned_pages() != 35) { return __LINE__; }
+    if (virtio_gpu_driver_host_quiesce(SESSION_HANDLE) || host_pci_command != 0) { return __LINE__; }
+    virtio_gpu_driver_host_snapshot(&snapshot);
+    if (snapshot.lifecycle != VGPU_LIFECYCLE_STOPPED || snapshot.queue_published) { return __LINE__; }
+    if (dma_live_pages() || dma_pinned_pages() || dma_quarantined_pages()) { return __LINE__; }
+    if (pmm_free_count() != baseline - 4) { return __LINE__; }
     for (uint32_t i = 0; i < 4; ++i) { if (!pmm_free_page(pages[i])) { return __LINE__; } }
     return pmm_free_count() == baseline ? 0 : __LINE__;
 }
@@ -428,9 +472,9 @@ __declspec(dllexport) int virtio_gpu_driver_host_validate(void)
         .base = PAGE_SIZE, .length = sizeof(host_memory), .type = MEMORY_USABLE
     };
     pmm_init();
-    CHECK(test_allocation_failure(0, false, false) == 0);
-    CHECK(test_allocation_failure(1, true, false) == 0);
-    CHECK(test_allocation_failure(34, true, true) == 0);
+    { int result = test_allocation_failure(0, false, false); if (result) { return result; } }
+    { int result = test_allocation_failure(1, true, false); if (result) { return result; } }
+    { int result = test_allocation_failure(34, true, true); if (result) { return result; } }
     CHECK(test_fragmented_allocation() == 0);
     { int normal = test_normal_lifecycle(); if (normal) { return normal; } }
     CHECK(test_reset_timeout_quarantine() == 0);
@@ -501,6 +545,69 @@ static int host_display_start(uint64_t *output_handle, uint64_t *session_handle,
     return 0;
 }
 
+static int64_t atomic_dummy_validate(void *context, uint64_t output, uint64_t mode,
+                                    const struct display_mode_spec *spec)
+{ (void)context; (void)output; (void)mode; (void)spec; return 0; }
+static int64_t atomic_dummy_prepare(void *context, uint64_t output, uint32_t width,
+                                   uint32_t height, uint32_t stride, uint32_t format,
+                                   uint64_t bytes)
+{ (void)context; (void)output; (void)width; (void)height; (void)stride; (void)format; (void)bytes; return 0; }
+static int64_t atomic_dummy_submit(void *context, const struct display_submit_request *request)
+{ (void)context; (void)request; return 0; }
+static int64_t atomic_dummy_quiesce(void *context, uint64_t session)
+{ (void)context; (void)session; return 0; }
+
+__declspec(dllexport) int virtio_gpu_display_host_registration_atomic_validate(void)
+{
+    boot_info.hhdm = (uint64_t)(uintptr_t)host_memory - PAGE_SIZE;
+    boot_info.count = 1;
+    boot_info.regions[0] = (struct memory_region){
+        .base = PAGE_SIZE, .length = sizeof(host_memory), .type = MEMORY_USABLE
+    };
+    pmm_init();
+    display_init();
+    const struct display_backend_ops dummy_ops = {
+        .validate_mode = atomic_dummy_validate,
+        .prepare_buffer = atomic_dummy_prepare,
+        .submit = atomic_dummy_submit,
+        .quiesce_session = atomic_dummy_quiesce
+    };
+    struct display_device_spec dummy_device = {
+        .stable_id = UINT64_C(0x44554d4d59000001),
+        .capabilities = DISPLAY_CAP_COPY_SUBMIT,
+        .backend_type = DISPLAY_BACKEND_VIRTIO_GPU,
+        .name = "Atomic registration capacity fixture"
+    };
+    uint64_t dummy_handle = 0;
+    if (display_register_device(&dummy_device, &dummy_ops, 0, &dummy_handle) || !dummy_handle) {
+        return __LINE__;
+    }
+    for (uint32_t i = 0; i < DISPLAY_MAX_OUTPUTS; ++i) {
+        struct display_output_spec output = {
+            .stable_id = UINT64_C(0x44554d4d59000100) + i,
+            .capabilities = DISPLAY_CAP_COPY_SUBMIT,
+            .mode_count = 1,
+            .modes = {{
+                .width = 64, .height = 64, .stride = 256,
+                .format = DISPLAY_FORMAT_XRGB8888,
+                .refresh_num = 0, .refresh_den = 0
+            }}
+        };
+        uint64_t output_handle = 0;
+        if (display_register_output(dummy_handle, &output, &output_handle) || !output_handle) {
+            return __LINE__;
+        }
+    }
+    begin_driver();
+    uint64_t output_handle = UINT64_C(0xdeadbeef);
+    if (virtio_gpu_driver_host_register_display(&output_handle) ||
+        output_handle != UINT64_C(0xdeadbeef)) { return __LINE__; }
+    uint32_t devices = 0, outputs = 0;
+    display_test_registration_counts(&devices, &outputs);
+    if (devices != 1 || outputs != DISPLAY_MAX_OUTPUTS) { return __LINE__; }
+    return 0;
+}
+
 __declspec(dllexport) int virtio_gpu_display_host_validate(uint32_t scenario)
 {
     if (scenario > HOST_FAULT_PROCESS_EXIT) { return __LINE__; }
@@ -544,6 +651,29 @@ __declspec(dllexport) int virtio_gpu_display_host_validate(uint32_t scenario)
             dma_quarantined_pages() || pmm_free_count() != baseline - 39) {
             return __LINE__;
         }
+        host_process.terminated = true;
+        display_cleanup(host_process.pid);
+        if (!display_reap(host_process.pid)) { return __LINE__; }
+        virtio_gpu_driver_host_snapshot(&snapshot);
+        if (snapshot.lifecycle != VGPU_LIFECYCLE_STOPPED || snapshot.queue_published ||
+            dma_live_pages() || dma_pinned_pages() || dma_quarantined_pages() ||
+            pmm_free_count() != baseline) { return __LINE__; }
+
+        host_process.terminated = false;
+        uint64_t second_session = 0, second_generation = 0, second_buffer = 0;
+        start_rc = host_display_start(&output_handle, &second_session,
+                                      &second_generation, &second_buffer);
+        if (start_rc) { return start_rc; }
+        present = (struct display_present){
+            .header = {sizeof(present), DISPLAY_ABI_VERSION, 0},
+            .buffer_handle = second_buffer,
+            .mode_generation = second_generation,
+            .sync_policy = DISPLAY_SYNC_IMMEDIATE
+        };
+        if (host_display_call(&host_process, DISPLAY_PRESENT, second_session,
+                              &present, sizeof(present)) ||
+            pmm_free_count() != baseline - 39 || dma_live_pages() != 35 ||
+            dma_pinned_pages() != 35 || dma_quarantined_pages()) { return __LINE__; }
         host_process.terminated = true;
         display_cleanup(host_process.pid);
         if (!display_reap(host_process.pid)) { return __LINE__; }

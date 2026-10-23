@@ -68,6 +68,14 @@ process reaping then quiesces the backend and frees buffers before destroying
 the process address space. If quiesce fails, the process slot and buffers
 remain retained.
 
+Kernel backends can publish a device and its first output atomically with
+`display_register_device_output`; failure to reserve either slot leaves both
+object tables unchanged. Session release calls backend quiescence before
+buffers become reusable. A backend may remain registered and connected while
+its transport is stopped between sessions, then re-arm it on the next
+authorized submission. A failed re-arm disconnects the output; uncertain DMA
+ownership remains quarantined until device quiescence is established.
+
 ## Buffers and presentation
 
 The initial format is XRGB8888. Width is at most 1280 and height at most 1024.
@@ -118,17 +126,22 @@ Event-queue overflow sets a sticky uncertainty state and reports a synthetic
 DISPLAY_EVENT_OVERFLOW after queued events drain. The session cannot submit
 more frames and must be released.
 
-The normal production build registers no display backend, so enumeration
-returns zero devices. Phase 9G.2 adds a VirtIO-GPU 2D backend only to the
-isolated `-VirtioGpuTest` QEMU profile. It uses modern VirtIO PCI, a split
-control queue, XRGB8888 buffers, and the OASIS 1.4 resource protocol. The driver
-keeps Core-owned pages allocated through `RESOURCE_ATTACH_BACKING` and
-`TRANSFER_TO_HOST_2D`, then requires a fenced `RESOURCE_DETACH_BACKING` response
-before treating those pages as detached. The old Core buffer is released only
-after the next `SET_SCANOUT` has completed. `RESOURCE_UNREF` destroys the host
-resource separately; an uncertain resource destruction remains tracked until
-device reset. A generic VirtIO fence means command processing completed and
-does not signal hardware VBlank. No physical GPU is probed or handed off.
+The ordinary production build links the Phase 9G.2 VirtIO-GPU 2D backend, but
+registration remains default-off and requires an explicit boot option plus the
+validated BIOS/q35/TCG profile. The production guest cannot authenticate the
+host's fresh same-run ownership evidence, so the opt-in fails closed before
+active PCI configuration, BAR mapping, transport setup, or registration.
+Production enumeration therefore remains empty in the verified configurations.
+The isolated `-VirtioGpuTest` QEMU profile continues to exercise active
+initialization. The driver uses modern VirtIO PCI, a split control queue,
+XRGB8888 buffers, and the OASIS 1.4 resource protocol. It keeps Core-owned pages
+allocated through `RESOURCE_ATTACH_BACKING` and `TRANSFER_TO_HOST_2D`, then
+requires a fenced `RESOURCE_DETACH_BACKING` response before treating those
+pages as detached. The old Core buffer is released only after the next
+`SET_SCANOUT` has completed. `RESOURCE_UNREF` destroys the host resource
+separately; an uncertain resource destruction remains tracked until device
+reset. A generic VirtIO fence means command processing completed and does not
+signal hardware VBlank. No physical GPU is probed or handed off.
 
 The existing Limine framebuffer, graphics lease, `GFX_PRESENT`, Aero
 compositor, console, early boot output, and panic output remain on their

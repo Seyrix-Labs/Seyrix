@@ -328,9 +328,6 @@ $sources += @('kernel/drivers/ahci_model.c','kernel/drivers/ahci.c','kernel/driv
 $sources += @('kernel/drivers/usb/usb_storage.c','kernel/drivers/virtio_block_model.c','kernel/drivers/virtio_block.c')
 if ($PhysicalAcceptance -or $Patriot4KVerifier) { $sources += 'kernel/drivers/physical_acceptance.c' }
 if ($runWriter -or $runVerifier) { $sources += 'kernel/drivers/physical_run.c' }
-if ($VirtioGpuTest) {
-    $sources += @('kernel/drivers/virtio_gpu.c','kernel/drivers/virtio_gpu_protocol.c')
-}
 if ($PhysicalStorageIdentity) {
     $sources = @($sources | Where-Object { ($_ -notlike 'kernel/drivers/usb/*' -or ($PhysicalAuthorizationDiagnostic -and $_ -ne 'kernel/drivers/usb/usb_storage.c')) -and $_ -notin @('kernel/drivers/nvme.c','kernel/drivers/nvme_model.c','kernel/drivers/virtio_block.c','kernel/drivers/virtio_block_model.c','kernel/drivers/storage_test.c') })
 }
@@ -392,6 +389,24 @@ if ($FramebufferOwnershipDiagnostic) {
         'kernel/firmware/acpi.c','kernel/firmware/acpi_boot.c','kernel/firmware/acpi_routing.c'
     )
 }
+$VirtioGpuProductionLink = $BootCheckpoint -eq 11 -and $Test -eq 'Normal' -and
+    -not ($Patriot4KActivation -or $Patriot4KActivationVerifier -or $Patriot4KActivationFixture -or
+        $Patriot4KActivationVerifierFixture -or $Patriot4KCandidate -or $Patriot4KVerifier -or
+        $GraphicsTest -or $DisplayTest -or $VirtioGpuTest -or $FramebufferOwnershipDiagnostic -or
+        $NoFramebuffer -or $PhysicalAcceptance -or $PhysicalPartitionPreflight -or $PhysicalBootTrace -or
+        $EarlyFramebufferDiagnostic -or $ConsoleVisibility -or $StartupCheckpoint -or $DescriptorCheckpoint -or
+        $NvmeDiagnostic -or $DisableNvme -or $PanicTest -or $Regression -or $UsbPoll -or $UsbFault -ne 'None' -or
+        $Phase6B1 -or $Phase6B2 -or $Phase7A -or $Phase7C1 -or $Phase7C3 -or $Phase7D -or
+        $Phase8A -or $Phase8B -or $Phase8C -or $Phase8CInterruptionStage -or
+        $PhysicalStorageWriteTest -or $PhysicalStorageIdentity -or $PhysicalAuthorizationDiagnostic -or
+        $PhysicalStorageWriteTarget -or $PhysicalStorageWriteConfirmation -or $PhysicalStorageWriteSerial -or
+        $PhysicalStorageWriteWwn -or $PhysicalStorageWriteController -or $PhysicalStorageWritePort -ne -1 -or
+        $UsbStorageReadOnlyDiagnostic -or $UsbStorageWriteExperimental -or $UsbStorageFaultInjection -or
+        $UsbStorageRebootVerifier -or $UsbStoragePhysicalPreflight -or $UsbWriteRunConfig -or $UsbVerifierManifest -or
+        $NvmeIrq -ne 'Default' -or $AhciIrq -ne 'Default' -or $PciLegacy -or $PciIrqDeliveryTest)
+if ($VirtioGpuTest -or $VirtioGpuProductionLink) {
+    $sources += @('kernel/drivers/virtio_gpu.c','kernel/drivers/virtio_gpu_protocol.c')
+}
 if ($PanicTest -and $Test -ne 'Normal') { throw 'PanicTest cannot be combined with another test mode.' }
 $flags = @('--target=x86_64-unknown-none-elf', '-ffreestanding', '-fno-stack-protector',
     '-fno-pic', '-fno-pie', '-mno-red-zone', '-mcmodel=kernel', '-mgeneral-regs-only',
@@ -402,6 +417,7 @@ $flags += "-DSEYRIX_LOG_LEVEL=$logLevelValue"
 if ($GraphicsTest) { $flags += '-DSEYRIX_GRAPHICS_TEST' }
 if ($DisplayTest) { $flags += '-DSEYRIX_DISPLAY_TEST=1' }
 if ($VirtioGpuTest) { $flags += '-DSEYRIX_VIRTIO_GPU_TEST=1' }
+if ($VirtioGpuProductionLink) { $flags += '-DSEYRIX_VIRTIO_GPU_PRODUCTION=1' }
 if ($FramebufferOwnershipDiagnostic) { $flags += '-DSEYRIX_FRAMEBUFFER_OWNERSHIP_DIAGNOSTIC=1' }
 if ($UsbStorageRebootVerifier -or $UsbStoragePhysicalPreflight -or $FramebufferOwnershipDiagnostic) { $flags += @('-ffunction-sections','-fdata-sections') }
 foreach ($source in $sources) {
@@ -510,6 +526,40 @@ if ($UsbStorageRebootVerifier) {
     $script:PreflightLinkAudit=[ordered]@{status='PASS';forbidden_symbols_absent=$forbiddenSymbols;forbidden_sources_absent=@('block.c','gpt.c','mbr.c','filesystem','physical authorization','writer','reboot verifier');kernel_map_sha256=(Get-FileHash -LiteralPath $mapPath -Algorithm SHA256).Hash.ToLowerInvariant()}
 }
 Write-Host "Built $(Join-Path $buildRoot 'seyrix-kernel.elf') (PanicTest=$PanicTest, Test=$Test)"
+
+if ($VirtioGpuProductionLink) {
+    $mapPath = Join-Path $buildRoot 'kernel.map'
+    $mapText = Get-Content -LiteralPath $mapPath -Raw
+    if ($mapText -notmatch '(?i)(?:^|[^\w])virtio_gpu_init(?:$|[^\w])') {
+        throw 'Production kernel map does not contain the default-off VirtIO-GPU initializer.'
+    }
+    $testOnlySymbols = @('virtio_gpu_test_boot','display_virtio_gpu_test_run',
+        'virtio_gpu_driver_host_begin','virtio_gpu_driver_host_start')
+    foreach ($symbol in $testOnlySymbols) {
+        if ($mapText -match "(?i)(?:^|[^\w])$([Regex]::Escape($symbol))(?:$|[^\w])") {
+            throw "Production kernel map contains test-only VirtIO-GPU symbol: $symbol"
+        }
+    }
+    $gpuProductionMarker = [ordered]@{
+        schema = 1
+        production_virtio_gpu_linked = $true
+        activation_default_off = $true
+        activation_requires_fw_cfg_opt_in = 'opt/org.seyrix/virtio-gpu/enable=1'
+        secure_host_attestation_supported = $false
+        explicit_opt_in_fails_closed = $true
+        active_gpu_initialization_enabled = $false
+        ownership_gate_blocker = 'guest cannot authenticate and validate same-run host evidence'
+        standard_vga_and_aero_path_changed = $false
+        automatic_display_ownership_transfer = $false
+        test_only_instrumentation_included = $false
+        source_allowlist = $sources
+        test_only_symbols_absent = $testOnlySymbols
+        kernel_map_sha256 = (Get-FileHash -LiteralPath $mapPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        created_utc = [DateTimeOffset]::UtcNow.ToString('o')
+    }
+    $gpuProductionMarker | ConvertTo-Json -Depth 6 |
+        Set-Content -LiteralPath (Join-Path $buildRoot 'virtio-gpu-production-build.json') -Encoding ascii
+}
 
 if ($UsbStorageWriteExperimental) {
     # Limine requires one module for the shared boot contract. The isolated
