@@ -44,6 +44,8 @@ The run used QEMU 11.0.50 (`v11.0.0-12631-g54e84cdc7a`), machine `pc-q35-9.2`, s
 
 The observed framebuffer interval begins at BAR0 and ends below `0xfe000000`, the exclusive end of Standard VGA BAR0. The listed VirtIO-GPU resources do not overlap that interval. These observations prove the address relationship for this boot, but they do **not** make the run acceptable under the no-initialization restriction.
 
+The guest's zero-write counter covers the diagnostic kernel only. The pre-firmware QMP snapshot reports unassigned BAR addresses (`-1`), while the live snapshot reports firmware-assigned addresses. The boot firmware therefore performed PCI resource assignment before the guest diagnostic; QMP does not attribute the individual configuration transactions. If “no PCI configuration writes” applies to firmware activity across the whole run, this BIOS setup is also disqualified. The guest diagnostic itself performed no configuration writes or active BAR sizing.
+
 ### Run artifacts and hashes
 
 - QEMU executable SHA-256: `b396eb9b669f6282ec60f0d46e6addca8c669992e67a34365be44cd3cb97c9a7`
