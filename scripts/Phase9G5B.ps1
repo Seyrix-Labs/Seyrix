@@ -47,7 +47,7 @@ $runOutput = @(& $Python $runner run `
     --timeout $TimeoutSeconds)
 $runExit = $LASTEXITCODE
 $runOutput | ForEach-Object { Write-Host $_ }
-if ($runExit -ne 0) { throw "Phase 9G.5B QEMU run/verifier failed with exit $runExit. Preserve and inspect the partial evidence bundle above." }
+if ($runExit -notin @(0,1)) { throw "Phase 9G.5B QEMU run was incomplete with exit $runExit. Preserve and inspect the partial evidence bundle above." }
 $runIdLine = $runOutput | Where-Object { $_ -match '^RUN_ID=[0-9a-f]{32}$' } | Select-Object -Last 1
 $bundleLine = $runOutput | Where-Object { $_ -match '^BUNDLE=' } | Select-Object -Last 1
 if (!$runIdLine -or !$bundleLine) { throw 'Phase 9G.5B runner omitted its run identity or evidence bundle path.' }
@@ -56,4 +56,5 @@ $bundle = $bundleLine.Substring('BUNDLE='.Length)
 & $Python $runner verify --bundle $bundle --expected-run-id $runId
 if ($LASTEXITCODE -ne 0) { throw 'Phase 9G.5B saved evidence bundle failed independent re-verification.' }
 Write-Host "Phase 9G.5B evidence bundle: $bundle"
+if ($runExit -ne 0) { throw 'Phase 9G.5B ownership verifier returned REJECTED after independent re-verification; Phase 9G.5C remains NO-GO.' }
 Write-Host 'UEFI: BLOCKED; no UEFI boot was attempted with a firmware profile that may initialize VirtIO-GPU.'

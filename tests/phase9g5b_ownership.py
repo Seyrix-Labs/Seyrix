@@ -20,21 +20,99 @@ from pathlib import Path
 from typing import Any
 
 
-SCHEMA = 1
+SCHEMA = 3
 MAX_AGE = dt.timedelta(hours=24)
 RUN_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+PINNED_QEMU_SHA256 = "b396eb9b669f6282ec60f0d46e6addca8c669992e67a34365be44cd3cb97c9a7"
+PINNED_QEMU_VERSION = "11.0.50"
+PINNED_QEMU_PACKAGE = "v11.0.0-12631-g54e84cdc7a"
+PINNED_MACHINE = "pc-q35-9.2"
+PRELAUNCH_TRACE_LINES = 2
+CALLBACK_ATTRIBUTION_PROOF = {
+    "schema": 1,
+    "correlation": "ordered callback ordinals plus unique same-run event anchors",
+    "shared_inputs": {
+        "diagnostic_iso_sha256": "0a25e78827ad37679b95ef5452d9a4362f0026ae346572cd01fce82b778716a8",
+        "bios_sha256": "ae6f6aa973aaccc143f57aa960fb035fd9de4daee4ad0cd713322f8c259e7650",
+        "standard_vga_option_rom_sha256": "e8fc9e55790dbe3cb31f019a3deb57206ba6c54f5e581adb2ab2677a9d391472",
+    },
+    "original_binary_run": {
+        "run_id": "eecbd902ab9843048769efa2e7ee9c52",
+        "qemu_sha256": PINNED_QEMU_SHA256,
+        "qemu_package": PINNED_QEMU_PACKAGE,
+        "trace_sha256": "20867255f6d74f468d2807dde52fab297640074a83864b02a75d5707e311ef90",
+    },
+    "independent_attribution_run": {
+        "run_id": "dd79744fe19443de95f5be91cb87885a",
+        "source_commit": "54e84cdc7af22e1b6f3f309fea25404fac17beec",
+        "source_patch_sha256": "49d8b5478cc1cdaa570c37d1f29909510fdf1a04493592507b25b6fef6e1167a",
+        "instrumented_qemu_sha256": "2a2ddd6a9976811137e42e8c395061cce2fd6aa0d56839a6a180803eca376b36",
+        "trace_sha256": "8f7f83be4cdc865a217750eb7dae0229c159d06c52c5da75594aac8a8e748105",
+    },
+    "device": {
+        "qdev_id": "seyrix-virtio-gpu",
+        "trace_name": "virtio-gpu-pci",
+        "bdf": "0000:00:03.0",
+        "qmp_path": "/machine/peripheral/seyrix-virtio-gpu/virtio-backend",
+        "features_zero": True,
+        "status_zero": True,
+        "queue_count": 2,
+        "queue_rings_zero": True,
+        "queues_inuse_zero": True,
+        "started": False,
+        "vhost_started": False,
+    },
+    "status_callbacks": [
+        {
+            "ordinal": 1, "source": "virtio-pci-qdev-reset", "stage": "pre-vcpu-before-cont",
+            "cpu": -1, "runstate": 6, "status_before": 0, "status_after": 0,
+            "pci_command": 0, "bus_master": False, "disabled": False,
+        },
+        {
+            "ordinal": 2, "source": "virtio-vmstate-change-stopped", "stage": "qmp-cont-to-running-before-vcpu",
+            "cpu": -1, "runstate": 9, "running": True, "backend_run": False,
+            "status_before": 0, "status_after": 0, "pci_command": 0,
+            "bus_master": False, "disabled": False,
+        },
+        {
+            "ordinal": 3, "source": "virtio-pci-command-master-clear-driver-ok", "stage": "firmware-pci-command-write",
+            "cpu": 0, "runstate": 9, "command_before": 0x0000, "command_after": 0x0103,
+            "status_before": 0, "status_after": 0, "bus_master": False, "disabled": True,
+        },
+        {
+            "ordinal": 4, "source": "virtio-vmstate-change-stopped", "stage": "diagnostic-qmp-stop-after-guest-completion",
+            "cpu": -1, "runstate": 4, "running": False, "backend_run": False,
+            "status_before": 0, "status_after": 0, "pci_command": 0x0103,
+            "bus_master": False, "disabled": True,
+        },
+    ],
+}
 REQUIRED_EVIDENCE = {
     "launch.json",
     "qmp-initial.json",
     "qmp-live.json",
+    "qmp-final.json",
     "qmp-normalized.json",
     "guest-serial.log",
     "guest-observations.json",
     "qemu.log",
     "qemu-trace.log",
+    "qemu-trace-diagnostic.log",
+    "qemu-trace-prelaunch.log",
     "virtio-gpu-trace-events.txt",
     "build-marker.json",
     "kernel.map",
+}
+REQUIRED_TRACE_EVENTS = {
+    "memory_region_ops_write",
+    "pci_cfg_read",
+    "pci_cfg_write",
+    "pci_update_mappings_add",
+    "pci_update_mappings_del",
+    "virtio_pci_notify",
+    "virtio_pci_notify_write",
+    "virtio_queue_notify",
+    "virtio_set_status",
 }
 FORBIDDEN_MAP_SYMBOLS = (
     "virtio_gpu_test_boot",
@@ -65,7 +143,7 @@ def sha256_file(path: Path) -> str:
 
 
 def write_json(path: Path, value: Any) -> None:
-    path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    path.write_bytes((json.dumps(value, indent=2, sort_keys=True) + "\n").encode("utf-8"))
 
 
 def utc_now() -> dt.datetime:
@@ -288,6 +366,331 @@ def _assert(condition: bool, message: str, errors: list[str]) -> None:
         errors.append(message)
 
 
+def _virtio_gpu_path(snapshot: dict[str, Any], label: str, errors: list[str]) -> str | None:
+    devices = snapshot.get("query-virtio")
+    if not isinstance(devices, list):
+        errors.append(f"{label} QMP snapshot is missing x-query-virtio evidence")
+        return None
+    if len(devices) != 1:
+        errors.append(f"{label} QMP snapshot contains unexpected VirtIO devices")
+        return None
+    matches = [device for device in devices if isinstance(device, dict) and device.get("name") == "virtio-gpu"]
+    if len(matches) != 1 or matches[0].get("path") != "/machine/peripheral/seyrix-virtio-gpu/virtio-backend":
+        errors.append(f"{label} QMP snapshot does not identify exactly the pinned VirtIO-GPU")
+        return None
+    return str(matches[0]["path"])
+
+
+def _check_virtio_state(snapshot: dict[str, Any], label: str, errors: list[str]) -> None:
+    path = _virtio_gpu_path(snapshot, label, errors)
+    status = snapshot.get("query-virtio-status")
+    if not isinstance(status, dict):
+        errors.append(f"{label} QMP snapshot is missing x-query-virtio-status evidence")
+        return
+    features = status.get("guest-features")
+    _assert(isinstance(features, dict), f"{label} QMP guest features are missing", errors)
+    if isinstance(features, dict):
+        _assert(features.get("dev-features") == [] and features.get("transports") == [],
+                f"{label} QMP guest features are non-empty", errors)
+    device_status = status.get("status")
+    _assert(isinstance(device_status, dict) and device_status.get("statuses") == [],
+            f"{label} QMP VirtIO device status is non-empty or missing", errors)
+    _assert(status.get("started") is False and status.get("vhost-started") is False,
+            f"{label} QMP reports an active VirtIO device or vhost backend", errors)
+    queue_responses = snapshot.get("query-virtio-queues")
+    expected_count = status.get("num-vqs")
+    _assert(isinstance(expected_count, int) and expected_count == 2,
+            f"{label} QMP VirtIO-GPU queue count differs from the pinned profile", errors)
+    _assert(isinstance(queue_responses, list) and len(queue_responses) == expected_count,
+            f"{label} QMP queue status evidence is incomplete", errors)
+    if not isinstance(queue_responses, list):
+        return
+    if path is None:
+        return
+    for index, response in enumerate(queue_responses):
+        queue = response.get("return", response) if isinstance(response, dict) else None
+        _assert(isinstance(queue, dict), f"{label} QMP queue {index} response is malformed", errors)
+        if not isinstance(queue, dict):
+            continue
+        _assert(queue.get("queue-index") == index, f"{label} QMP queue index {index} is inconsistent", errors)
+        for field in ("vring-desc", "vring-avail", "vring-used"):
+            _assert(queue.get(field) == 0, f"{label} QMP queue {index} has configured {field}", errors)
+        _assert(queue.get("inuse") == 0, f"{label} QMP queue {index} has in-flight elements", errors)
+
+
+def _attribute_status_callbacks(
+    *,
+    prelaunch_lines: list[str],
+    diagnostic_lines: list[str],
+    full_lines: list[str],
+    virtio_devices: list[dict[str, Any]],
+    qmp_final: dict[str, Any],
+    guest: dict[str, Any],
+    errors: list[str],
+) -> list[dict[str, Any]]:
+    callback_pattern = re.compile(r"^virtio_set_status vdev (\S+) val (\d+)$")
+    callbacks: list[tuple[int, re.Match[str]]] = []
+    for line_number, line in enumerate(full_lines, start=1):
+        if line.startswith("virtio_set_status"):
+            match = callback_pattern.fullmatch(line)
+            if match is None:
+                errors.append(f"malformed generic VirtIO status callback at trace line {line_number}")
+            else:
+                callbacks.append((line_number, match))
+
+    expected_count = len(CALLBACK_ATTRIBUTION_PROOF["status_callbacks"])
+    _assert(len(callbacks) == expected_count,
+            f"generic VirtIO status callback count is {len(callbacks)}, expected exactly {expected_count}", errors)
+    _assert(all(int(match.group(2)) == 0 for _, match in callbacks),
+            "a generic VirtIO status callback changed status from the attributed zero state", errors)
+    _assert(len({match.group(1) for _, match in callbacks}) == 1,
+            "generic VirtIO status callbacks do not belong to one stable device instance", errors)
+    _assert(full_lines[:len(prelaunch_lines)] == prelaunch_lines,
+            "same-run full trace does not begin with the captured pre-vCPU trace", errors)
+    _assert(full_lines[:len(diagnostic_lines)] == diagnostic_lines,
+            "full QEMU trace does not preserve the diagnostic trace as its prefix", errors)
+
+    if len(callbacks) != expected_count:
+        return []
+
+    callback_lines = [line_number - 1 for line_number, _ in callbacks]
+    prelaunch_status = [i for i, line in enumerate(prelaunch_lines) if line.startswith("virtio_set_status ")]
+    _assert(len(prelaunch_status) == 1 and callback_lines[0] == prelaunch_status[0],
+            "the only pre-vCPU status callback is not the attributed initialization reset", errors)
+    _assert(callback_lines[1] == len(prelaunch_lines),
+            "the startup no-op callback is not immediately after the captured prelaunch signature", errors)
+    if len(diagnostic_lines) > 0:
+        _assert(diagnostic_lines[-1] == full_lines[callback_lines[3]],
+                "the final no-op callback is not present at the post-stop diagnostic trace boundary", errors)
+    _assert(callback_lines[3] == len(full_lines) - 1,
+            "an unexplained trace event follows the diagnostic QMP-stop callback", errors)
+    _assert(qmp_final.get("stop-result") == {},
+            "the final callback is not bound to the runner's successful QMP stop command", errors)
+    _assert(guest.get("end", {}).get("result") == "OK",
+            "the QMP-stop callback is not after a successful guest completion marker", errors)
+
+    command_access_pattern = re.compile(
+        r"^pci_cfg_(read|write) virtio-gpu-pci 00:03\.0 @0x4 (?:->|<-) 0x([0-9a-fA-F]+)$"
+    )
+    command_accesses: list[tuple[int, str, int]] = []
+    for index, line in enumerate(full_lines):
+        if re.match(r"^pci_cfg_(?:read|write) virtio-gpu-pci 00:03\.0 @0x4(?:\s|$)", line):
+            match = command_access_pattern.fullmatch(line)
+            if match is None:
+                errors.append("malformed VirtIO-GPU PCI Command-register trace: " + line)
+                continue
+            operation, value = match.groups()
+            command_accesses.append((index, operation, int(value, 16)))
+
+    command_writes = [entry for entry in command_accesses if entry[1] == "write"]
+    _assert(len(command_writes) == 1,
+            "the attributed callback requires exactly one VirtIO-GPU PCI Command-register write", errors)
+    command_write_index: int | None = None
+    if len(command_writes) == 1:
+        command_write_index, _, command_value = command_writes[0]
+        _assert(command_value == 0x0103,
+                "the attributed PCI Command write is not exactly 0x0103 with Bus Master Enable clear", errors)
+        _assert(command_value & 0x4 == 0,
+                "the attributed PCI Command write unexpectedly enables Bus Master", errors)
+        prior_reads = [entry for entry in command_accesses if entry[1] == "read" and entry[0] < command_write_index]
+        _assert(bool(prior_reads) and prior_reads[-1][2] == 0,
+                "the attributed PCI Command write was not preceded by the expected 0x0000 state", errors)
+        later_reads = [
+            entry for entry in command_accesses
+            if entry[1] == "read" and command_write_index < entry[0] < callback_lines[3]
+        ]
+        _assert(bool(later_reads) and later_reads[-1][2] & 0xFFFF == 0x0103,
+                "the final no-op callback is not preceded by the expected PCI Command state 0x0103", errors)
+        _assert(bool(later_reads) and later_reads[-1][2] & 0x4 == 0,
+                "Bus Master Enable is not clear at the final no-op callback", errors)
+        first_after_start = [entry for entry in command_accesses if entry[0] > callback_lines[1]]
+        _assert(bool(first_after_start) and first_after_start[0][1:] == ("read", 0),
+                "the startup callback is not followed by the expected unassigned PCI Command state", errors)
+
+    expected_mapping_lines: list[str] = []
+    for device in virtio_devices:
+        for region in sorted(device["regions"], key=lambda item: item["bar"]):
+            if region["type"] == "memory" and region["address"] > 0 and region["size"] > 0:
+                expected_mapping_lines.append(
+                    f"pci_update_mappings_add virtio-gpu-pci 00:03.0 {region['bar']},"
+                    f"0x{region['address']:x}+0x{region['size']:x}"
+                )
+    if command_write_index is not None:
+        callback_slice = full_lines[command_write_index:callback_lines[2] + 1]
+        expected_slice = [full_lines[command_write_index], *expected_mapping_lines, full_lines[callback_lines[2]]]
+        _assert(callback_slice == expected_slice,
+                "the command-clear callback does not follow the exact assigned VirtIO-GPU BAR mappings", errors)
+        _assert(command_write_index < callback_lines[2] < callback_lines[3],
+                "attributed PCI Command callback ordering is invalid", errors)
+
+    return [
+        {
+            "ordinal": proof["ordinal"],
+            "source": proof["source"],
+            "stage": proof["stage"],
+            "trace_line": callbacks[index][0],
+            "status": 0,
+        }
+        for index, proof in enumerate(CALLBACK_ATTRIBUTION_PROOF["status_callbacks"])
+    ]
+
+
+def _check_trace_invariants(
+    *,
+    prelaunch_trace_text: str,
+    trace_text: str,
+    full_trace_text: str,
+    trace_event_names: list[str],
+    virtio_devices: list[dict[str, Any]],
+    standard_device: dict[str, Any] | None,
+    live_devices: list[dict[str, Any]],
+    qmp_final: dict[str, Any],
+    guest: dict[str, Any],
+    errors: list[str],
+) -> tuple[int, int, list[dict[str, Any]]]:
+    required_events = REQUIRED_TRACE_EVENTS | {"virtio_gpu_features"}
+    available = set(trace_event_names)
+    _assert(required_events <= available, "QEMU trace event coverage is incomplete", errors)
+    gpu_events = {event for event in available if event.startswith("virtio_gpu_")}
+    _assert("virtio_gpu_features" in gpu_events and bool(gpu_events),
+            "QEMU VirtIO-GPU trace coverage is missing", errors)
+
+    prelaunch_lines = prelaunch_trace_text.splitlines()
+    _assert(len(prelaunch_lines) >= PRELAUNCH_TRACE_LINES,
+            "pre-vCPU trace evidence does not contain the exact pinned initialization signature", errors)
+    if len(prelaunch_lines) >= PRELAUNCH_TRACE_LINES:
+        virtio_signature = prelaunch_lines[-PRELAUNCH_TRACE_LINES:]
+        _assert(bool(re.fullmatch(r"virtio_set_status vdev [0-9a-fA-F]+ val 0", virtio_signature[0]))
+                and virtio_signature[1] == "virtio_gpu_features virgl 0",
+                "pre-vCPU trace does not match the independently captured QEMU reset signature", errors)
+        auxiliary = prelaunch_lines[:-PRELAUNCH_TRACE_LINES]
+        _assert(len(auxiliary) <= 1 and all(re.fullmatch(
+            r"memory_region_ops_write cpu -1 mr [0-9a-fA-F]+ addr 0xfee00000 value 0x0 size 4 name 'apic-msi'",
+            line,
+        ) for line in auxiliary),
+            "pre-vCPU trace contains an unaccounted initialization event", errors)
+    full_lines = full_trace_text.splitlines()
+    diagnostic_lines = trace_text.splitlines()
+    callback_records = _attribute_status_callbacks(
+        prelaunch_lines=prelaunch_lines,
+        diagnostic_lines=diagnostic_lines,
+        full_lines=full_lines,
+        virtio_devices=virtio_devices,
+        qmp_final=qmp_final,
+        guest=guest,
+        errors=errors,
+    )
+    postrelease_lines = full_lines[len(prelaunch_lines):]
+    for line in postrelease_lines:
+        if "virtio_gpu_" in line:
+            errors.append("post-release VirtIO-GPU trace activity is forbidden: " + line)
+        if re.search(r"(?:^|\s)(?:virtio_queue_notify|virtio_pci_notify(?:_write(?:_pio)?)?)\s", line):
+            errors.append("post-release VirtIO queue notification is forbidden: " + line)
+
+    gpu_ranges: list[tuple[int, int, str]] = []
+    for device in virtio_devices:
+        for region in device["regions"]:
+            base, size = region["address"], region["size"]
+            if base > 0 and size > 0:
+                gpu_ranges.append((base, base + size, f"BAR{region['bar']}"))
+    for line in full_lines:
+        if "memory_region_ops_write" not in line:
+            continue
+        match = re.search(r"\baddr 0x([0-9a-fA-F]+)\b", line)
+        if not match:
+            errors.append("QEMU MMIO-write trace line is malformed: " + line)
+            continue
+        address = int(match.group(1), 16)
+        for start, end, label in gpu_ranges:
+            if start <= address < end:
+                errors.append(f"VirtIO-GPU {label} MMIO write observed: {line}")
+
+    mapping_pattern = re.compile(
+        r"^pci_update_mappings_(add|del) \S+ ([0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-7]) "
+        r"(\d+),0x([0-9a-fA-F]+)\+0x([0-9a-fA-F]+)$"
+    )
+    mapping_adds: dict[tuple[str, int], list[tuple[int, int]]] = {}
+    mapping_deletes: set[tuple[str, int]] = set()
+    for line in full_lines:
+        if "pci_update_mappings_" not in line:
+            continue
+        match = mapping_pattern.fullmatch(line)
+        if not match:
+            errors.append("QEMU PCI mapping trace line is malformed: " + line)
+            continue
+        action, address, index_text, base_text, size_text = match.groups()
+        key = (f"0000:{address.lower()}", int(index_text))
+        extent = (int(base_text, 16), int(size_text, 16))
+        if action == "add":
+            mapping_adds.setdefault(key, []).append(extent)
+        else:
+            mapping_deletes.add(key)
+    if standard_device is not None:
+        vga_regions = [region for region in standard_device["regions"] if region["bar"] == 0]
+        _assert(len(vga_regions) == 1, "QMP Standard VGA BAR0 mapping evidence is missing", errors)
+        if len(vga_regions) == 1:
+            vga_region = vga_regions[0]
+            vga_key = (standard_device["bdf"], 0)
+            vga_adds = mapping_adds.get(vga_key, [])
+            _assert(vga_adds == [(vga_region["address"], vga_region["size"])],
+                    "Standard VGA BAR0 mapping moved or disagrees with live QMP", errors)
+            _assert(vga_key not in mapping_deletes, "Standard VGA BAR0 mapping was removed during the diagnostic", errors)
+            vga_start, vga_end = vga_region["address"], vga_region["address"] + vga_region["size"]
+            for device in virtio_devices:
+                for region in device["regions"]:
+                    if region["type"] != "memory" or region["address"] <= 0 or region["size"] <= 0:
+                        continue
+                    key = (device["bdf"], region["bar"])
+                    expected = (region["address"], region["size"])
+                    _assert(mapping_adds.get(key, []) == [expected],
+                            f"VirtIO-GPU BAR{region['bar']} mapping is missing, changed, or repeated", errors)
+                    _assert(key not in mapping_deletes,
+                            f"VirtIO-GPU BAR{region['bar']} mapping was removed during the diagnostic", errors)
+                    _assert(not (vga_start < expected[0] + expected[1] and expected[0] < vga_end),
+                            f"VirtIO-GPU BAR{region['bar']} mapping overlaps Standard VGA BAR0", errors)
+
+    config_reads = 0
+    firmware_config_writes = 0
+    command_register = re.compile(
+        r"^pci_cfg_(read|write) virtio-gpu-pci 00:03\.0 @0x4 (?:->|<-) 0x([0-9a-fA-F]+)$"
+    )
+    for line in full_lines:
+        if line.startswith("pci_cfg_write "):
+            firmware_config_writes += 1
+            gpu_config = re.fullmatch(
+                r"pci_cfg_write virtio-gpu-pci 00:03\.0 @0x([0-9a-fA-F]+) <- 0x([0-9a-fA-F]+)", line
+            )
+            if gpu_config:
+                offset, value = int(gpu_config.group(1), 16), int(gpu_config.group(2), 16)
+                if offset not in {0x04, 0x10, 0x14, 0x18, 0x1C, 0x20, 0x24, 0x30, 0x3C}:
+                    errors.append("Unaccounted VirtIO-GPU PCI configuration write: " + line)
+                if offset in {0x10, 0x14, 0x18, 0x1C, 0x20, 0x24, 0x30} and value not in {0, 0xFFFFFFFF}:
+                    if offset == 0x30 and value == 0xFFFFF800:
+                        continue
+                    matching = [
+                        region for device in virtio_devices for region in device["regions"]
+                        if region["bar"] == (offset - 0x10) // 4 and region["address"] > 0
+                    ]
+                    flags = [
+                        (0x1 if region["type"] == "io" else 0)
+                        | (0x4 if region["mem_type_64"] else 0)
+                        | (0x8 if region["prefetch"] else 0)
+                        for region in matching
+                    ]
+                    if not any((region["address"] & 0xFFFFFFFF) == value or flag == value
+                               for region, flag in zip(matching, flags)):
+                        errors.append("VirtIO-GPU firmware resource write disagrees with QMP BAR assignments: " + line)
+        match = command_register.fullmatch(line)
+        if not match:
+            continue
+        if match.group(1) == "read":
+            config_reads += 1
+        if int(match.group(2), 16) & 0x4:
+            errors.append("VirtIO-GPU PCI Bus Master Enable was observed in a config read/write: " + line)
+    _assert(config_reads > 0, "QEMU trace lacks a VirtIO-GPU PCI Command-register read for Bus Master evidence", errors)
+    return firmware_config_writes, config_reads, callback_records
+
+
 def _check_qmp_resources(devices: list[dict[str, Any]], errors: list[str]) -> None:
     seen_bdfs: set[str] = set()
     seen_qdevs: set[str] = set()
@@ -325,9 +728,13 @@ def verify_observations(
     launch: dict[str, Any],
     qmp_initial: dict[str, Any],
     qmp_live: dict[str, Any],
+    qmp_final: dict[str, Any],
     qmp_normalized: dict[str, Any],
+    prelaunch_trace_text: str,
     guest: dict[str, Any],
     trace_text: str,
+    full_trace_text: str,
+    trace_event_names: list[str],
     build_marker: dict[str, Any],
     kernel_map_text: str,
 ) -> dict[str, Any]:
@@ -335,18 +742,47 @@ def verify_observations(
     _assert(bool(RUN_ID_RE.fullmatch(expected_run_id)), "expected run id is malformed", errors)
     _assert(launch.get("run_id") == expected_run_id, "launch run id does not match the fresh expected run id", errors)
     _assert(guest.get("run_id") == expected_run_id, "guest run id does not match the launch run id", errors)
+    _assert(qmp_initial.get("run_id") == expected_run_id, "prelaunch QMP run id does not match the launch run id", errors)
+    _assert(qmp_live.get("run_id") == expected_run_id, "live QMP run id does not match the launch run id", errors)
+    _assert(qmp_final.get("run_id") == expected_run_id, "final QMP run id does not match the launch run id", errors)
     _assert(launch.get("firmware_mode") == "BIOS", "launch used unexpected firmware mode", errors)
     _assert(guest.get("firmware") == "BIOS", "guest reported unexpected firmware behavior", errors)
     _assert(launch.get("acceleration") == "tcg,thread=single", "QEMU is not pinned to single-thread TCG", errors)
     _assert(launch.get("automatic_devices_disabled") is True, "QEMU automatic devices are not disabled", errors)
     _assert(launch.get("passthrough") is False, "QEMU launch permits passthrough", errors)
     _assert(launch.get("host_gpu_acceleration") is False, "QEMU launch permits host GPU acceleration", errors)
+    _assert(launch.get("machine") == PINNED_MACHINE, "QEMU machine profile differs from the pinned ownership profile", errors)
+    _assert(launch.get("qemu_binary", {}).get("sha256") == PINNED_QEMU_SHA256,
+            "QEMU binary hash differs from the pinned initialization evidence", errors)
+    _assert(launch.get("qemu_version", {}).get("version") == PINNED_QEMU_VERSION,
+            "QEMU version differs from the pinned initialization evidence", errors)
+    _assert(launch.get("callback_attribution_proof") == CALLBACK_ATTRIBUTION_PROOF,
+            "callback source assumptions differ from the independently validated attribution proof", errors)
+    shared_inputs = CALLBACK_ATTRIBUTION_PROOF["shared_inputs"]
+    _assert(launch.get("diagnostic_iso", {}).get("sha256") == shared_inputs["diagnostic_iso_sha256"],
+            "diagnostic ISO differs from the independent callback-attribution run", errors)
+    _assert(launch.get("firmware", {}).get("bios", {}).get("sha256") == shared_inputs["bios_sha256"],
+            "BIOS image differs from the independent callback-attribution run", errors)
+    _assert(launch.get("firmware", {}).get("standard_vga_option_rom", {}).get("sha256")
+            == shared_inputs["standard_vga_option_rom_sha256"],
+            "Standard VGA option ROM differs from the independent callback-attribution run", errors)
+    prelaunch_evidence = launch.get("pre_vcpu_evidence", {})
+    _assert(prelaunch_evidence.get("run_id") == expected_run_id
+            and prelaunch_evidence.get("stage") == "pre-vcpu-before-cont",
+            "pre-vCPU evidence is not bound to this run and startup stage", errors)
+    serialized_qmp = (json.dumps(qmp_initial, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    _assert(prelaunch_evidence.get("qmp_initial_sha256") == hashlib.sha256(serialized_qmp).hexdigest(),
+            "pre-vCPU allowance is not bound to the same-run raw QMP snapshot", errors)
+    _assert(prelaunch_evidence.get("trace_sha256") == hashlib.sha256(prelaunch_trace_text.encode("utf-8")).hexdigest(),
+            "pre-vCPU allowance is not bound to the same-run prelaunch trace", errors)
 
     args = launch.get("argv", [])
     _assert(isinstance(args, list), "launch argv is malformed", errors)
     if isinstance(args, list):
         joined = " ".join(str(item).lower() for item in args)
         _assert("-nodefaults" in args, "QEMU launch omitted -nodefaults", errors)
+        _assert("-machine" in args and args[args.index("-machine") + 1] == PINNED_MACHINE if "-machine" in args else False,
+                "QEMU argv does not select the pinned machine profile", errors)
         _assert("-no-user-config" in args, "QEMU launch did not suppress host QEMU user configuration", errors)
         _assert(args.count("-vga") == 1 and args[args.index("-vga") + 1] == "none" if "-vga" in args else False,
                 "QEMU launch did not disable the automatic VGA device", errors)
@@ -377,15 +813,40 @@ def verify_observations(
 
     initial = normalize_qmp_pci(qmp_initial.get("query-pci"))
     live = normalize_qmp_pci(qmp_live.get("query-pci"))
+    final = normalize_qmp_pci(qmp_final.get("query-pci"))
     _assert(qmp_initial.get("query-version") == qmp_live.get("query-version"), "QMP version changed during the run", errors)
+    _assert(qmp_initial.get("query-version") == qmp_final.get("query-version"), "QMP version changed at the diagnostic stop", errors)
+    qmp_version = qmp_initial.get("query-version", {})
+    _assert(qmp_version.get("qemu") == {"major": 11, "minor": 0, "micro": 50}
+            and qmp_version.get("package") == PINNED_QEMU_PACKAGE,
+            "same-run QMP version does not match the pinned QEMU build", errors)
+    _assert(qmp_initial.get("run_id") == qmp_live.get("run_id"), "QMP snapshots do not share a run id", errors)
+    _assert(qmp_initial.get("run_id") == qmp_final.get("run_id"), "prelaunch and final QMP snapshots do not share a run id", errors)
     _assert(qmp_initial.get("query-status", {}).get("status") in {"paused", "prelaunch"},
             "initial QMP snapshot was not captured while paused", errors)
     _assert(qmp_live.get("query-status", {}).get("running") is True, "live QMP snapshot was not captured from the running guest", errors)
+    _assert(qmp_final.get("query-status", {}).get("running") is False
+            and qmp_final.get("query-status", {}).get("status") in {"paused", "prelaunch"},
+            "final QMP snapshot was not captured after stopping the completed diagnostic", errors)
     _assert(qmp_normalized.get("initial") == initial, "normalized initial topology differs from raw QMP data", errors)
     _assert(qmp_normalized.get("live") == live, "normalized live topology differs from raw QMP data", errors)
+    _assert(qmp_normalized.get("final") == final, "normalized final topology differs from raw QMP data", errors)
+    _check_virtio_state(qmp_initial, "prelaunch", errors)
+    _check_virtio_state(qmp_live, "live", errors)
+    _check_virtio_state(qmp_final, "final", errors)
+    runtime_samples = qmp_live.get("runtime-samples")
+    _assert(isinstance(runtime_samples, list) and len(runtime_samples) > 0,
+            "same-run runtime QMP VirtIO sampling evidence is missing", errors)
+    if isinstance(runtime_samples, list):
+        for index, sample in enumerate(runtime_samples):
+            _assert(isinstance(sample, dict) and sample.get("run_id") == expected_run_id,
+                    f"runtime QMP sample {index} does not match the run id", errors)
+            if isinstance(sample, dict):
+                _check_virtio_state(sample, f"runtime sample {index}", errors)
     _check_qmp_resources(live["devices"], errors)
     initial_devices = initial["devices"]
     live_devices = live["devices"]
+    _assert(live_devices == final["devices"], "PCI topology or resource assignment changed after diagnostic completion", errors)
     _assert(
         sorted(_identity(device) for device in initial_devices) == sorted(_identity(device) for device in live_devices),
         "PCI device identities, BDFs, or bridge paths changed after firmware enumeration",
@@ -504,7 +965,23 @@ def verify_observations(
             _assert(not (fb_start < resource_end and region["address"] < fb_end),
                     f"Limine framebuffer overlaps VirtIO-GPU BAR{region['bar']}", errors)
 
-    _assert("virtio_gpu_" not in trace_text, "QEMU recorded VirtIO-GPU feature negotiation or command activity", errors)
+    firmware_config_writes, command_register_reads, callback_records = _check_trace_invariants(
+        prelaunch_trace_text=prelaunch_trace_text,
+        trace_text=trace_text,
+        full_trace_text=full_trace_text,
+        trace_event_names=trace_event_names,
+        virtio_devices=virtio,
+        standard_device=standard[0] if len(standard) == 1 else None,
+        live_devices=live_devices,
+        qmp_final=qmp_final,
+        guest=guest,
+        errors=errors,
+    )
+    _assert(full_trace_text.startswith(trace_text),
+            "full QEMU trace does not preserve the stopped-at-completion diagnostic trace as its prefix", errors)
+    _assert(launch.get("trace_events") == trace_event_names
+            and launch.get("trace_event_count") == len(trace_event_names),
+            "saved trace instrumentation list differs from launch configuration", errors)
     _assert(build_marker.get("read_only_framebuffer_ownership_diagnostic") is True, "build marker does not declare the diagnostic profile", errors)
     _assert(build_marker.get("pci_config_writes_hard_disabled") is True, "build marker does not prove PCI writes are disabled", errors)
     _assert(build_marker.get("active_bar_sizing_compiled_out") is True, "build marker does not prove active BAR sizing is compiled out", errors)
@@ -547,8 +1024,18 @@ def verify_observations(
         "qmp_device_count": len(live_devices),
         "guest_device_count": len(guest_devices),
         "virtio_gpu_command_events": 0,
-        "pci_configuration_write_attempts": 0,
+        "diagnostic_kernel_pci_config_write_attempts": 0,
+        "pci_config_writes_observed_in_qemu_trace": firmware_config_writes,
+        "virtio_gpu_command_register_reads": command_register_reads,
+        "postrelease_status_callbacks_attributed": callback_records[1:],
+        "callback_attribution_proof": {
+            "baseline_run_id": CALLBACK_ATTRIBUTION_PROOF["original_binary_run"]["run_id"],
+            "baseline_trace_sha256": CALLBACK_ATTRIBUTION_PROOF["original_binary_run"]["trace_sha256"],
+            "attribution_run_id": CALLBACK_ATTRIBUTION_PROOF["independent_attribution_run"]["run_id"],
+            "attribution_trace_sha256": CALLBACK_ATTRIBUTION_PROOF["independent_attribution_run"]["trace_sha256"],
+        },
         "active_bar_sizing_attempts": 0,
+        "dma_observation": "No direct generic DMA transaction trace is available; BM, VirtIO status, queue addresses, MMIO writes, notifications, and GPU commands are checked as DMA-path preconditions.",
         "uefi_status": "BLOCKED",
     }
 
@@ -625,10 +1112,37 @@ def reserve_port() -> int:
         return int(listener.getsockname()[1])
 
 
-def wait_for_guest(run_id: str, serial_path: Path, process: subprocess.Popen[bytes], timeout: float) -> str:
+def qmp_virtio_snapshot(qmp: Qmp, run_id: str, path: str) -> dict[str, Any]:
+    status = qmp.command("x-query-virtio-status", {"path": path})
+    queue_count = int_value(status.get("num-vqs"), "VirtIO-GPU queue count")
+    queues = [
+        qmp.command("x-query-virtio-queue-status", {"path": path, "queue": index})
+        for index in range(queue_count)
+    ]
+    return {
+        "run_id": run_id,
+        "query-virtio-status": status,
+        "query-virtio-queues": queues,
+    }
+
+
+def wait_for_guest(
+    run_id: str,
+    serial_path: Path,
+    process: subprocess.Popen[bytes],
+    qmp: Qmp,
+    virtio_path: str,
+    samples: list[dict[str, Any]],
+    timeout: float,
+) -> str:
     marker = f"SEYRIX_OWNERSHIP_END run_id={run_id}"
     deadline = time.monotonic() + timeout
+    started = time.monotonic()
     while time.monotonic() < deadline:
+        sample = qmp_virtio_snapshot(qmp, run_id, virtio_path)
+        sample["query-virtio"] = [{"name": "virtio-gpu", "path": virtio_path}]
+        sample["elapsed_ms"] = round((time.monotonic() - started) * 1000)
+        samples.append(sample)
         serial = read_text(serial_path)
         if marker in serial:
             return serial
@@ -644,9 +1158,12 @@ def qemu_trace_event_names(qemu: Path) -> list[str]:
     result = subprocess.run([str(qemu), "-trace", "help"], capture_output=True, text=True, timeout=15)
     if result.returncode != 0:
         raise RuntimeError(f"QEMU -trace help failed: {result.stderr}")
-    names = sorted(set(re.findall(r"(?m)^\s*(virtio_gpu_[A-Za-z0-9_]+)\s*$", result.stdout + "\n" + result.stderr)))
-    if not names:
-        raise RuntimeError("QEMU has no discoverable virtio_gpu trace events; cannot verify the no-command condition")
+    available = set(re.findall(r"(?m)^\s*([A-Za-z][A-Za-z0-9_]+)\s*$", result.stdout + "\n" + result.stderr))
+    gpu_names = {name for name in available if name.startswith("virtio_gpu_")}
+    names = sorted(gpu_names | REQUIRED_TRACE_EVENTS)
+    missing = REQUIRED_TRACE_EVENTS - available
+    if missing or "virtio_gpu_features" not in gpu_names:
+        raise RuntimeError(f"QEMU lacks required ownership trace coverage: {sorted(missing | ({'virtio_gpu_features'} - gpu_names))}")
     return names
 
 
@@ -672,14 +1189,25 @@ def _require_file(path: Path, description: str) -> Path:
     return resolved
 
 
-def _qmp_command_set(args: list[str], qmp: Qmp, initial: bool) -> dict[str, Any]:
+def _qmp_command_set(qmp: Qmp, run_id: str) -> dict[str, Any]:
     result: dict[str, Any] = {"query-version": qmp.command("query-version"), "query-status": qmp.command("query-status")}
     result["query-pci"] = qmp.command("query-pci")
+    result["run_id"] = run_id
+    devices = qmp.command("x-query-virtio")
+    result["query-virtio"] = devices
+    matches = [device for device in devices if device.get("name") == "virtio-gpu"]
+    if len(matches) != 1 or matches[0].get("path") != "/machine/peripheral/seyrix-virtio-gpu/virtio-backend":
+        raise RuntimeError("QMP did not identify exactly the pinned VirtIO-GPU path")
+    result.update(qmp_virtio_snapshot(qmp, run_id, matches[0]["path"]))
+    result["query-virtio"] = devices
     return result
 
 
 def run_qemu(args: argparse.Namespace) -> int:
     qemu = _require_file(Path(args.qemu), "QEMU executable")
+    qemu_record = file_record(qemu)
+    if qemu_record["sha256"] != PINNED_QEMU_SHA256:
+        raise RuntimeError("QEMU binary hash is not the independently captured Phase 9G.5B.1 build")
     iso = _require_file(Path(args.iso), "diagnostic ISO")
     build_marker_src = _require_file(Path(args.build_marker), "diagnostic build marker")
     kernel_map_src = _require_file(Path(args.kernel_map), "diagnostic kernel map")
@@ -696,6 +1224,8 @@ def run_qemu(args: argparse.Namespace) -> int:
     serial_path = bundle / "guest-serial.log"
     qemu_log_path = bundle / "qemu.log"
     trace_path = bundle / "qemu-trace.log"
+    diagnostic_trace_path = bundle / "qemu-trace-diagnostic.log"
+    prelaunch_trace_path = bundle / "qemu-trace-prelaunch.log"
     trace_events_path = bundle / "virtio-gpu-trace-events.txt"
     trace_events = qemu_trace_event_names(qemu)
     trace_events_path.write_text("\n".join(trace_events) + "\n", encoding="ascii")
@@ -730,7 +1260,7 @@ def run_qemu(args: argparse.Namespace) -> int:
         "-trace", f"file={trace_path}",
     ]
     version_text, version_record = qemu_version(qemu)
-    qemu_binary_record = file_record(qemu)
+    qemu_binary_record = qemu_record
     uefi_assessment = {
         "status": "BLOCKED",
         "boot_attempted": False,
@@ -765,12 +1295,26 @@ def run_qemu(args: argparse.Namespace) -> int:
         "diagnostic_iso": file_record(iso),
         "build_map_sha256": sha256_file(bundle / "kernel.map"),
         "trace_event_count": len(trace_events),
+        "trace_events": trace_events,
+        "qmp_capture_commands": [
+            "query-version", "query-status", "query-pci", "x-query-virtio",
+            "x-query-virtio-status", "x-query-virtio-queue-status",
+        ],
+        "trace_coverage": {
+            "pci_cfg_read_write": "All observed guest PCI configuration transactions; firmware BAR sizing/assignment is retained separately from guest diagnostic counters.",
+            "memory_region_ops_write": "Guest CPU writes to QEMU MMIO MemoryRegions; VirtIO-GPU BAR writes are rejected.",
+            "virtio_gpu_events": "All available virtio_gpu_* events; any post-vCPU event is rejected.",
+            "dma": "The pinned build has no generic PCI DMA transaction trace. DMA-path prerequisites are checked independently via BME, features/status, queue state, BAR writes, notifications, and GPU command events.",
+        },
+        "callback_attribution_proof": CALLBACK_ATTRIBUTION_PROOF,
         "uefi_assessment": uefi_assessment,
         "argv": argv,
     }
     write_json(bundle / "launch.json", launch)
     (bundle / "qemu.log").write_bytes(b"")
     (bundle / "qemu-trace.log").write_bytes(b"")
+    (bundle / "qemu-trace-diagnostic.log").write_bytes(b"")
+    (bundle / "qemu-trace-prelaunch.log").write_bytes(b"")
     process: subprocess.Popen[bytes] | None = None
     qmp: Qmp | None = None
     run_error: str | None = None
@@ -797,14 +1341,51 @@ def run_qemu(args: argparse.Namespace) -> int:
             serial_thread = threading.Thread(target=serial_reader, args=(process.stdout,), daemon=True)
             serial_thread.start()
             qmp = Qmp(qmp_port, process)
-            initial = _qmp_command_set(argv, qmp, initial=True)
+            initial = _qmp_command_set(qmp, run_id)
             launch["qmp_version"] = initial["query-version"]
-            write_json(bundle / "launch.json", launch)
+            prelaunch_deadline = time.monotonic() + 5
+            prelaunch_trace = ""
+            stable_reads = 0
+            previous_trace = None
+            while time.monotonic() < prelaunch_deadline:
+                prelaunch_trace = read_text(trace_path)
+                current_status = qmp.command("query-status")
+                if current_status.get("status") not in {"paused", "prelaunch"} or current_status.get("running") is not False:
+                    raise RuntimeError("QEMU left prelaunch before the initialization signature was captured")
+                if prelaunch_trace and prelaunch_trace == previous_trace:
+                    stable_reads += 1
+                else:
+                    stable_reads = 0
+                previous_trace = prelaunch_trace
+                if stable_reads >= 2:
+                    break
+                time.sleep(0.05)
             write_json(bundle / "qmp-initial.json", initial)
+            # Store the canonical UTF-8 trace bytes verbatim so the run-bound
+            # signature digest also equals the manifest's raw evidence hash.
+            prelaunch_trace_path.write_bytes(prelaunch_trace.encode("utf-8"))
+            launch["pre_vcpu_evidence"] = {
+                "run_id": run_id,
+                "stage": "pre-vcpu-before-cont",
+                "qmp_initial_sha256": sha256_file(bundle / "qmp-initial.json"),
+                "trace_sha256": hashlib.sha256(prelaunch_trace.encode("utf-8")).hexdigest(),
+            }
+            write_json(bundle / "launch.json", launch)
+            virtio_entry = next(device for device in initial["query-virtio"] if device.get("name") == "virtio-gpu")
+            runtime_samples: list[dict[str, Any]] = []
             qmp.command("cont")
-            serial = wait_for_guest(run_id, serial_path, process, args.timeout)
-            live = _qmp_command_set(argv, qmp, initial=False)
+            serial = wait_for_guest(
+                run_id, serial_path, process, qmp, virtio_entry["path"], runtime_samples, args.timeout
+            )
+            live = _qmp_command_set(qmp, run_id)
+            live["runtime-samples"] = runtime_samples
             write_json(bundle / "qmp-live.json", live)
+            stop_result = qmp.command("stop")
+            final = _qmp_command_set(qmp, run_id)
+            final["stop-result"] = stop_result
+            write_json(bundle / "qmp-final.json", final)
+            time.sleep(0.1)
+            diagnostic_trace_path.write_text(read_text(trace_path), encoding="utf-8")
     except Exception as error:  # Preserve partial, run-bound evidence for diagnosis.
         run_error = f"{type(error).__name__}: {error}"
     finally:
@@ -841,9 +1422,12 @@ def run_qemu(args: argparse.Namespace) -> int:
     write_json(bundle / "guest-observations.json", parse_guest_serial(serial))
     qmp_initial = json.loads((bundle / "qmp-initial.json").read_text(encoding="utf-8"))
     qmp_live = json.loads((bundle / "qmp-live.json").read_text(encoding="utf-8"))
+    qmp_final = json.loads((bundle / "qmp-final.json").read_text(encoding="utf-8"))
+    trace_event_names = [line.strip() for line in read_text(trace_events_path).splitlines() if line.strip()]
     normalized = {
         "initial": normalize_qmp_pci(qmp_initial["query-pci"]),
         "live": normalize_qmp_pci(qmp_live["query-pci"]),
+        "final": normalize_qmp_pci(qmp_final["query-pci"]),
     }
     write_json(bundle / "qmp-normalized.json", normalized)
     build_marker = json.loads((bundle / "build-marker.json").read_text(encoding="utf-8"))
@@ -853,9 +1437,13 @@ def run_qemu(args: argparse.Namespace) -> int:
             launch=launch,
             qmp_initial=qmp_initial,
             qmp_live=qmp_live,
+            qmp_final=qmp_final,
             qmp_normalized=normalized,
+            prelaunch_trace_text=read_text(prelaunch_trace_path),
             guest=json.loads((bundle / "guest-observations.json").read_text(encoding="utf-8")),
-            trace_text=trace_text,
+            trace_text=read_text(diagnostic_trace_path),
+            full_trace_text=trace_text,
+            trace_event_names=trace_event_names,
             build_marker=build_marker,
             kernel_map_text=(bundle / "kernel.map").read_text(encoding="utf-8", errors="replace"),
         )
@@ -902,8 +1490,8 @@ def verify_bundle(bundle: Path, expected_run_id: str, now: dt.datetime | None = 
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if manifest.get("schema") != SCHEMA or manifest.get("run_id") != expected_run_id:
         raise VerificationError("manifest schema or run id does not match the expected fresh run")
-    if manifest.get("status") != "PASS":
-        raise VerificationError("bundle does not contain a passing run-bound verification")
+    if manifest.get("status") not in {"PASS", "REJECTED"}:
+        raise VerificationError("bundle does not contain a complete run-bound verdict")
     created, completed = parse_timestamp(manifest["created_utc"]), parse_timestamp(manifest["completed_utc"])
     current = now or utc_now()
     if created > current + dt.timedelta(minutes=5) or completed > current + dt.timedelta(minutes=5):
@@ -921,34 +1509,48 @@ def verify_bundle(bundle: Path, expected_run_id: str, now: dt.datetime | None = 
         path = bundle / name
         if not path.is_file() or sha256_file(path) != expected_hash:
             raise VerificationError(f"evidence file is missing or altered: {name}")
+    launch = json.loads((bundle / "launch.json").read_text(encoding="utf-8"))
+    if launch.get("pre_vcpu_evidence", {}).get("trace_sha256") != files.get("qemu-trace-prelaunch.log"):
+        raise VerificationError("pre-vCPU trace signature digest does not match the raw evidence hash")
     if sha256_file(verification_path) != manifest.get("verification_sha256"):
         raise VerificationError("saved verification result hash does not match the manifest")
-    launch = json.loads((bundle / "launch.json").read_text(encoding="utf-8"))
     qmp_initial = json.loads((bundle / "qmp-initial.json").read_text(encoding="utf-8"))
     qmp_live = json.loads((bundle / "qmp-live.json").read_text(encoding="utf-8"))
+    qmp_final = json.loads((bundle / "qmp-final.json").read_text(encoding="utf-8"))
     qmp_normalized = json.loads((bundle / "qmp-normalized.json").read_text(encoding="utf-8"))
     guest = json.loads((bundle / "guest-observations.json").read_text(encoding="utf-8"))
     serial_guest = parse_guest_serial(read_text(bundle / "guest-serial.log"))
     if guest != serial_guest:
         raise VerificationError("guest observation JSON differs from the run's serial output")
     build_marker = json.loads((bundle / "build-marker.json").read_text(encoding="utf-8"))
-    result = verify_observations(
-        expected_run_id=expected_run_id,
-        launch=launch,
-        qmp_initial=qmp_initial,
-        qmp_live=qmp_live,
-        qmp_normalized=qmp_normalized,
-        guest=guest,
-        trace_text=read_text(bundle / "qemu-trace.log"),
-        build_marker=build_marker,
-        kernel_map_text=read_text(bundle / "kernel.map"),
-    )
+    trace_event_names = [line.strip() for line in read_text(bundle / "virtio-gpu-trace-events.txt").splitlines() if line.strip()]
+    try:
+        result = verify_observations(
+            expected_run_id=expected_run_id,
+            launch=launch,
+            qmp_initial=qmp_initial,
+            qmp_live=qmp_live,
+            qmp_final=qmp_final,
+            qmp_normalized=qmp_normalized,
+            prelaunch_trace_text=read_text(bundle / "qemu-trace-prelaunch.log"),
+            guest=guest,
+            trace_text=read_text(bundle / "qemu-trace-diagnostic.log"),
+            full_trace_text=read_text(bundle / "qemu-trace.log"),
+            trace_event_names=trace_event_names,
+            build_marker=build_marker,
+            kernel_map_text=read_text(bundle / "kernel.map"),
+        )
+        recomputed_verification = {"schema": SCHEMA, **result}
+    except VerificationError as error:
+        recomputed_verification = {
+            "schema": SCHEMA,
+            "status": "REJECTED",
+            "run_id": expected_run_id,
+            "reason": str(error),
+        }
     saved_verification = json.loads(verification_path.read_text(encoding="utf-8"))
-    if saved_verification.get("status") != "PASS" or saved_verification.get("run_id") != expected_run_id:
-        raise VerificationError("saved verification result is not a passing result for this run")
-    for key, value in result.items():
-        if saved_verification.get(key) != value:
-            raise VerificationError(f"saved verification result disagrees with recomputed field {key}")
+    if saved_verification != recomputed_verification or manifest.get("status") != saved_verification.get("status"):
+        raise VerificationError("saved verdict differs from independent recomputation")
     launch_qemu = launch.get("qemu_binary", {})
     if manifest.get("qemu_binary_sha256") != launch_qemu.get("sha256"):
         raise VerificationError("QEMU binary hash differs between launch record and manifest")
@@ -956,7 +1558,7 @@ def verify_bundle(bundle: Path, expected_run_id: str, now: dt.datetime | None = 
         raise VerificationError("BIOS firmware hash differs between launch record and manifest")
     if manifest.get("vga_option_rom_sha256") != launch.get("firmware", {}).get("standard_vga_option_rom", {}).get("sha256"):
         raise VerificationError("VGA option ROM hash differs between launch record and manifest")
-    return result
+    return recomputed_verification
 
 
 def main() -> int:
