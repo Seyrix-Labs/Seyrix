@@ -13,7 +13,7 @@ The host-side Phase 9G.6A implementation remains verified. Phase 9G.6B has not
 started. Further QEMU work is **NO-GO** until the missing second-head observation
 is understood and the user gives new authorization. The partial evidence bundle
 is `build/verification/phase9g6a/run-authorized-d58ac8e337354761b92914d99046b578/`.
-See the [first authorized two-output QEMU attempt report](latest-2026-10-23-phase9g6a.md#2026-10-24--first-authorized-two-output-qemu-run-preflight-failed).
+See the [first authorized two-output QEMU attempt report](latest-2026-10-24-phase9g6a.md#2026-10-24--first-authorized-two-output-qemu-run-preflight-failed).
 
 ## Host-side readiness checkpoint — 2026-10-24
 
@@ -30,7 +30,7 @@ Recommendation: **GO for host-side execution readiness; NO-GO for actual
 two-output QEMU mutation pending a fresh run-specific read-only preflight and
 signed operation-5 grant.** At this checkpoint, no operation-5 grant or
 two-output QEMU mutation had been run. Phase 9G.6B had not started. See the
-[Phase 9G.6A execution verification and authorization request](latest-2026-10-23-phase9g6a.md#2026-10-24--bounded-two-output-execution-host-verification).
+[Phase 9G.6A execution verification and authorization request](latest-2026-10-24-phase9g6a.md#2026-10-24--bounded-two-output-execution-host-verification).
 
 ## Prior checkpoint — 2026-10-23
 
@@ -47,9 +47,9 @@ Physical monitor presentation and VBlank are unverified. No physical disk,
 physical GPU, or PCI passthrough was accessed.
 
 See the [Phase 8B.5 physical USB preflight report](phase8b5-physical-usb-preflight-report.md)
-for that phase's history. See [the current Phase 9G.6A report](latest-2026-10-23-phase9g6a.md)
+for that phase's history. See [the current Phase 9G.6A report](latest-2026-10-24-phase9g6a.md)
 for evidence, limitations, and the next-step decision. The previous untracked
-Phase 9G.5E report remains preserved at `latest-2026-10-23-phase9g5d.md`.
+Phase 9G.5E report remains preserved at `phase9g5d-report-2026-10-23.md`.
 
 ## Delivered capabilities
 
@@ -88,6 +88,6 @@ two-output QEMU resource or scanout commands were run. Recommendation: GO for
 read-only two-head QEMU preparation; NO-GO for the first resource/scanout
 mutation experiment until its dedicated bounded execution sequence is
 implemented and independently reviewed. Phase 9G.6B has not started. See the
-[2026-10-24 Phase 9G.6A authorization addendum](latest-2026-10-23-phase9g6a.md#2026-10-24--signed-two-output-authorization-preparation)
+[2026-10-24 Phase 9G.6A authorization addendum](latest-2026-10-24-phase9g6a.md#2026-10-24--signed-two-output-authorization-preparation)
 for the exact proposed grant, implementation evidence, tests, and security
 review findings.

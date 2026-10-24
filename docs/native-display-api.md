@@ -166,7 +166,7 @@ creation, pinned backing attachment, bounded transfers/flushes, detach and
 destruction, then a separate headless QEMU output experiment while Standard
 VGA remained pixel-identical. The experiment verifies QEMU's virtual output;
 physical monitor presentation and VBlank remain unverified. See the
-[Phase 9G.5E engineering report](latest-2026-10-23-phase9g5d.md) for evidence
+[Phase 9G.5E engineering report](phase9g5d-report-2026-10-23.md) for evidence
 and limits.
 
 The isolated `-VirtioGpuTest` QEMU profile separately exercises the fuller 2D

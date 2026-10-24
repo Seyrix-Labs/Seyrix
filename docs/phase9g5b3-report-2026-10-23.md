@@ -110,4 +110,4 @@ The pinned QEMU trace set has no generic PCI DMA transaction event. Therefore th
 
 ## Repository preservation note
 
-The existing `docs/latest-2026-10-23-phase9g5b2.md` was untracked before this work. It was preserved unchanged rather than removed before its contents exist in committed Git history, as required by AGENTS.md. The new Phase 9G.5B.3 report is at this path; the older untracked report remains present.
+The existing `docs/latest-2026-10-23-phase9g5b2.md` was preserved unchanged while uncommitted. After its contents were committed, it was archived as `docs/phase9g5b2-report-2026-10-23.md`. The Phase 9G.5B.3 report remains at this path.

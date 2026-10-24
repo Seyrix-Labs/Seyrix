@@ -32,7 +32,7 @@ The Standard VGA and Limine framebuffer paths were not changed. Phase 9G.5E auth
 - `tests/virtio_gpu_driver_host.c`, `tests/virtio_gpu_driver_host.h`, and `tests/virtio_gpu_driver_host.py`: staged two-output driver host model, real concurrent callback contention, DMA ownership assertions, and malformed second-output EDID regression.
 - `docs/native-display-api.md`, `docs/roadmap.md`, and this report: permanent contract and current checkpoint evidence.
 
-The existing untracked `docs/latest-2026-10-23-phase9g5d.md` contains the prior Phase 9G.5E report. It was preserved unchanged as required for uncommitted reports; it was not moved or deleted. The repository therefore temporarily contains both the preserved prior `latest` report and this new active report until the prior content is safely committed.
+The prior Phase 9G.5E report was preserved unchanged while it was uncommitted. After its contents were committed, it was archived at `docs/phase9g5d-report-2026-10-23.md`; this leaves one active `latest` report.
 
 ## Subagent reviews
 
