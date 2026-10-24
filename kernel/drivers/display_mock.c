@@ -48,6 +48,7 @@ static int64_t mock_finish(const struct display_submit_request *request, int64_t
     uint64_t released = active ? mock_active[index] : 0;
     struct display_backend_completion completion = {
         .session_handle = request->session_handle,
+        .output_handle = request->output_handle,
         .buffer_handle = request->buffer_handle,
         .released_buffer_handle = released,
         .mode_generation = request->mode_generation,

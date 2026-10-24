@@ -70,11 +70,22 @@ remain retained.
 
 Kernel backends can publish a device and its first output atomically with
 `display_register_device_output`; failure to reserve either slot leaves both
-object tables unchanged. Session release calls backend quiescence before
-buffers become reusable. A backend may remain registered and connected while
-its transport is stopped between sessions, then re-arm it on the next
-authorized submission. A failed re-arm disconnects the output; uncertain DMA
-ownership remains quarantined until device quiescence is established.
+object tables unchanged. `display_register_device_outputs` provides the same
+all-or-nothing publication for a device's bounded output set. Each output keeps
+its own mode generation, exclusive session, pending-submission state, byte
+quota, and active buffer. Completion callbacks carry the output handle, so a
+completion from one output cannot retire another output's buffer. Output-local
+disconnects advance only that output's generation; a device-wide reset marks
+all outputs uncertain and disconnected.
+
+Session release calls backend quiescence before buffers become reusable.
+VirtIO-GPU keeps each output's resources and DMA backing ledger separate while
+serializing commands through the device's shared control queue. Releasing one
+output's session clears and retires only its resources; a queue, fence, or
+device reset failure remains shared and disconnects every output. The kernel
+retains or quarantines backing pages until a detach completion or device-wide
+quiescence makes reuse safe. A disconnected or uncertain output cannot submit
+again until a separately defined recovery path is available.
 
 ## Buffers and presentation
 
@@ -113,10 +124,12 @@ access compile only in the isolated -DisplayTest profile and host test DLL.
 Initial bounds are four devices, eight outputs, 16 modes per output, four
 sessions, three buffers per session, 10 MiB allocated per session, 16 MiB
 global allocated storage, eight pending submissions globally, one pending
-submission per output, and 32 events per session. Allocation accounting uses
-page-rounded bytes and preserves an 8 MiB free-PMM reserve. Display buffers use
-kernel-owned PMM pages. The ABI exposes no physical address, MMIO mapping,
-DMA buffer, command queue, or GPU command stream.
+submission per output, and 32 events per session. Output storage is bounded at
+16 MiB for ABI v1 and 96 MiB for ABI v2, alongside the existing session and
+global limits. Allocation accounting uses page-rounded bytes and preserves an
+8 MiB free-PMM reserve. Display buffers use kernel-owned PMM pages. The ABI
+exposes no physical address, MMIO mapping, DMA buffer, command queue, or GPU
+command stream.
 
 The core uses existing SEYRIX_ERR_* values for common failures. Additional
 errors are DISPLAY_ERR_STALE (1001), DISPLAY_ERR_NOTSUP (1002),
@@ -127,14 +140,38 @@ DISPLAY_EVENT_OVERFLOW after queued events drain. The session cannot submit
 more frames and must be released.
 
 The ordinary production build links the Phase 9G.2 VirtIO-GPU 2D backend, but
-registration remains default-off and requires an explicit boot option plus the
-validated BIOS/q35/TCG profile. The production guest cannot authenticate the
-host's fresh same-run ownership evidence, so the opt-in fails closed before
-active PCI configuration, BAR mapping, transport setup, or registration.
-Production enumeration therefore remains empty in the verified configurations.
-The isolated `-VirtioGpuTest` QEMU profile continues to exercise active
-initialization. The driver uses modern VirtIO PCI, a split control queue,
-XRGB8888 buffers, and the OASIS 1.4 resource protocol. It keeps Core-owned pages
+registration and activation remain default-off. The pinned BIOS/q35/TCG profile
+requires an explicit fw_cfg opt-in and an exact, bounded Ed25519 authorization
+from the host evidence verifier, bound to the guest's fresh RDRAND challenge,
+run identity, firmware/QEMU hashes, PCI ownership, framebuffer, and the
+`virtio-gpu-2d-init` operation. After verification, the guest rechecks live PCI
+identity, BAR bases and extents, Command state, framebuffer ownership, and the
+PCI capability layout immediately before enabling the transport and queues.
+Phase 9G.5D verified default-off, timeout, forged-signature rejection, and
+successful transport activation plus display-info/EDID queries in this profile.
+It did not exercise resource creation, buffer submission, or scanout changes.
+
+Phase 9G.5E preserves the v1 initialization-only grant and adds signed
+authorization protocol v2 operations selected by the QEMU fw_cfg file
+`opt/org.seyrix/virtio-gpu/authorization-scope`: `resources-v2` permits bounded
+2D resource operations, while `scanout-v2` permits those resource operations
+and a separately gated scanout experiment. The production command boundary
+checks the grant for every 2D command. `SET_SCANOUT`, including the clear
+operation, also requires completion of the resource-only checks, a host QMP
+preflight approval, and the dedicated test resource ID. Generic Display Core
+prepare/submit callbacks remain disabled from before v2 output registration
+through the rest of that boot. This does not change the Display Core ABI and
+does not enable general compositor presentation. Phase 9G.5E passed resource
+creation, pinned backing attachment, bounded transfers/flushes, detach and
+destruction, then a separate headless QEMU output experiment while Standard
+VGA remained pixel-identical. The experiment verifies QEMU's virtual output;
+physical monitor presentation and VBlank remain unverified. See the
+[Phase 9G.5E engineering report](latest-2026-10-23-phase9g5d.md) for evidence
+and limits.
+
+The isolated `-VirtioGpuTest` QEMU profile separately exercises the fuller 2D
+lifecycle. The driver uses modern VirtIO PCI, a split control queue, XRGB8888
+buffers, and the OASIS 1.4 resource protocol. It keeps Core-owned pages
 allocated through `RESOURCE_ATTACH_BACKING` and `TRANSFER_TO_HOST_2D`, then
 requires a fenced `RESOURCE_DETACH_BACKING` response before treating those
 pages as detached. The old Core buffer is released only after the next
@@ -146,3 +183,8 @@ signal hardware VBlank. No physical GPU is probed or handed off.
 The existing Limine framebuffer, graphics lease, `GFX_PRESENT`, Aero
 compositor, console, early boot output, and panic output remain on their
 existing paths.
+
+Phase 9G.6A adds host-side two-output foundation support to the Display Core
+and VirtIO-GPU backend. It does not authorize or establish two-output QEMU
+resource or scanout behavior; that validation requires a separate exact-scope
+signed grant and successful host preflight.

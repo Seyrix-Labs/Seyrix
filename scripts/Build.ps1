@@ -407,11 +407,17 @@ $VirtioGpuProductionLink = $BootCheckpoint -eq 11 -and $Test -eq 'Normal' -and
 if ($VirtioGpuTest -or $VirtioGpuProductionLink) {
     $sources += @('kernel/drivers/virtio_gpu.c','kernel/drivers/virtio_gpu_protocol.c')
 }
+if ($VirtioGpuProductionLink) {
+    $sources += @('kernel/drivers/virtio_gpu_auth.c',
+        'kernel/third_party/monocypher/monocypher.c',
+        'kernel/third_party/monocypher/monocypher-ed25519.c')
+}
 if ($PanicTest -and $Test -ne 'Normal') { throw 'PanicTest cannot be combined with another test mode.' }
 $flags = @('--target=x86_64-unknown-none-elf', '-ffreestanding', '-fno-stack-protector',
     '-fno-pic', '-fno-pie', '-mno-red-zone', '-mcmodel=kernel', '-mgeneral-regs-only',
     '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '-g', '-O2',
-    '-I', "$script:Root/kernel/include", '-I', "$script:Root/kernel/include/third_party", '-I', $temporaryBuild)
+    '-I', "$script:Root/kernel/include", '-I', "$script:Root/kernel/include/third_party",
+    '-I', "$script:Root/kernel/third_party/monocypher", '-I', $temporaryBuild)
 $logLevelValue = @{Error=0;Warn=1;Info=2;Debug=3;Trace=4}[$LogLevel]
 $flags += "-DSEYRIX_LOG_LEVEL=$logLevelValue"
 if ($GraphicsTest) { $flags += '-DSEYRIX_GRAPHICS_TEST' }
@@ -424,6 +430,7 @@ foreach ($source in $sources) {
     $object = Join-Path $temporaryBuild (($source -replace '[/\\.]', '_') + '.o')
     $arguments = $flags
     if ($source.EndsWith('.c')) { $arguments += @('-std=c17', '-Wall', '-Wextra', '-Werror', '-Wpedantic') }
+    if ($source -like 'kernel/third_party/monocypher/*') { $arguments += @('-ffunction-sections','-fdata-sections') }
     if ($NoFramebuffer) { $arguments += '-DSEYRIX_NO_FRAMEBUFFER=1' }
     if ($PanicTest) { $arguments += '-DSEYRIX_TEST_PANIC=1' }
     $arguments += "-DSEYRIX_TEST_MODE=$testMode"
@@ -495,7 +502,7 @@ foreach ($source in $sources) {
     Invoke-Tool $tools.Clang ($arguments + @('-c', "$script:Root/$source", '-o', $object))
     $objects += $object
 }
-Invoke-Tool $tools.Lld (@('-m', 'elf_x86_64', '-static', '--no-undefined', '--fatal-warnings') + $(if ($UsbStorageRebootVerifier -or $UsbStoragePhysicalPreflight -or $FramebufferOwnershipDiagnostic) {@('--gc-sections')} else {@()} ) + @(
+Invoke-Tool $tools.Lld (@('-m', 'elf_x86_64', '-static', '--no-undefined', '--fatal-warnings') + $(if ($UsbStorageRebootVerifier -or $UsbStoragePhysicalPreflight -or $FramebufferOwnershipDiagnostic -or $VirtioGpuProductionLink) {@('--gc-sections')} else {@()} ) + @(
     '-z', 'max-page-size=0x1000', '-z', 'noexecstack', '-T', "$script:Root/kernel/arch/x86_64/linker.ld",
     '-Map', (Join-Path $buildRoot 'kernel.map'), '-o', (Join-Path $buildRoot 'seyrix-kernel.elf')) + $objects)
 if ($UsbStorageRebootVerifier) {
@@ -545,10 +552,24 @@ if ($VirtioGpuProductionLink) {
         production_virtio_gpu_linked = $true
         activation_default_off = $true
         activation_requires_fw_cfg_opt_in = 'opt/org.seyrix/virtio-gpu/enable=1'
-        secure_host_attestation_supported = $false
+        secure_host_attestation_supported = $true
         explicit_opt_in_fails_closed = $true
-        active_gpu_initialization_enabled = $false
-        ownership_gate_blocker = 'guest cannot authenticate and validate same-run host evidence'
+        active_gpu_initialization_enabled = $true
+        active_gpu_initialization_requires_authenticated_grant = $true
+        authorization_protocol_version = 1
+        authorization_protocol_versions = @(1,2,3)
+        authorization_protocol_v1_scope = 'virtio-gpu-initialization-only'
+        authorization_protocol_v2_scopes = @('virtio-gpu-resource-2d','virtio-gpu-scanout')
+        authorization_protocol_v3_scopes = @('virtio-gpu-two-output-discovery','virtio-gpu-two-output')
+        authorization_protocol_v3_max_age_ms = 30000
+        authorization_protocol_v3_max_outputs = 2
+        authorization_protocol_v3_per_output_bytes = 16384
+        authorization_protocol_v3_aggregate_bytes = 32768
+        authorization_signature = 'Ed25519 (RFC 8032), Monocypher 4.0.3 verifier'
+        authorization_transport = 'v1/v2 fixed 424-byte or v3 fixed 509-byte signed frame over loopback QEMU COM1 serial'
+        guest_challenge_source = 'CPUID-gated RDRAND; pinned TCG profile rejects deterministic seed and replay options'
+        private_signing_key_in_image = $false
+        public_verification_key_sha256 = 'b531686fa23cafc1ffa4322d0d40199730efeecf4dc075e35878f75068381350'
         standard_vga_and_aero_path_changed = $false
         automatic_display_ownership_transfer = $false
         test_only_instrumentation_included = $false

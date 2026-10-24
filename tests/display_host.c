@@ -217,16 +217,40 @@ static int64_t query_buffer(struct process *process, uint64_t session, uint64_t 
     return rc;
 }
 
-static int64_t present(struct process *process, uint64_t session, uint64_t buffer,
-                       uint64_t generation)
+static int64_t query_output(struct process *process, uint64_t output,
+                            struct display_query_output *result)
+{
+    struct display_query_output request = {0};
+    request_header(&request.header, sizeof(request));
+    request.handle = output;
+    if (!usercopy_to(REQUEST_ADDRESS, &request, sizeof(request))) { return -SEYRIX_ERR_FAULT; }
+    int64_t rc = call(process, DISPLAY_QUERY_OUTPUT, output, REQUEST_ADDRESS);
+    if (!rc && !usercopy_from(result, REQUEST_ADDRESS, sizeof(*result))) {
+        return -SEYRIX_ERR_FAULT;
+    }
+    return rc;
+}
+
+static int64_t present_with_sequence(struct process *process, uint64_t session,
+                                    uint64_t buffer, uint64_t generation,
+                                    uint64_t *sequence)
 {
     struct display_present request = {0};
     request_header(&request.header, sizeof(request));
     request.buffer_handle = buffer; request.mode_generation = generation;
     request.sync_policy = DISPLAY_SYNC_IMMEDIATE;
     if (!usercopy_to(REQUEST_ADDRESS, &request, sizeof(request))) { return -SEYRIX_ERR_FAULT; }
-    return call(process, DISPLAY_PRESENT, session, REQUEST_ADDRESS);
+    int64_t rc = call(process, DISPLAY_PRESENT, session, REQUEST_ADDRESS);
+    if (!rc && sequence) {
+        if (!usercopy_from(&request, REQUEST_ADDRESS, sizeof(request))) { return -SEYRIX_ERR_FAULT; }
+        *sequence = request.sequence;
+    }
+    return rc;
 }
+
+static int64_t present(struct process *process, uint64_t session, uint64_t buffer,
+                       uint64_t generation)
+{ return present_with_sequence(process, session, buffer, generation, 0); }
 
 static int64_t release_session_call(struct process *process, uint64_t session)
 {
@@ -274,6 +298,256 @@ static int64_t get_event(struct process *process, uint64_t session, uint64_t add
 }
 
 static void complete_for_wait(void) { (void)display_mock_complete_next(0, true, true); }
+
+static int64_t registration_validate(void *context, uint64_t output_handle,
+                                     uint64_t mode_handle,
+                                     const struct display_mode_spec *mode)
+{
+    (void)context; (void)output_handle; (void)mode_handle;
+    return mode && mode->width && mode->height ? 0 : -SEYRIX_ERR_INVAL;
+}
+
+static int64_t registration_prepare(void *context, uint64_t output_handle,
+                                    uint32_t width, uint32_t height,
+                                    uint32_t stride, uint32_t format,
+                                    uint64_t byte_size)
+{
+    (void)context; (void)output_handle; (void)width; (void)height;
+    (void)stride; (void)format; (void)byte_size;
+    return 0;
+}
+
+static int64_t registration_submit(void *context,
+                                   const struct display_submit_request *request)
+{ (void)context; (void)request; return 0; }
+
+static int64_t registration_quiesce(void *context, uint64_t session_handle)
+{ (void)context; (void)session_handle; return 0; }
+
+static int validate_atomic_two_output_registration(void)
+{
+    const struct display_backend_ops ops = {
+        .validate_mode = registration_validate,
+        .prepare_buffer = registration_prepare,
+        .submit = registration_submit,
+        .quiesce_session = registration_quiesce
+    };
+    const struct display_device_spec device = {
+        .stable_id = UINT64_C(0x44554d4d59000001),
+        .capabilities = DISPLAY_CAP_COPY_SUBMIT,
+        .backend_type = DISPLAY_BACKEND_MOCK,
+        .name = "Two-output atomic registration fixture"
+    };
+    struct display_output_spec pair[2] = {
+        {
+            .stable_id = UINT64_C(0x44554d4d59000101),
+            .capabilities = DISPLAY_CAP_COPY_SUBMIT,
+            .mode_count = 1,
+            .modes = {{64, 64, 256, DISPLAY_FORMAT_XRGB8888, 0, 0}}
+        },
+        {
+            .stable_id = UINT64_C(0x44554d4d59000102),
+            .capabilities = DISPLAY_CAP_COPY_SUBMIT,
+            .mode_count = 1,
+            .modes = {{64, 64, 256, DISPLAY_FORMAT_XRGB8888, 0, 0}}
+        }
+    };
+    uint32_t device_count = 0, output_count = 0;
+    display_test_registration_counts(&device_count, &output_count);
+    CHECK(device_count == 1 && output_count == 3);
+
+    struct display_output_spec invalid_pair[2] = {pair[0], pair[1]};
+    invalid_pair[1].modes[0].width = 0;
+    uint64_t rejected_device = UINT64_C(0xfeedface);
+    uint64_t rejected_handles[2] = {UINT64_C(0xfeedface), UINT64_C(0xfeedface)};
+    CHECK(display_register_device_outputs(&device, &ops, 0, invalid_pair, 2,
+                                          &rejected_device, rejected_handles) ==
+          -SEYRIX_ERR_INVAL);
+    display_test_registration_counts(&device_count, &output_count);
+    CHECK(device_count == 1 && output_count == 3 &&
+          rejected_device == UINT64_C(0xfeedface) &&
+          rejected_handles[0] == UINT64_C(0xfeedface) &&
+          rejected_handles[1] == UINT64_C(0xfeedface));
+
+    uint64_t batch_device = 0, batch_outputs[2] = {0};
+    CHECK(display_register_device_outputs(&device, &ops, 0, pair, 2,
+                                          &batch_device, batch_outputs) == 0);
+    CHECK(batch_device && batch_outputs[0] && batch_outputs[1] &&
+          batch_outputs[0] != batch_outputs[1]);
+    display_test_registration_counts(&device_count, &output_count);
+    CHECK(device_count == 2 && output_count == 5);
+
+    for (uint32_t i = output_count; i < DISPLAY_MAX_OUTPUTS; ++i) {
+        struct display_output_spec extra = pair[0];
+        extra.stable_id += UINT64_C(0x100) + i;
+        uint64_t extra_handle = 0;
+        CHECK(display_register_output(batch_device, &extra, &extra_handle) == 0 && extra_handle);
+    }
+    display_test_registration_counts(&device_count, &output_count);
+    CHECK(device_count == 2 && output_count == DISPLAY_MAX_OUTPUTS);
+
+    const struct display_device_spec rejected_device_spec = {
+        .stable_id = UINT64_C(0x44554d4d59000002),
+        .capabilities = DISPLAY_CAP_COPY_SUBMIT,
+        .backend_type = DISPLAY_BACKEND_MOCK,
+        .name = "Capacity rejection fixture"
+    };
+    uint64_t failed_device = UINT64_C(0xfeedface);
+    uint64_t failed_outputs[2] = {UINT64_C(0xfeedface), UINT64_C(0xfeedface)};
+    CHECK(display_register_device_outputs(&rejected_device_spec, &ops, 0, pair, 2,
+                                          &failed_device, failed_outputs) ==
+          -SEYRIX_ERR_NOSPC);
+    display_test_registration_counts(&device_count, &output_count);
+    CHECK(device_count == 2 && output_count == DISPLAY_MAX_OUTPUTS &&
+          failed_device == UINT64_C(0xfeedface) &&
+          failed_outputs[0] == UINT64_C(0xfeedface) &&
+          failed_outputs[1] == UINT64_C(0xfeedface));
+    return 0;
+}
+
+static int validate_two_output_completion_isolation(uint64_t device_handle,
+                                                    uint64_t primary, uint64_t secondary,
+                                                    uint64_t baseline)
+{
+    uint64_t primary_mode, primary_generation, primary_session;
+    uint64_t secondary_mode, secondary_generation, secondary_session;
+    CHECK(open_session(primary, &primary_mode, &primary_generation, &primary_session) == 0);
+    CHECK(open_session(secondary, &secondary_mode, &secondary_generation,
+                       &secondary_session) == 0);
+
+    uint64_t primary_buffer, primary_bytes, secondary_buffer, secondary_bytes;
+    CHECK(create_buffer(&privileged, primary_session, 1280, 1024, 5120,
+                        &primary_buffer, &primary_bytes) == 0);
+    CHECK(create_buffer(&privileged, secondary_session, 1280, 1024, 5120,
+                        &secondary_buffer, &secondary_bytes) == 0);
+    CHECK(primary_bytes == secondary_bytes && primary_bytes == DISPLAY_MAX_BUFFER_BYTES);
+    uint64_t primary_output_bytes = 0, secondary_output_bytes = 0;
+    CHECK(display_test_output_bytes(primary, &primary_output_bytes) &&
+          primary_output_bytes == DISPLAY_MAX_BUFFER_BYTES);
+    CHECK(display_test_output_bytes(secondary, &secondary_output_bytes) &&
+          secondary_output_bytes == DISPLAY_MAX_BUFFER_BYTES);
+    CHECK(copy_buffer(&privileged, primary_session, primary_buffer,
+                      SOURCE_ADDRESS, primary_bytes) == 0);
+    CHECK(copy_buffer(&privileged, secondary_session, secondary_buffer,
+                      SOURCE_ADDRESS, secondary_bytes) == 0);
+
+    /* A process with valid display capability still cannot use the other
+     * output's session to inspect or present its buffer. */
+    struct display_buffer_query query;
+    CHECK(query_buffer(&privileged, primary_session, secondary_buffer, &query) ==
+          -SEYRIX_ERR_ACCESS);
+    CHECK(query_buffer(&other, secondary_session, secondary_buffer, &query) ==
+          -SEYRIX_ERR_ACCESS);
+
+    display_mock_set_async(true);
+    uint64_t primary_sequence = 0, secondary_sequence = 0;
+    CHECK(present_with_sequence(&privileged, primary_session, primary_buffer,
+                                primary_generation, &primary_sequence) == 0 &&
+          primary_sequence);
+    CHECK(present_with_sequence(&privileged, secondary_session, secondary_buffer,
+                                secondary_generation, &secondary_sequence) == 0 &&
+          secondary_sequence && secondary_sequence != primary_sequence);
+    CHECK(query_buffer(&privileged, primary_session, primary_buffer, &query) == 0 &&
+          query.state == DISPLAY_BUFFER_QUEUED);
+    CHECK(query_buffer(&privileged, secondary_session, secondary_buffer, &query) == 0 &&
+          query.state == DISPLAY_BUFFER_QUEUED);
+
+    struct display_backend_completion misattributed = {
+        .session_handle = primary_session,
+        .output_handle = secondary,
+        .buffer_handle = primary_buffer,
+        .mode_generation = primary_generation,
+        .sequence = primary_sequence,
+        .status = 0,
+        .active = true,
+        .safe_to_reuse = true
+    };
+    CHECK(display_backend_complete(&misattributed) == -DISPLAY_ERR_STALE);
+    CHECK(query_buffer(&privileged, primary_session, primary_buffer, &query) == 0 &&
+          query.state == DISPLAY_BUFFER_QUEUED);
+    CHECK(query_buffer(&privileged, secondary_session, secondary_buffer, &query) == 0 &&
+          query.state == DISPLAY_BUFFER_QUEUED);
+
+    /* Fail output 0 safely while output 1 remains queued. Its event must keep
+     * the output 0 identity, and the independent output 1 completion must
+     * still activate its buffer. */
+    CHECK(display_mock_complete_next(-SEYRIX_ERR_IO, false, true) == -SEYRIX_ERR_IO);
+    struct display_event event;
+    CHECK(get_event(&privileged, primary_session, REQUEST_ADDRESS, false, 0) == 1);
+    CHECK(usercopy_from(&event, REQUEST_ADDRESS, sizeof(event)));
+    CHECK(event.type == DISPLAY_EVENT_ERROR && event.output_handle == primary &&
+          event.buffer_handle == primary_buffer && event.status == SEYRIX_ERR_IO);
+    CHECK(query_buffer(&privileged, primary_session, primary_buffer, &query) == 0 &&
+          query.state == DISPLAY_BUFFER_READY);
+
+    CHECK(display_mock_complete_next(0, true, true) == 0);
+    CHECK(get_event(&privileged, secondary_session, REQUEST_ADDRESS, false, 0) == 1);
+    CHECK(usercopy_from(&event, REQUEST_ADDRESS, sizeof(event)));
+    CHECK(event.type == DISPLAY_EVENT_PRESENT_COMPLETE && event.output_handle == secondary &&
+          event.buffer_handle == secondary_buffer);
+    CHECK(query_buffer(&privileged, secondary_session, secondary_buffer, &query) == 0 &&
+          query.state == DISPLAY_BUFFER_ACTIVE);
+
+    /* The output-local failure did not poison this output's session. */
+    CHECK(present(&privileged, primary_session, primary_buffer, primary_generation) == 0);
+    CHECK(display_mock_complete_next(0, true, true) == 0);
+    CHECK(get_event(&privileged, primary_session, REQUEST_ADDRESS, false, 0) == 1);
+    CHECK(usercopy_from(&event, REQUEST_ADDRESS, sizeof(event)));
+    CHECK(event.type == DISPLAY_EVENT_PRESENT_COMPLETE && event.output_handle == primary &&
+          event.buffer_handle == primary_buffer);
+
+    display_mock_set_async(false);
+    CHECK(release_session_call(&privileged, primary_session) == 0);
+    CHECK(release_session_call(&privileged, secondary_session) == 0);
+    CHECK(pmm_free_count() == baseline);
+
+    CHECK(display_test_output_bytes(primary, &primary_output_bytes) && !primary_output_bytes);
+    CHECK(display_test_output_bytes(secondary, &secondary_output_bytes) && !secondary_output_bytes);
+
+    /* A local output generation change leaves the other output's generation
+     * and connection state untouched. */
+    struct display_query_output primary_info, secondary_info;
+    CHECK(query_output(&privileged, primary, &primary_info) == 0);
+    CHECK(query_output(&privileged, secondary, &secondary_info) == 0);
+    CHECK(primary_info.mode_generation == primary_generation &&
+          secondary_info.mode_generation == secondary_generation);
+    CHECK(display_mock_disconnect(0, false) == 0);
+    CHECK(query_output(&privileged, primary, &primary_info) == 0 &&
+          primary_info.state == DISPLAY_STATE_DISCONNECTED &&
+          primary_info.mode_generation == primary_generation + 1);
+    CHECK(query_output(&privileged, secondary, &secondary_info) == 0 &&
+          secondary_info.state == DISPLAY_STATE_READY &&
+          secondary_info.mode_generation == secondary_generation);
+    CHECK(display_mock_disconnect(0, true) == 0);
+    CHECK(query_output(&privileged, primary, &primary_info) == 0 &&
+          primary_info.state == DISPLAY_STATE_READY &&
+          primary_info.mode_generation == primary_generation + 2);
+    CHECK(query_output(&privileged, secondary, &secondary_info) == 0 &&
+          secondary_info.mode_generation == secondary_generation);
+
+    /* A shared device failure is a shared failure domain and marks both
+     * output sessions uncertain with output-specific reset events. */
+    CHECK(open_session(primary, &primary_mode, &primary_generation, &primary_session) == 0);
+    CHECK(open_session(secondary, &secondary_mode, &secondary_generation,
+                       &secondary_session) == 0);
+    CHECK(display_backend_device_failed(device_handle) == 0);
+    CHECK(query_output(&privileged, primary, &primary_info) == 0 &&
+          primary_info.state == DISPLAY_STATE_UNCERTAIN);
+    CHECK(query_output(&privileged, secondary, &secondary_info) == 0 &&
+          secondary_info.state == DISPLAY_STATE_UNCERTAIN);
+    CHECK(get_event(&privileged, primary_session, REQUEST_ADDRESS, false, 0) == 1);
+    CHECK(usercopy_from(&event, REQUEST_ADDRESS, sizeof(event)));
+    CHECK(event.type == DISPLAY_EVENT_DEVICE_RESET && event.output_handle == primary &&
+          event.status == DISPLAY_ERR_UNCERTAIN);
+    CHECK(get_event(&privileged, secondary_session, REQUEST_ADDRESS, false, 0) == 1);
+    CHECK(usercopy_from(&event, REQUEST_ADDRESS, sizeof(event)));
+    CHECK(event.type == DISPLAY_EVENT_DEVICE_RESET && event.output_handle == secondary &&
+          event.status == DISPLAY_ERR_UNCERTAIN);
+    CHECK(release_session_call(&privileged, primary_session) == 0);
+    CHECK(release_session_call(&privileged, secondary_session) == 0);
+    CHECK(pmm_free_count() == baseline);
+    return 0;
+}
 
 __declspec(dllexport) int display_host_test(void)
 {
@@ -438,19 +712,28 @@ __declspec(dllexport) int display_host_test(void)
     CHECK(create_buffer(&privileged, coexist_session, 1280, 1024, 5120,
                         &coexist_b, &bytes) == 0);
     CHECK(bytes == DISPLAY_MAX_BUFFER_BYTES);
+    uint64_t output_bytes = 0;
+    CHECK(display_test_output_bytes(secondary, &output_bytes) &&
+          output_bytes == UINT64_C(2) * DISPLAY_MAX_BUFFER_BYTES);
     uint64_t legacy_global_mode, legacy_global_generation, legacy_global_session;
     CHECK(open_session(tertiary, &legacy_global_mode, &legacy_global_generation,
                        &legacy_global_session) == 0);
     uint64_t legacy_global_a, legacy_global_b;
     CHECK(create_buffer(&privileged, legacy_global_session, 1280, 1024, 5120,
                         &legacy_global_a, &bytes) == 0);
+    CHECK(display_test_output_bytes(tertiary, &output_bytes) &&
+          output_bytes == DISPLAY_MAX_BUFFER_BYTES);
     CHECK(create_buffer(&privileged, legacy_global_session, 1280, 1024, 5120,
                         &legacy_global_b, &bytes) == -SEYRIX_ERR_NOMEM);
+    CHECK(display_test_output_bytes(tertiary, &output_bytes) &&
+          output_bytes == DISPLAY_MAX_BUFFER_BYTES);
     CHECK(destroy_buffer(&privileged, legacy_global_session, legacy_global_a) == 0);
+    CHECK(display_test_output_bytes(tertiary, &output_bytes) && !output_bytes);
     CHECK(release_session_call(&privileged, legacy_global_session) == 0);
     CHECK(destroy_buffer(&privileged, coexist_session, coexist_a) == 0);
     CHECK(destroy_buffer(&privileged, coexist_session, coexist_b) == 0);
     CHECK(release_session_call(&privileged, coexist_session) == 0);
+    CHECK(display_test_output_bytes(secondary, &output_bytes) && !output_bytes);
     CHECK(pmm_free_count() == baseline - 24300);
     CHECK(destroy_buffer_version(&privileged, v2_session, v2_buffer_a,
                                  DISPLAY_ABI_VERSION_2) == 0);
@@ -618,6 +901,21 @@ __declspec(dllexport) int display_host_test(void)
     CHECK(event.type == DISPLAY_EVENT_OVERFLOW && event.lost_count > 0);
     CHECK(release_session_call(&privileged, overflow_session) == 0);
     CHECK(pmm_free_count() == baseline);
-    CHECK(display_mock_shutdown() == 0);
+    int isolation_result = validate_two_output_completion_isolation(
+        device.handle, primary, tertiary, baseline);
+    if (isolation_result) { return isolation_result; }
+    CHECK(validate_atomic_two_output_registration() == 0);
+    for (uint32_t cycle = 0; cycle < 2; ++cycle) {
+        CHECK(display_mock_shutdown() == 0);
+        uint32_t device_count = 0, output_count = 0;
+        display_test_registration_counts(&device_count, &output_count);
+        CHECK(device_count == 0 && output_count == 0 && pmm_free_count() == baseline);
+        CHECK(display_mock_initialize() == 0);
+        display_test_registration_counts(&device_count, &output_count);
+        CHECK(device_count == 1 && output_count == 3);
+        CHECK(display_mock_shutdown() == 0);
+        display_test_registration_counts(&device_count, &output_count);
+        CHECK(device_count == 0 && output_count == 0 && pmm_free_count() == baseline);
+    }
     return 0;
 }

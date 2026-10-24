@@ -50,7 +50,7 @@ struct display_backend_ops {
 };
 
 struct display_backend_completion {
-    uint64_t session_handle, buffer_handle;
+    uint64_t session_handle, output_handle, buffer_handle;
     /* Guest backing whose reuse is now proven safe. A backend's host resource
      * may be destroyed separately and is never represented by this handle. */
     uint64_t released_buffer_handle;
@@ -77,13 +77,22 @@ int64_t display_register_device_output(const struct display_device_spec *device,
                                        const struct display_backend_ops *ops, void *context,
                                        const struct display_output_spec *output,
                                        uint64_t *device_handle, uint64_t *output_handle);
+/* Atomically publish a device and a bounded set of its outputs. */
+int64_t display_register_device_outputs(const struct display_device_spec *device,
+                                       const struct display_backend_ops *ops, void *context,
+                                       const struct display_output_spec *outputs,
+                                       uint32_t output_count, uint64_t *device_handle,
+                                       uint64_t *output_handles);
 int64_t display_backend_complete(const struct display_backend_completion *completion);
 int64_t display_backend_output_changed(uint64_t output_handle, bool connected);
+/* Device reset or shared transport failure invalidates every output together. */
+int64_t display_backend_device_failed(uint64_t device_handle);
 
 #ifdef SEYRIX_DISPLAY_TEST
 void display_test_boot(void);
 void display_test_force_next_generation(uint8_t type, uint32_t slot, uint32_t generation);
 void display_test_registration_counts(uint32_t *device_count, uint32_t *output_count);
+bool display_test_output_bytes(uint64_t output_handle, uint64_t *bytes_used);
 #endif
 #ifdef SEYRIX_VIRTIO_GPU_TEST
 int64_t display_virtio_gpu_test_run(uint64_t output_handle);

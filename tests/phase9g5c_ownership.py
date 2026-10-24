@@ -560,12 +560,13 @@ def _check_after_gate_trace(full_lines: list[str], gate_lines: list[str], qmp_ga
 def verify_prepermit_gate(*, launch: dict[str, Any], qmp_initial: dict[str, Any],
                           qmp_gate: dict[str, Any], prelaunch_trace_text: str,
                           gate_trace_text: str, guest: dict[str, Any],
-                          expected_run_id: str) -> dict[str, Any]:
+                          expected_run_id: str, profile_id: str = PROFILE_ID,
+                          waiting_for_grant: bool = False) -> dict[str, Any]:
     errors: list[str] = []
     _require(RUN_ID_RE.fullmatch(expected_run_id) is not None, "run id is malformed", errors)
     _require(launch.get("run_id") == expected_run_id and qmp_initial.get("run_id") == expected_run_id and
              qmp_gate.get("run_id") == expected_run_id, "pre-permit inputs do not share the fresh run id", errors)
-    _require(launch.get("firmware_mode") == "BIOS" and launch.get("profile") == PROFILE_ID,
+    _require(launch.get("firmware_mode") == "BIOS" and launch.get("profile") == profile_id,
              "pre-permit launch is outside the BIOS-only validated profile", errors)
     _require(launch.get("machine") == phase9g5b.PINNED_MACHINE and
              launch.get("acceleration") == "tcg,thread=single" and
@@ -599,9 +600,22 @@ def verify_prepermit_gate(*, launch: dict[str, Any], qmp_initial: dict[str, Any]
     if len(ready_records) == 1:
         ready = ready_records[0]
         _require(ready.get("run_id") == expected_run_id and ready.get("firmware") == "BIOS" and
-                 ready.get("profile") == PROFILE_ID, "guest gate identity differs from the fresh BIOS run", errors)
-        _require(re.fullmatch(r"0x[0-9a-f]{16}", ready.get("nonce", "")) is not None,
-                 "guest gate challenge is malformed", errors)
+                 ready.get("profile") == profile_id, "guest gate identity differs from the fresh BIOS run", errors)
+        if waiting_for_grant:
+            challenge_text = ready.get("challenge", "")
+            _require(re.fullmatch(r"[0-9a-f]{64}", challenge_text) is not None and
+                     challenge_text != "0" * 64,
+                     "guest RDRAND challenge is malformed or zero", errors)
+            _require(ready.get("entropy") == "RDRAND",
+                     "guest did not identify the pinned RDRAND challenge source", errors)
+            if re.fullmatch(r"[0-9a-f]{64}", challenge_text):
+                words = [challenge_text[i:i + 16] for i in range(0, 64, 16)]
+                _require(len(set(words)) == 4 and
+                         all(word not in {"0" * 16, "f" * 16} for word in words),
+                         "guest challenge does not contain four distinct RDRAND words", errors)
+        else:
+            _require(re.fullmatch(r"0x[0-9a-f]{16}", ready.get("nonce", "")) is not None,
+                     "guest gate challenge is malformed", errors)
     _require(qmp_gate.get("query-status", {}).get("running") is True,
              "QMP did not confirm the same VM remained running at the gate", errors)
     gate_topology = _check_profile_resources(qmp_gate, gpu_present=True, require_fb=True,
@@ -627,15 +641,26 @@ def verify_prepermit_gate(*, launch: dict[str, Any], qmp_initial: dict[str, Any]
         _require(indices[2] > indices[1], "pre-permit callback order is invalid", errors)
         _require(len({item[1] for item in callbacks}) == 1,
                  "pre-permit callbacks do not belong to one stable VirtIO device instance", errors)
-    _require(not guest.get("permit_accepted") and not guest.get("result") and
-             len(guest.get("blocked", [])) == 1 and
-             guest["blocked"][0].get("reason") == "secure-host-attestation-unavailable",
-             "guest did not fail closed because it cannot authenticate host evidence", errors)
+    if waiting_for_grant:
+        _require(not guest.get("permit_accepted") and not guest.get("result") and
+                 not guest.get("blocked"),
+                 "guest crossed the gate before the host completed authorization", errors)
+    else:
+        _require(not guest.get("permit_accepted") and not guest.get("result") and
+                 len(guest.get("blocked", [])) == 1 and
+                 guest["blocked"][0].get("reason") == "secure-host-attestation-unavailable",
+                 "guest did not fail closed because it cannot authenticate host evidence", errors)
     authorization = launch.get("ownership_authorization", {})
-    _require(authorization.get("status") == "BLOCKED_NO_AUTHENTICATED_GUEST_VERIFIER" and
-             authorization.get("permit_sent") is False and
-             authorization.get("guest_signature_verification") is False,
-             "runner must retain evidence without sending an unauthenticated guest permit", errors)
+    if waiting_for_grant:
+        _require(authorization.get("status") == "AWAITING_HOST_VERIFICATION" and
+                 authorization.get("permit_sent") is False and
+                 authorization.get("guest_signature_verification") == "Ed25519-implemented",
+                 "runner must validate the complete evidence before sending a signed grant", errors)
+    else:
+        _require(authorization.get("status") == "BLOCKED_NO_AUTHENTICATED_GUEST_VERIFIER" and
+                 authorization.get("permit_sent") is False and
+                 authorization.get("guest_signature_verification") is False,
+                 "runner must retain evidence without sending an unauthenticated guest permit", errors)
     _check_serial_channel(launch, errors)
     command_re = re.compile(
         r"^pci_cfg_(read|write) virtio-gpu-pci 00:03\.0 @0x4 (?:->|<-) 0x([0-9a-fA-F]+)$"
@@ -706,7 +731,7 @@ def verify_prepermit_gate(*, launch: dict[str, Any], qmp_initial: dict[str, Any]
         "schema": 1,
         "run_id": expected_run_id,
         "firmware_mode": "BIOS",
-        "profile": PROFILE_ID,
+        "profile": profile_id,
         "qemu_binary_sha256": launch["qemu_binary"]["sha256"],
         "bios_sha256": launch["firmware"]["bios"]["sha256"],
         "vga_option_rom_sha256": launch["firmware"]["standard_vga_option_rom"]["sha256"],
@@ -719,8 +744,12 @@ def verify_prepermit_gate(*, launch: dict[str, Any], qmp_initial: dict[str, Any]
         "gate_trace_sha256": sha256_bytes(gate_trace_text.encode("utf-8")),
         "guest_gate_record": ready_records[0],
         "callback_attribution_proof": phase9g5b.CALLBACK_ATTRIBUTION_PROOF,
-        "channel": "The verifier validates this run's QMP/trace/guest evidence and stores the digest locally. It sends no permit because the production kernel has no pinned verifier key or signature verifier with which to authenticate the evidence.",
-        "host_trust_boundary": "The local OS, this verifier process, and the pinned QEMU process are trusted for evidence collection only. This proof is not guest-verifiable authorization and does not enable active GPU initialization.",
+        "channel": ("The verifier validates this run's QMP/trace/guest evidence before the grant is issued."
+                    if waiting_for_grant else
+                    "The verifier validates this run's QMP/trace/guest evidence and stores the digest locally. It sends no permit because the production kernel has no pinned verifier key or signature verifier with which to authenticate the evidence."),
+        "host_trust_boundary": ("The local OS, pinned QEMU process, and trusted verifier/signing-key custody are inside the authorization boundary; guest serial bytes remain untrusted until signature and claim checks pass."
+                                if waiting_for_grant else
+                                "The local OS, this verifier process, and the pinned QEMU process are trusted for evidence collection only. This proof is not guest-verifiable authorization and does not enable active GPU initialization."),
     }
     digest = sha256_bytes((json.dumps(evidence, sort_keys=True, separators=(",", ":")) + "\n").encode())
     return {"status": "PASS_EVIDENCE_ONLY", "run_id": expected_run_id,
@@ -807,19 +836,42 @@ def verify_observations(*, launch: dict[str, Any], qmp_initial: dict[str, Any],
         else:
             _require(not optin_values, "default-off scenario contains a VirtIO-GPU boot option", errors)
 
-    _require(build_marker.get("production_virtio_gpu_linked") is True and
-             build_marker.get("activation_default_off") is True and
-             build_marker.get("secure_host_attestation_supported") is False and
-             build_marker.get("explicit_opt_in_fails_closed") is True and
-             build_marker.get("active_gpu_initialization_enabled") is False and
-             build_marker.get("ownership_gate_blocker") ==
-             "guest cannot authenticate and validate same-run host evidence" and
-             build_marker.get("standard_vga_and_aero_path_changed") is False and
-             build_marker.get("automatic_display_ownership_transfer") is False and
-             build_marker.get("test_only_instrumentation_included") is False and
-             build_marker.get("test_only_symbols_absent") ==
-             ["virtio_gpu_test_boot", "display_virtio_gpu_test_run", "virtio_gpu_driver_host_begin",
-              "virtio_gpu_driver_host_start"],
+    common_marker_invariants = (
+        build_marker.get("production_virtio_gpu_linked") is True and
+        build_marker.get("activation_default_off") is True and
+        build_marker.get("explicit_opt_in_fails_closed") is True and
+        build_marker.get("standard_vga_and_aero_path_changed") is False and
+        build_marker.get("automatic_display_ownership_transfer") is False and
+        build_marker.get("test_only_instrumentation_included") is False and
+        build_marker.get("test_only_symbols_absent") ==
+        ["virtio_gpu_test_boot", "display_virtio_gpu_test_run", "virtio_gpu_driver_host_begin",
+         "virtio_gpu_driver_host_start"]
+    )
+    legacy_default_off_marker = (
+        build_marker.get("secure_host_attestation_supported") is False and
+        build_marker.get("active_gpu_initialization_enabled") is False and
+        build_marker.get("ownership_gate_blocker") ==
+        "guest cannot authenticate and validate same-run host evidence"
+    )
+    authenticated_default_off_marker = (
+        build_marker.get("secure_host_attestation_supported") is True and
+        build_marker.get("active_gpu_initialization_enabled") is True and
+        build_marker.get("active_gpu_initialization_requires_authenticated_grant") is True and
+        build_marker.get("authorization_protocol_version") == 1 and
+        build_marker.get("authorization_protocol_versions") in ([1, 2], [1, 2, 3]) and
+        build_marker.get("authorization_protocol_v1_scope") == "virtio-gpu-initialization-only" and
+        build_marker.get("authorization_protocol_v2_scopes") ==
+        ["virtio-gpu-resource-2d", "virtio-gpu-scanout"] and
+        (build_marker.get("authorization_protocol_versions") == [1, 2] or
+         (build_marker.get("authorization_protocol_v3_scopes") ==
+          ["virtio-gpu-two-output-discovery", "virtio-gpu-two-output"] and
+          build_marker.get("authorization_protocol_v3_max_age_ms") == 30000 and
+          build_marker.get("authorization_protocol_v3_max_outputs") == 2 and
+          build_marker.get("authorization_protocol_v3_per_output_bytes") == 16384 and
+          build_marker.get("authorization_protocol_v3_aggregate_bytes") == 32768))
+    )
+    _require(common_marker_invariants and
+             (legacy_default_off_marker or authenticated_default_off_marker),
              "production build marker does not prove the audited default-off driver profile", errors)
     for symbol in ("virtio_gpu_test_boot", "display_virtio_gpu_test_run",
                    "virtio_gpu_driver_host_begin", "virtio_gpu_driver_host_start"):

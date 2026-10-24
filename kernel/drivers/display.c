@@ -33,7 +33,7 @@ struct display_output {
     bool used, retired, connected, uncertain;
     uint32_t generation, mode_generation, device_slot, mode_count, pending;
     uint32_t session_slot;
-    uint64_t stable_id, capabilities, active_buffer;
+    uint64_t stable_id, capabilities, active_buffer, bytes_used;
     struct display_mode modes[DISPLAY_MAX_MODES];
 };
 
@@ -457,43 +457,77 @@ int64_t display_register_device_output(const struct display_device_spec *device,
                                        const struct display_output_spec *spec,
                                        uint64_t *device_out, uint64_t *output_out)
 {
-    if (!device || !ops || !spec || !device_out || !output_out || !device->stable_id ||
-        !ops->validate_mode || !ops->prepare_buffer || !ops->submit || !ops->quiesce_session ||
-        !spec->stable_id || !spec->mode_count || spec->mode_count > DISPLAY_MAX_MODES) {
+    if (!spec || !output_out) { return -SEYRIX_ERR_INVAL; }
+    return display_register_device_outputs(device, ops, context, spec, 1,
+                                           device_out, output_out);
+}
+
+int64_t display_register_device_outputs(const struct display_device_spec *device,
+                                        const struct display_backend_ops *ops, void *context,
+                                        const struct display_output_spec *specs,
+                                        uint32_t output_count, uint64_t *device_out,
+                                        uint64_t *output_out)
+{
+    if (!device || !ops || !specs || !device_out || !output_out || !device->stable_id ||
+        !output_count || output_count > DISPLAY_MAX_OUTPUTS ||
+        !ops->validate_mode || !ops->prepare_buffer || !ops->submit || !ops->quiesce_session) {
         return -SEYRIX_ERR_INVAL;
     }
-    for (uint32_t i = 0; i < spec->mode_count; ++i) {
-        if (!valid_mode_v2(&spec->modes[i])) { return -SEYRIX_ERR_INVAL; }
+    for (uint32_t i = 0; i < output_count; ++i) {
+        if (!specs[i].stable_id || !specs[i].mode_count ||
+            specs[i].mode_count > DISPLAY_MAX_MODES) { return -SEYRIX_ERR_INVAL; }
+        for (uint32_t j = 0; j < specs[i].mode_count; ++j) {
+            if (!valid_mode_v2(&specs[i].modes[j])) { return -SEYRIX_ERR_INVAL; }
+        }
+        for (uint32_t j = 0; j < i; ++j) {
+            if (specs[j].stable_id == specs[i].stable_id) { return -SEYRIX_ERR_INVAL; }
+        }
     }
 
     irq_state flags = lock_display();
-    uint32_t device_index = 0, output_index = 0;
-    int rc = allocate_device_locked(&device_index);
-    if (!rc) { rc = allocate_output_locked(&output_index); }
+    uint32_t device_index = UINT32_MAX;
+    uint32_t output_indices[DISPLAY_MAX_OUTPUTS];
+    uint32_t found_outputs = 0;
+    for (uint32_t i = 0; i < DISPLAY_MAX_DEVICES; ++i) {
+        if (!devices[i].used && !devices[i].retired) {
+            device_index = i;
+            break;
+        }
+    }
+    for (uint32_t i = 0; i < DISPLAY_MAX_OUTPUTS && found_outputs < output_count; ++i) {
+        if (!outputs[i].used && !outputs[i].retired) { output_indices[found_outputs++] = i; }
+    }
+    int rc = device_index == UINT32_MAX || found_outputs != output_count ?
+        -SEYRIX_ERR_NOSPC : 0;
     if (!rc) {
         struct display_device *registered_device = &devices[device_index];
-        struct display_output *registered_output = &outputs[output_index];
+        if (!registered_device->generation) { registered_device->generation = 1; }
         registered_device->used = true;
         registered_device->stable_id = device->stable_id;
         registered_device->capabilities = device->capabilities | DISPLAY_CAP_COPY_SUBMIT;
         registered_device->backend_type = device->backend_type;
         registered_device->ops = ops;
         registered_device->context = context;
+        registered_device->output_count = output_count;
 
-        registered_output->used = true;
-        registered_output->connected = true;
-        registered_output->device_slot = device_index;
-        registered_output->stable_id = spec->stable_id;
-        registered_output->capabilities = spec->capabilities | DISPLAY_CAP_COPY_SUBMIT;
-        registered_output->mode_count = spec->mode_count;
-        registered_output->mode_generation = 1;
-        registered_output->session_slot = DISPLAY_SESSION_NONE;
-        for (uint32_t i = 0; i < spec->mode_count; ++i) {
-            registered_output->modes[i].spec = spec->modes[i];
+        for (uint32_t i = 0; i < output_count; ++i) {
+            uint32_t slot = output_indices[i];
+            struct display_output *registered_output = &outputs[slot];
+            if (!registered_output->generation) { registered_output->generation = 1; }
+            registered_output->used = true;
+            registered_output->connected = true;
+            registered_output->device_slot = device_index;
+            registered_output->stable_id = specs[i].stable_id;
+            registered_output->capabilities = specs[i].capabilities | DISPLAY_CAP_COPY_SUBMIT;
+            registered_output->mode_count = specs[i].mode_count;
+            registered_output->mode_generation = 1;
+            registered_output->session_slot = DISPLAY_SESSION_NONE;
+            for (uint32_t j = 0; j < specs[i].mode_count; ++j) {
+                registered_output->modes[j].spec = specs[i].modes[j];
+            }
+            output_out[i] = output_handle(slot);
         }
-        registered_device->output_count = 1;
         *device_out = device_handle(device_index);
-        *output_out = output_handle(output_index);
     }
     unlock_display(flags);
     return rc;
@@ -514,7 +548,13 @@ int64_t display_backend_output_changed(uint64_t handle, bool connected)
         } else {
             ++output->mode_generation;
             output->connected = connected;
-            if (!connected && output->session_slot != DISPLAY_SESSION_NONE) {
+            if (!connected) {
+                if (pending_submissions >= output->pending) { pending_submissions -= output->pending; }
+                else { pending_submissions = 0; }
+                output->pending = 0;
+            }
+            if (!connected && output->session_slot < DISPLAY_MAX_SESSIONS &&
+                sessions[output->session_slot].used) {
                 struct display_session *session = &sessions[output->session_slot];
                 session->uncertain = true;
                 waiter = session_waiter_locked(output->session_slot);
@@ -539,6 +579,50 @@ int64_t display_backend_output_changed(uint64_t handle, bool connected)
     return rc;
 }
 
+int64_t display_backend_device_failed(uint64_t handle)
+{
+    uint64_t waiters[DISPLAY_MAX_OUTPUTS] = {0};
+    uint32_t waiter_count = 0;
+    irq_state flags = lock_display();
+    uint32_t device_index;
+    int rc = get_device_locked(handle, &device_index);
+    if (!rc) {
+        for (uint32_t i = 0; i < DISPLAY_MAX_OUTPUTS; ++i) {
+            struct display_output *output = &outputs[i];
+            if (!output->used || output->device_slot != device_index) { continue; }
+            output->connected = false;
+            output->uncertain = true;
+            if (output->mode_generation != UINT32_MAX) { ++output->mode_generation; }
+            if (pending_submissions >= output->pending) { pending_submissions -= output->pending; }
+            else { pending_submissions = 0; }
+            output->pending = 0;
+            output->active_buffer = 0;
+            if (output->session_slot >= DISPLAY_MAX_SESSIONS ||
+                !sessions[output->session_slot].used) { continue; }
+            uint32_t session_index = output->session_slot;
+            struct display_session *session = &sessions[session_index];
+            session->uncertain = true;
+            uint64_t waiter = session_waiter_locked(session_index);
+            if (waiter && waiter_count < DISPLAY_MAX_OUTPUTS) { waiters[waiter_count++] = waiter; }
+            struct display_event event;
+            event_fill(&event, DISPLAY_EVENT_DEVICE_RESET, -DISPLAY_ERR_UNCERTAIN,
+                       output_handle(i), output->mode_generation, 0, 0, 0);
+            session_push_event_locked(session_index, &event);
+            for (uint32_t b = 0; b < DISPLAY_MAX_SESSIONS * DISPLAY_MAX_BUFFERS_PER_SESSION; ++b) {
+                if (buffers[b].used && buffers[b].session_slot == session_index &&
+                    (buffers[b].state == DISPLAY_BUFFER_ACTIVE ||
+                     buffers[b].state == DISPLAY_BUFFER_QUEUED ||
+                     buffers[b].state == DISPLAY_BUFFER_RETIRED)) {
+                    buffers[b].state = DISPLAY_BUFFER_UNCERTAIN;
+                }
+            }
+        }
+    }
+    unlock_display(flags);
+    for (uint32_t i = 0; i < waiter_count; ++i) { (void)thread_wake(waiters[i]); }
+    return rc;
+}
+
 int64_t display_backend_complete(const struct display_backend_completion *completion)
 {
     if (!completion || !completion->session_handle || !completion->buffer_handle ||
@@ -554,7 +638,8 @@ int64_t display_backend_complete(const struct display_backend_completion *comple
         struct display_output *output = &outputs[session->output_slot];
         if (buffer->session_slot != session_index || buffer->state != DISPLAY_BUFFER_QUEUED ||
             buffer->sequence != completion->sequence ||
-            session->mode_generation != completion->mode_generation) {
+            session->mode_generation != completion->mode_generation ||
+            completion->output_handle != output_handle(session->output_slot)) {
             rc = -DISPLAY_ERR_STALE;
         } else {
             if (output->pending) { --output->pending; }
@@ -930,9 +1015,13 @@ static int64_t allocate_buffer(uint32_t session_index, uint16_t version,
     uint64_t abi_memory_used = version == DISPLAY_ABI_VERSION_2 ? memory_used_v2 : memory_used_v1;
     uint64_t max_session_bytes = session_quota(version);
     uint64_t max_global_bytes = global_quota(version);
+    uint64_t max_output_bytes = version == DISPLAY_ABI_VERSION_2 ?
+                                DISPLAY_V2_MAX_OUTPUT_BYTES : DISPLAY_V1_MAX_OUTPUT_BYTES;
     if (session->abi_version != version || session->bytes_used > max_session_bytes ||
+        output->bytes_used > max_output_bytes ||
         abi_memory_used > max_global_bytes || memory_used > DISPLAY_TOTAL_GLOBAL_BYTES ||
         allocation_size > max_session_bytes - session->bytes_used ||
+        allocation_size > max_output_bytes - output->bytes_used ||
         allocation_size > max_global_bytes - abi_memory_used ||
         allocation_size > DISPLAY_TOTAL_GLOBAL_BYTES - memory_used) {
         unlock_display(flags); return -SEYRIX_ERR_NOMEM;
@@ -955,7 +1044,8 @@ static int64_t allocate_buffer(uint32_t session_index, uint16_t version,
     buffer->stride = request->stride; buffer->format = request->format;
     buffer->byte_size = byte_size; buffer->allocation_size = allocation_size;
     buffer->state = DISPLAY_BUFFER_WRITING;
-    session->bytes_used += allocation_size; memory_used += allocation_size;
+    session->bytes_used += allocation_size; output->bytes_used += allocation_size;
+    memory_used += allocation_size;
     if (version == DISPLAY_ABI_VERSION_2) { memory_used_v2 += allocation_size; }
     else { memory_used_v1 += allocation_size; }
     output_handle_value = output_handle(output_index);
@@ -994,6 +1084,9 @@ rollback:
     if (buffers[slot].used && buffers[slot].generation == handle_generation(*created_handle)) {
         struct display_session *owner = &sessions[session_index];
         if (owner->bytes_used >= allocation_size) { owner->bytes_used -= allocation_size; }
+        if (outputs[output_index].bytes_used >= allocation_size) {
+            outputs[output_index].bytes_used -= allocation_size;
+        }
         if (memory_used >= allocation_size) { memory_used -= allocation_size; }
         if (version == DISPLAY_ABI_VERSION_2) {
             if (memory_used_v2 >= allocation_size) { memory_used_v2 -= allocation_size; }
@@ -1050,7 +1143,7 @@ static int64_t copy_buffer(uint32_t session_index, struct display_buffer_copy *r
 
 static int64_t destroy_buffer(uint32_t session_index, uint64_t handle)
 {
-    uint32_t slot;
+    uint32_t slot, output_index = UINT32_MAX;
     uint16_t version = 0;
     irq_state flags = lock_display();
     int rc = get_buffer_locked(handle, &slot);
@@ -1062,6 +1155,7 @@ static int64_t destroy_buffer(uint32_t session_index, uint64_t handle)
         buffers[slot].state = DISPLAY_BUFFER_WRITING;
         allocation_size = buffers[slot].allocation_size;
         version = sessions[session_index].abi_version;
+        output_index = sessions[session_index].output_slot;
     }
     unlock_display(flags);
     if (rc) { return rc; }
@@ -1069,6 +1163,9 @@ static int64_t destroy_buffer(uint32_t session_index, uint64_t handle)
     flags = lock_display();
     struct display_session *session = &sessions[session_index];
     if (session->bytes_used >= allocation_size) { session->bytes_used -= allocation_size; }
+    if (output_index < DISPLAY_MAX_OUTPUTS && outputs[output_index].bytes_used >= allocation_size) {
+        outputs[output_index].bytes_used -= allocation_size;
+    }
     if (memory_used >= allocation_size) { memory_used -= allocation_size; }
     if (version == DISPLAY_ABI_VERSION_2) {
         if (memory_used_v2 >= allocation_size) { memory_used_v2 -= allocation_size; }
@@ -1470,6 +1567,7 @@ static int64_t release_session_storage(uint32_t session_index, uint32_t output_i
     }
     for (uint32_t i = 0; i < count; ++i) { retire_buffer_locked(slots[i]); }
     if (sessions[session_index].bytes_used >= allocated) { sessions[session_index].bytes_used -= allocated; }
+    if (outputs[output_index].bytes_used >= allocated) { outputs[output_index].bytes_used -= allocated; }
     if (memory_used >= allocated) { memory_used -= allocated; }
     if (version == DISPLAY_ABI_VERSION_2) {
         if (memory_used_v2 >= allocated) { memory_used_v2 -= allocated; }
@@ -1682,6 +1780,17 @@ void display_test_registration_counts(uint32_t *device_count, uint32_t *output_c
     unlock_display(flags);
     *device_count = devices_used;
     *output_count = outputs_used;
+}
+
+bool display_test_output_bytes(uint64_t handle, uint64_t *bytes_used)
+{
+    if (!bytes_used) { return false; }
+    irq_state flags = lock_display();
+    uint32_t output_index;
+    int rc = get_output_locked(handle, &output_index);
+    if (!rc) { *bytes_used = outputs[output_index].bytes_used; }
+    unlock_display(flags);
+    return rc == 0;
 }
 
 void display_test_force_next_generation(uint8_t type, uint32_t slot, uint32_t generation)
